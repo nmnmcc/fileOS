@@ -524,6 +524,11 @@ impl Node {
             return;
         }
         let ring = self.keyring(space);
+        // Keys sealed to this node's own keys give it nothing new. A shared
+        // key is not only this node's: other nodes that hold it need them.
+        let own: BTreeSet<PublicKey> = std::iter::once(self.key.public())
+            .chain(self.keys.iter().map(SecretKey::public))
+            .collect();
         for author in &mine {
             let s = &self.spaces[&space];
             let who = Principal::Key(author.public());
@@ -544,8 +549,7 @@ impl Node {
                 other => ring.get(other),
             };
             for (to, r) in &gaps {
-                // Keys sealed to this node's own keys give it nothing new.
-                if mine.iter().any(|k| k.public() == *to) {
+                if own.contains(to) {
                     continue;
                 }
                 if let Some(key) = get(r)

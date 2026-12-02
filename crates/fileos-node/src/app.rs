@@ -14,8 +14,8 @@ use fileos_space::work::{self, Job, Kind as EventKind};
 use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
 
 use super::{
-    APPDATA, AccessRequest, Changed, Inner, Node, READ, REQUESTS, Shared, VIEWS, ViewMount, clean,
-    grant_text, lock, newest_version, parse_grant, parse_permissions,
+    APPDATA, AccessRequest, Changed, Inner, MANAGE, Node, READ, REQUESTS, Shared, VIEWS, ViewMount,
+    WRITE, clean, grant_text, lock, newest_version, parse_grant, parse_permissions,
 };
 
 /// Packs the `.app` folder `dir` into the bytes of an `.app` file: a zip
@@ -713,8 +713,14 @@ impl Inner {
 
     /// The mounts in the view of an app.
     pub(super) fn views(&self, app: &str) -> Vec<ViewMount> {
+        self.views_in(self.home, app)
+    }
+
+    /// The mounts in the view of an app, as the home space `at_home` has
+    /// them.
+    fn views_in(&self, at_home: Hash, app: &str) -> Vec<ViewMount> {
         let prefix = format!("{VIEWS}{app}/");
-        let Some(home) = self.node.space(self.home) else {
+        let Some(home) = self.node.space(at_home) else {
             return Vec::new();
         };
         let mut out: Vec<ViewMount> = home
@@ -726,7 +732,7 @@ impl Inner {
                     .iter()
                     .find_map(|v| v.name.strip_prefix(&prefix))?
                     .to_string();
-                let bytes = self.bytes(self.home, f)?;
+                let bytes = self.bytes(at_home, f)?;
                 let text = String::from_utf8(bytes).ok()?;
                 let mut lines = text.split('\n');
                 let space = lines.next()?.parse().ok()?;
@@ -915,6 +921,182 @@ impl Inner {
     pub(super) fn app_key(&self, app: &str) -> SecretKey {
         self.apps_root().derive(&format!("app:{app}"))
     }
+
+    /// The apps in the home space `old` (this node's own home), to move into
+    /// the home space of the identity `target`, and the names of all the
+    /// files in `old` that belong to apps: they do not go over as they are.
+    /// An app moves unless the same app (by the ID in its manifest) is in
+    /// `target` already; then this node uses that one.
+    pub(super) fn apps_to_move(&self, old: Hash, target: Hash) -> (Vec<OldApp>, BTreeSet<String>) {
+        let mounts = self.mount_files_in(old);
+        let theirs = self.mount_files_in(target);
+        let their_apps: BTreeSet<String> = theirs
+            .iter()
+            .filter_map(|m| {
+                if let Some(app) = m.at.strip_prefix(APPDATA) {
+                    return Some(app.to_string());
+                }
+                m.at.starts_with("apps/")
+                    .then(|| self.bundle(m.space))
+                    .flatten()
+                    .map(|b| b.manifest().id.clone())
+            })
+            .collect();
+        let mut skip = BTreeSet::new();
+        let mut apps = Vec::new();
+        for m in mounts.iter().filter(|m| m.at.starts_with("apps/")) {
+            let Some(bundle) = self.bundle(m.space) else {
+                continue;
+            };
+            let app = bundle.manifest().id.clone();
+            skip.insert(m.name.clone());
+            let data = mounts
+                .iter()
+                .find(|d| d.at == format!("{APPDATA}{app}"))
+                .inspect(|d| {
+                    skip.insert(d.name.clone());
+                })
+                .map(|d| d.space);
+            let views = self.views_in(old, &app);
+            skip.extend(views.iter().map(|v| format!("{VIEWS}{app}/{}", v.name)));
+            apps.push(OldApp {
+                already: their_apps.contains(&app),
+                app,
+                at: m.at.clone(),
+                space: m.space,
+                data,
+                views,
+            });
+        }
+        (apps, skip)
+    }
+
+    /// Moves an app of this node into the home space of the identity, which
+    /// is now `self.home`: its files, its private data and its grants, which
+    /// go to the key it has now (from the seed of the identity), so it keeps
+    /// what it had. Every node of the person may read and keep its files and
+    /// keep its data, as for an app installed after the node joined.
+    pub(super) fn move_app(&mut self, old: &OldApp, changed: &Changed) -> Result<(), Error> {
+        let app = &old.app;
+        if old.already {
+            self.log(format!(
+                "the identity has the app {app} already, and this node uses it; what the app \
+                 had on this node stays in the space {}",
+                old.data.unwrap_or(old.space)
+            ));
+            return Ok(());
+        }
+        let before = self.key.derive("apps").derive(&format!("app:{app}"));
+        let now = self.app_key(app);
+        self.node.add_shared_key(before.clone());
+        self.node.add_shared_key(now.clone());
+        let person = self.identity_principal();
+        let all = Resource::Prefix(String::new());
+        if let Some(person) = person {
+            self.write(None, old.space, vec![give(person, &READ, &all)], changed)?;
+        }
+        // The data space stays owned by the key the app had: that key gives
+        // the key it has now every permission on it.
+        if let Some(data) = old.data {
+            let mut acts = Vec::new();
+            if before.public() != now.public() {
+                let every: Vec<Permission> = READ.into_iter().chain(WRITE).chain(MANAGE).collect();
+                acts.push(give(Principal::Key(now.public()), &every, &all));
+            }
+            if let Some(person) = person {
+                acts.push(give(person, &[Permission::DataKeep], &all));
+            }
+            if !acts.is_empty() {
+                self.write(Some(&before), data, acts, changed)?;
+            }
+        }
+        // Each mount in its view: the same grant again, to the key it has
+        // now, and the one to the old key taken back.
+        let home = self.home;
+        for v in &old.views {
+            let given = v.grant.and_then(|id| {
+                let s = self.node.space(v.space)?;
+                s.grants().into_iter().find(|g| g.given.id == id)
+            });
+            let grant = match given {
+                Some(g) if before.public() != now.public() => {
+                    let to = Principal::Key(now.public());
+                    let act = give(to, &g.given.permissions, &g.given.on);
+                    let id = self.write(None, v.space, vec![act], changed)?;
+                    if let Err(e) = self.write(
+                        None,
+                        v.space,
+                        vec![Act::Take { grant: g.given.id }],
+                        changed,
+                    ) {
+                        tracing::debug!("the old grant of {app} stays: {e}");
+                    }
+                    Some(id)
+                }
+                _ => v.grant,
+            };
+            let text = format!(
+                "{}\n{}\n{}",
+                v.space,
+                v.prefix,
+                grant.map(grant_text).unwrap_or_default()
+            );
+            self.put_name(
+                None,
+                home,
+                &format!("{VIEWS}{app}/{}", v.name),
+                text.as_bytes(),
+                changed,
+            )?;
+        }
+        // The app at the same name if it is free, else at a second name.
+        let taken: BTreeSet<String> = self.mounts().into_iter().map(|(at, _)| at).collect();
+        let at = if taken.contains(&old.at) {
+            second_name_for_space(&old.at, old.space)
+        } else {
+            old.at.clone()
+        };
+        self.mount(old.space, &at, changed)?;
+        if let Some(data) = old.data {
+            self.mount(data, &format!("{APPDATA}{app}"), changed)?;
+        }
+        self.log(format!(
+            "the app {app} of this node is now an app of the identity, at /{at}"
+        ));
+        Ok(())
+    }
+}
+
+/// An app that was installed on a node before it joined an identity.
+#[derive(Clone, Debug)]
+pub(super) struct OldApp {
+    /// The ID in its manifest.
+    pub(super) app: String,
+    /// Where it is mounted: `apps/<name>`.
+    pub(super) at: String,
+    /// The space with its files.
+    pub(super) space: Hash,
+    /// Its private data space.
+    pub(super) data: Option<Hash>,
+    /// The mounts in its view.
+    pub(super) views: Vec<ViewMount>,
+    /// The identity has the same app already: it does not move.
+    pub(super) already: bool,
+}
+
+/// An act that gives `permissions` on `on` to `to`.
+fn give(to: Principal, permissions: &[Permission], on: &Resource) -> Act {
+    Act::Give {
+        to,
+        effect: Effect::Allow,
+        permissions: permissions.to_vec(),
+        on: on.clone(),
+    }
+}
+
+/// A name for an app that moves in when another app is at its name.
+fn second_name_for_space(at: &str, space: Hash) -> String {
+    format!("{at}~{}", &space.to_string()[..8])
 }
 
 /// What an app may call. Every call is checked against the grants of the

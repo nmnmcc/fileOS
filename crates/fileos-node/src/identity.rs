@@ -968,6 +968,7 @@ impl Inner {
             return self.process(step, changed);
         }
         let old = self.home;
+        let (apps, skip) = self.apps_to_move(old, target);
         let ours: Vec<(String, Vec<u8>)> = self
             .node
             .space(old)
@@ -975,6 +976,7 @@ impl Inner {
             .unwrap_or_default()
             .iter()
             .filter_map(|f| Some((f.versions.first()?.name.clone(), self.bytes(old, f)?)))
+            .filter(|(name, _)| !skip.contains(name))
             .collect();
         let theirs: BTreeSet<String> = self
             .node
@@ -994,6 +996,16 @@ impl Inner {
                 self.home = old;
                 tracing::debug!("the home space of the identity is not ready: {e}");
                 return Ok(());
+            }
+        }
+        // The apps of this node move over with their data and grants.
+        for app in &apps {
+            if let Err(e) = self.move_app(app, changed) {
+                tracing::warn!("the app {} did not move to the identity: {e}", app.app);
+                self.log(format!(
+                    "the app {} did not move to the identity: {e}",
+                    app.app
+                ));
             }
         }
         self.follow_mounts(changed)?;

@@ -210,6 +210,8 @@ struct Inner {
     /// The identity space that is mounted, and the one the identity moved
     /// to from it with a new signing key, while the mount is not changed yet.
     identity_moved: Option<(Hash, Hash)>,
+    /// The mount files at a second name that the person was told of.
+    told: BTreeSet<Id>,
     /// The mounts in memory, with the home space and its heads they come
     /// from. They are read again when the home space changes.
     mounts: RefCell<Option<MountsAt>>,
@@ -219,7 +221,25 @@ struct Inner {
 struct MountsAt {
     home: Hash,
     heads: Vec<Hash>,
-    mounts: Vec<(String, Hash)>,
+    mounts: Vec<MountFile>,
+}
+
+/// One mount, as its file in the home space says it.
+#[derive(Clone, Debug)]
+struct MountFile {
+    /// The name it is mounted at, without `/`. A second name when another
+    /// mount file has the same name and a lower ID.
+    at: String,
+    space: Hash,
+    /// The mount file in the home space.
+    file: Id,
+    /// The name of that file: `.mounts/` and the name it was mounted at.
+    name: String,
+}
+
+/// The name a mount is at when another mount had its name first.
+fn second_name(at: &str, file: Id) -> String {
+    format!("{at}~{}", &file.entry.to_string()[..8])
 }
 
 /// A file version ready to read in chunks.
@@ -504,6 +524,7 @@ impl Node {
             rendezvous_tag: 0,
             rendezvous_sent: None,
             mounts: RefCell::new(None),
+            told: BTreeSet::new(),
         };
         // Follow the mounted spaces that are not here yet.
         for (_, id) in inner.mounts() {
@@ -824,39 +845,74 @@ impl Inner {
     /// They are kept in memory, and read again from the home space only
     /// when its heads change.
     fn mounts(&self) -> Vec<(String, Hash)> {
-        let Some(home) = self.node.space(self.home) else {
+        self.mount_files()
+            .into_iter()
+            .map(|m| (m.at, m.space))
+            .collect()
+    }
+
+    /// Every mount, with the file in the home space that says it.
+    ///
+    /// Two nodes of a person can mount a space at the same name at the same
+    /// moment, when they are not in touch. Then the home space has two mount
+    /// files with that name. Every node settles it the same way, from the
+    /// files alone: the file with the lowest ID (the hash of the entry that
+    /// made it, then its place in the entry) keeps the name, and each other
+    /// one is at the name with `~` and the first 8 characters of its file ID
+    /// after it, such as `photos~1a2b3c4d`. Neither is lost, and the person
+    /// can take one away or mount it again at another name.
+    fn mount_files(&self) -> Vec<MountFile> {
+        self.mount_files_in(self.home)
+    }
+
+    /// Every mount that the home space `home` has, as [`Inner::mount_files`].
+    fn mount_files_in(&self, at_home: Hash) -> Vec<MountFile> {
+        let Some(home) = self.node.space(at_home) else {
             return Vec::new();
         };
-        let heads = home.heads();
-        if let Some(m) = &*self.mounts.borrow()
-            && m.home == self.home
-            && m.heads == heads
-        {
-            return m.mounts.clone();
-        }
-        let mut all_read = true;
-        let mounts: Vec<(String, Hash)> = home
-            .files()
+        // `files` is sorted by file ID, so the first of a name keeps it.
+        let mut taken = BTreeSet::new();
+        home.files()
             .into_iter()
             .filter_map(|f| {
                 let v = f.versions.iter().find(|v| v.name.starts_with(MOUNTS))?;
                 let at = v.name[MOUNTS.len()..].to_string();
-                let Some(bytes) = self.bytes(self.home, &f) else {
-                    all_read = false;
-                    return None;
+                let bytes = self.bytes(at_home, &f)?;
+                let space = String::from_utf8(bytes).ok()?.trim().parse().ok()?;
+                let at = if taken.insert(at.clone()) {
+                    at
+                } else {
+                    second_name(&at, f.id)
                 };
-                let id = String::from_utf8(bytes).ok()?.trim().parse().ok()?;
-                Some((at, id))
+                Some(MountFile {
+                    at,
+                    space,
+                    file: f.id,
+                    name: v.name.clone(),
+                })
             })
+            .collect()
+    }
+
+    /// Tells the person, once, of each mount that is at a second name
+    /// because another node mounted something at the same name.
+    fn tell_second_names(&mut self) {
+        let second: Vec<MountFile> = self
+            .mount_files()
+            .into_iter()
+            .filter(|m| m.name[MOUNTS.len()..] != m.at)
             .collect();
-        // A mount whose content or key is not here yet may come with no new
-        // entry, so the mounts are kept only when every one was read.
-        *self.mounts.borrow_mut() = all_read.then(|| MountsAt {
-            home: self.home,
-            heads,
-            mounts: mounts.clone(),
-        });
-        mounts
+        for m in second {
+            if self.told.insert(m.file) {
+                let first = &m.name[MOUNTS.len()..];
+                tracing::info!(name: "node.mount.second_name", at = %m.at, space = %m.space, "two mounts had one name");
+                self.log(format!(
+                    "two nodes mounted a space at /{first} at the same time; the space {} \
+                     is now at /{} (take it away or mount it again at another name)",
+                    m.space, m.at
+                ));
+            }
+        }
     }
 
     /// The space and the name in it of a node path. Names are in the home
@@ -1025,9 +1081,14 @@ impl Inner {
         changed: &Changed,
     ) -> Result<(), Error> {
         let at = clean(path);
-        if author.is_none() && self.mounts().iter().any(|(m, _)| *m == at) {
+        if author.is_none()
+            && let Some(m) = self.mount_files().into_iter().find(|m| m.at == at)
+        {
+            // The mount file itself: there may be two with one name.
             let home = self.home;
-            return self.delete_name(None, home, &format!("{MOUNTS}{at}"), changed);
+            let file = self.node.space(home).and_then(|s| s.file(m.file));
+            let file = file.ok_or_else(|| Error::not_found(format!("/{at} is not there")))?;
+            return self.delete_file(None, home, &m.name, &file, changed);
         }
         let (space, name) = self.resolve(path);
         self.delete_name(author, space, &name, changed)
@@ -1049,6 +1110,17 @@ impl Inner {
             .into_iter()
             .next()
             .ok_or_else(|| Error::not_found(format!("{name:?} is not there")))?;
+        self.delete_file(author, space, name, &file, changed)
+    }
+
+    fn delete_file(
+        &mut self,
+        author: Option<&SecretKey>,
+        space: Hash,
+        name: &str,
+        file: &File,
+        changed: &Changed,
+    ) -> Result<(), Error> {
         let act = Act::Change {
             file: file.id,
             parents: file.versions.iter().map(|v| v.id).collect(),
@@ -1393,6 +1465,7 @@ impl Inner {
         }
         if mounts_changed {
             self.follow_mounts(changed)?;
+            self.tell_second_names();
         }
         if let Some(net) = self.net.clone() {
             for (to, msg) in out {

@@ -129,9 +129,11 @@ A node makes a checkpoint of a space it owns after 1000 entries (a policy).
 
 A node has a **home space**. Other spaces are mounted in it at names, so
 `/photos/2026/a.jpg` is the name `2026/a.jpg` in the space mounted at
-`photos`. A mount is a small file in the home space, under `.mounts/`. The
-node keeps the mounts in memory, and reads them again only when the home
-space changes.
+`photos`. A mount is a small file in the home space, under `.mounts/`. When
+two nodes of a person mount at one name at the same moment, the mount file
+with the lowest ID keeps the name, and the other is at a second name such as
+`/photos~1a2b3c4d` (see [Apps as workers](../workers/)). The node keeps
+the mounts in memory, and reads them again only when the home space changes.
 
 ```
 /photos/...            a space, mounted
@@ -288,6 +290,8 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | Schedules: a request from the kernel to the app                   | Yes                                          |
 | Watch options: recursive, kinds, filter, include, batch, since    | Yes                                          |
 | Apps that belong to the identity, the same on every node          | Yes                                          |
+| Apps of a node move to the identity when it joins                 | Yes                                          |
+| Two mounts at one name: settled the same way on every node        | Yes                                          |
 | Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-space`, tested in `fileos-sim`) |
 | Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
 | `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
