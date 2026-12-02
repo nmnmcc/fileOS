@@ -528,8 +528,8 @@ is **one rule for both**:
   others `name (author)`, with the author of that version.
 - When the name has an extension, the author goes before it, so the file
   still opens in the right app: `cat (Mom).jpg`. When two entries would still
-  have the same name, the first 4 letters of the ID are added: `cat (Mom
-7Hq2).jpg`.
+  have the same name, the first 4 letters of the ID are added:
+  `cat (Mom 7Hq2).jpg`.
 - The author is the name the node knows for that principal (a contact's
   name), or else a short form of its DID or key.
 
@@ -563,9 +563,9 @@ the names of principals.
   - For `[[permissions]] path = "/photos"`, the link is at the same path in
     the app's root: the kernel makes the dirs above it in the app's log. If
     the person has no `/photos`, the kernel makes it at install.
-  - For a grant at run time (the picker, `fileos app answer`, `fileos app
-grant`), the link is at **`granted/<name>`**, where name is the dir's own
-    name.
+  - For a grant at run time (the picker, `fileos app answer` or
+    `fileos app grant`), the link is at **`granted/<name>`**, where name is
+    the dir's own name.
 - The app sees the granted dir's own name, and **nothing above it**: not the
   path, not the dirs above, not the log.
 - A grant to the owner's apps does not split the dir (see [Which dirs have
