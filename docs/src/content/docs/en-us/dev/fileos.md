@@ -163,7 +163,9 @@ How sync works:
   can have two entries with one number, when its node wrote the acts of a
   stale entry again on top; the heads bring the one that numbers do not.
   When entries wait for entries that still do not come, the node asks that
-  peer once for the whole space.
+  peer for them by hash (`WantEntries`), once each and at most 64 at a time.
+  It never asks for the whole space for this, because anyone can send an
+  entry that waits for ever.
 - New entries go to every connected node that may keep the space, and are
   sent on from there.
 - A node that is far behind can start from the last owner-signed snapshot.
@@ -318,7 +320,14 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 4. **Asking for content** looks over all the content of a space each time
    content comes, so the first sync of a large space is slow (5000 files:
    2.4 s).
-5. Speed of WASM and of the kernel on home hardware is not measured yet.
+5. **Two entries at one number** in one log are taken, and both are kept;
+   nothing marks the log as forked, and a node can make as many as it likes.
+   A stale entry can also become valid again: a checkpoint that was not made
+   by the owner can stop being valid through strong removal, after the node
+   wrote the acts of the stale entry again on top and after other nodes
+   compacted it away. Then nodes can have different states. Entries that wait
+   for entries that never come are kept, with no limit yet.
+6. Speed of WASM and of the kernel on home hardware is not measured yet.
 
 ## Next steps
 
