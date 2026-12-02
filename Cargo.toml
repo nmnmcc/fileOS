@@ -69,7 +69,7 @@ bs58 = { version = "0.5.1", default-features = false, features = ["alloc"] }
 # for ed25519-dalek and hkdf.
 sha2 = { version = "0.11.3", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
-getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
+getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
 # Encryption of content and keys. HPKE (RFC 9180) sends keys to each device;
 # it uses x25519-dalek, curve25519-dalek, hkdf and sha2, which libp2p already
 # builds. XChaCha20-Poly1305 encrypts chunks and wraps keys.
