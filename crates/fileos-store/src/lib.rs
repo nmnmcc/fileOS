@@ -38,6 +38,9 @@ pub use cache::CacheStat;
 pub struct Store {
     dir: PathBuf,
     entropy: fn() -> Result<[u8; 32], Error>,
+    /// The bytes in the cache of each app, once known. Every change to cache
+    /// files holds this lock.
+    caches: std::sync::Arc<std::sync::Mutex<BTreeMap<String, u64>>>,
 }
 
 fn io_error(path: &Path, error: io::Error) -> Error {
@@ -81,6 +84,7 @@ impl Store {
         Ok(Self {
             dir: dir.to_path_buf(),
             entropy,
+            caches: std::sync::Arc::default(),
         })
     }
 

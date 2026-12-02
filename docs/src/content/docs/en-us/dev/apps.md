@@ -145,7 +145,8 @@ the others (`std::fs::write("/cache/index.db", …)`), with these differences:
   when the node sets no other (`Node::set_cache_budget`). When a write goes
   over it, the kernel deletes the cache files that were used least recently,
   until the cache is inside the budget again. A file larger than the budget
-  is not written.
+  is not written. Each file counts as a whole number of blocks of 4 KiB, so
+  many small or empty files also fill the budget.
 - The kernel may delete them at any time, so an app must work without them.
 - No permission is needed: only the app sees its own cache.
 

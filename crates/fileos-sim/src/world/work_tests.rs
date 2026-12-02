@@ -144,9 +144,9 @@ impl Person {
 
 fn job(person: &Person, what: &str) -> Job {
     Job {
-        id: work::change_id("photos", person.home, what, &[]),
+        id: work::schedule_id("photos", what, 0),
         app: "photos".into(),
-        kind: Kind::Change,
+        kind: Kind::Schedule,
         what: what.into(),
         list: person.list(),
     }
@@ -278,27 +278,6 @@ fn a_node_does_not_handle_an_event_with_a_done_mark() {
 
 #[test]
 fn every_node_works_out_the_same_event_ids() {
-    let space = Hash::of(b"space");
-    let a = Id {
-        entry: Hash::of(b"a"),
-        index: 0,
-    };
-    let b = Id {
-        entry: Hash::of(b"b"),
-        index: 1,
-    };
-    assert_eq!(
-        work::change_id("photos", space, "/x", &[a, b]),
-        work::change_id("photos", space, "/x", &[b, a])
-    );
-    assert_ne!(
-        work::change_id("photos", space, "/x", &[a]),
-        work::change_id("photos", space, "/x", &[a, b])
-    );
-    assert_ne!(
-        work::change_id("photos", space, "/x", &[a]),
-        work::change_id("chat", space, "/x", &[a])
-    );
     assert_eq!(
         work::schedule_id("photos", "reindex", 7),
         work::schedule_id("photos", "reindex", 7)
@@ -360,43 +339,6 @@ fn lists_are_read_from_text() {
     work::parse_list("not-a-key").unwrap_err();
     assert_eq!("change".parse::<Kind>().unwrap(), Kind::Change);
     "watch".parse::<Kind>().unwrap_err();
-}
-
-/// The ID of the change event for `name`, as one node works it out.
-fn change_on(p: &Person, node: usize, name: &str) -> Hash {
-    let heads = p.world.space(node, p.home).unwrap().heads_of(name);
-    work::change_id("photos", p.home, &format!("/{name}"), &heads)
-}
-
-#[test]
-fn a_node_that_gets_two_changes_in_one_batch_works_out_the_same_event_id() {
-    let mut p = Person::new(2);
-    p.world.disconnect(0, 1);
-    let home = p.home;
-    // The first node makes a file and changes it: two events.
-    let file = p.world.put(0, home, "photos/g.jpg", b"one").unwrap();
-    let made = change_on(&p, 0, "photos/g.jpg");
-    p.world
-        .change(0, home, file, "photos/g.jpg", Some(b"two"))
-        .unwrap();
-    let changed = change_on(&p, 0, "photos/g.jpg");
-    assert_ne!(made, changed);
-    // The second node gets both at once, and sees only the second change:
-    // it has the same ID, so the done mark of the first node stops it.
-    p.world.connect(0, 1);
-    assert_eq!(change_on(&p, 1, "photos/g.jpg"), changed);
-
-    // Each delete is its own event, also of a name used again.
-    p.world.change(0, home, file, "photos/g.jpg", None).unwrap();
-    let deleted = change_on(&p, 0, "photos/g.jpg");
-    let again = p.world.put(0, home, "photos/g.jpg", b"three").unwrap();
-    p.world
-        .change(0, home, again, "photos/g.jpg", None)
-        .unwrap();
-    let deleted_again = change_on(&p, 0, "photos/g.jpg");
-    assert_ne!(deleted, changed);
-    assert_ne!(deleted, deleted_again);
-    assert_eq!(change_on(&p, 1, "photos/g.jpg"), deleted_again);
 }
 
 #[test]

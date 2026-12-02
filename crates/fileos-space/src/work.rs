@@ -12,15 +12,13 @@
 //!
 //! The host gives the time, the nodes that are online and the "done" marks
 //! that it has; [`Work`] says what to run and when. Every node works out the
-//! same ID for the same event ([`change_id`], [`schedule_id`]), so a "done"
+//! same ID for the same event (such as [`schedule_id`]), so a "done"
 //! mark from one node stops the others.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Error, Hash, PublicKey};
 use serde::{Deserialize, Serialize};
-
-use crate::Id;
 
 /// The kinds of event, each with its own list of nodes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -66,19 +64,6 @@ impl std::str::FromStr for Kind {
                 ))
             })
     }
-}
-
-/// The ID of a change event.
-///
-/// It is made from the app, the path it is told of, and the newest versions
-/// of the file ([`crate::Space::heads_of`]). It does not have the kind of
-/// change: a node that gets two changes in one batch sees only
-/// the second, and must work out the same ID for it as a node that saw both.
-pub fn change_id(app: &str, space: Hash, path: &str, heads: &[Id]) -> Hash {
-    let mut heads = heads.to_vec();
-    heads.sort();
-    heads.dedup();
-    Hash::of_value(&("fileos/change", app, space, path, heads))
 }
 
 /// The ID of a schedule event: the app, the schedule and the time slot.
