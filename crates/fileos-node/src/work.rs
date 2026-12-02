@@ -33,7 +33,7 @@ pub(super) const DONE: &str = ".done/";
 /// Says if a name in the home space is a setting or a mark of the kernel
 /// for events, which apps never hear of.
 pub(super) fn kernel_name(name: &str) -> bool {
-    [WORK, ALWAYS_ON, DONE]
+    [WORK, ALWAYS_ON, DONE, super::auth::LINKS]
         .iter()
         .any(|prefix| name.starts_with(prefix))
 }
@@ -157,7 +157,8 @@ impl Inner {
         )
     }
 
-    /// Deletes the "done" marks older than [`DONE_KEPT`].
+    /// Deletes the "done" marks older than [`DONE_KEPT`], and the marks
+    /// that take back signed URLs that have ended.
     ///
     /// Only one node does it, so that the marks are not deleted many times:
     /// the first online node of the default list for `change`.
@@ -180,11 +181,12 @@ impl Inner {
                 (v.name.starts_with(DONE) && now.saturating_sub(v.time) > DONE_KEPT)
                     .then(|| v.name.clone())
             })
+            .chain(self.ended_link_marks(now / 1000))
             .collect();
         for name in old {
             let home = self.home;
             if let Err(error) = self.delete_name(None, home, &name, changed) {
-                tracing::debug!(name: "node.work.prune.failed", %error, "could not delete a done mark");
+                tracing::debug!(name: "node.work.prune.failed", %error, "could not delete a mark");
             }
         }
     }
@@ -636,6 +638,7 @@ mod tests {
         assert!(kernel_name(".done/abc"));
         assert!(kernel_name(".work/photos/change"));
         assert!(kernel_name(".always-on/abc"));
+        assert!(kernel_name(".links/photos/abc"));
         assert!(!kernel_name("photos/a.jpg"));
         assert!(!kernel_name(".donekey"));
     }

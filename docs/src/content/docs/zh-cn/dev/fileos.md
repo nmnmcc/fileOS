@@ -229,6 +229,7 @@ wit/fileos.wit      App 接口
 | 把请求转给另一个节点；`<app>.localhost` 地址              | 是                                           |
 | App 的 `wasi:filesystem`（可以用 `std::fs`）              | 是                                           |
 | 用户登录（带 PKCE 和 DPoP 的 OAuth）                      | 是                                           |
+| 签名 URL（URI Signing，RFC 9246）                         | 是                                           |
 
 ## 代价和未决问题
 

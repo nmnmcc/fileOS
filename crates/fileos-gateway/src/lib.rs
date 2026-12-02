@@ -19,7 +19,9 @@
 //! with the token from the data directory. Requests act with the node key.
 //! Sign-in for people is apart, with no token: see the `signin` module.
 //! A request to an app with `Authorization: DPoP <token>` and a good `DPoP`
-//! proof reaches the app with the person in `FileOS-User`.
+//! proof reaches the app with the person in `FileOS-User`. So does a request
+//! with a good signed URL (RFC 9246), with the ID of the link in
+//! `FileOS-Link`.
 //!
 //! | Request                                      | What it does                         |
 //! | -------------------------------------------- | ------------------------------------ |
@@ -271,7 +273,13 @@ async fn serve(
 /// The headers that only the kernel may give an app. The kernel signs
 /// people in, so an app gets no cookies or credentials, and no person that
 /// the kernel did not say.
-const KERNEL_HEADERS: [&str; 4] = ["cookie", "authorization", "fileos-user", "fileos-event"];
+const KERNEL_HEADERS: [&str; 5] = [
+    "cookie",
+    "authorization",
+    "fileos-user",
+    "fileos-link",
+    "fileos-event",
+];
 
 /// Says if a path of an app is for the kernel only, such as the requests
 /// for schedules. Requests from outside never reach these paths.
@@ -315,26 +323,42 @@ async fn app(node: &Node, id: &str, host: &str, req: Request<Incoming>) -> Reply
     }
     let (mut parts, body) = req.into_parts();
     let get = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-    let person = if let Some(authorization) =
-        get("authorization").filter(|a| a.starts_with("DPoP "))
-    {
-        let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-        let (authorization, dpop) = (authorization.to_string(), get("dpop").map(str::to_string));
-        let (node, method, host, path) = (
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |p| p.as_str())
+        .to_string();
+    let authorization = get("authorization")
+        .filter(|a| a.starts_with("DPoP "))
+        .map(str::to_string);
+    // A signed URL has the package as a parameter of its own, not only the
+    // name somewhere in the path. Two packages are not good: they are
+    // checked, and refused.
+    let signed = authorization.is_none() && !matches!(fileos_auth::link::take(&path), Ok(None));
+    let person = if authorization.is_some() || signed {
+        let dpop = get("dpop").map(str::to_string);
+        let (node, method, host, id) = (
             node.clone(),
             parts.method.to_string(),
             host.to_string(),
-            path.to_string(),
+            id.to_string(),
         );
         tokio::task::spawn_blocking(move || {
-            signin::person(
-                &node,
-                Some(&authorization),
-                dpop.as_deref(),
-                &method,
-                &host,
-                &path,
-            )
+            if signed {
+                let url = format!("http://{host}{path}");
+                node.check_link(&id, &url, &method, signin::now())
+                    .map(|(person, link)| Some((person, Some(link.id))))
+            } else {
+                signin::person(
+                    &node,
+                    authorization.as_deref(),
+                    dpop.as_deref(),
+                    &method,
+                    &host,
+                    &path,
+                )
+                .map(|p| p.map(|p| (p, None)))
+            }
         })
         .await
         .unwrap_or_else(|e| {
@@ -348,14 +372,23 @@ async fn app(node: &Node, id: &str, host: &str, req: Request<Incoming>) -> Reply
     }
     parts.headers.remove("dpop");
     match person {
-        Ok(Some(person)) => {
+        Ok(Some((person, link))) => {
             if let Ok(value) = HeaderValue::from_str(&person) {
                 parts.headers.insert("fileos-user", value);
+            }
+            if let Some(value) = link.and_then(|l| HeaderValue::from_str(&l).ok()) {
+                parts.headers.insert("fileos-link", value);
             }
         }
         Ok(None) => {}
         Err(error) if error.is_unavailable() || !error.is_invalid() && !error.is_denied() => {
             return error_reply(&error);
+        }
+        Err(error) if signed => {
+            tracing::info!(name: "gateway.app.link.failed", app = id, %error, "a signed URL was not good");
+            let mut answer = reply(StatusCode::FORBIDDEN, "the signed URL is not good\n");
+            clean_app_headers(answer.headers_mut());
+            return answer;
         }
         Err(error) => {
             tracing::info!(name: "gateway.app.sign_in.failed", app = id, %error, "app sign-in failed");
@@ -605,7 +638,7 @@ async fn sign_in(node: Node, host: &str, req: Request<Incoming>) -> Reply {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     };
-    let (origin, dpop) = (get("origin"), get("dpop"));
+    let (origin, dpop, authorization) = (get("origin"), get("dpop"), get("authorization"));
     let body = match req.into_body().collect().await {
         Ok(body) => body.to_bytes().to_vec(),
         Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n")),
@@ -621,6 +654,7 @@ async fn sign_in(node: Node, host: &str, req: Request<Incoming>) -> Reply {
                 host: &host,
                 origin: origin.as_deref(),
                 dpop: dpop.as_deref(),
+                authorization: authorization.as_deref(),
                 body,
             },
         )

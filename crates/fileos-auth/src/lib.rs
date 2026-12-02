@@ -12,11 +12,16 @@
 //! - [`dpop`]: `DPoP` proofs (RFC 9449), so that a token is good only with a
 //!   key that the browser cannot give out.
 //! - [`token`]: access tokens, signed by the node key.
+//! - [`jws`]: JSON Web Signatures made with a node key (`EdDSA`).
+//! - [`link`]: signed URLs (URI Signing, RFC 9246), for `<img>` and
+//!   download links, which cannot send a token.
 //! - [`Auth`]: the state of the authorization server: passkeys, codes,
 //!   refresh tokens that change at each use, and take-backs (RFC 7009).
 
 pub mod b64;
 pub mod dpop;
+pub mod jws;
+pub mod link;
 pub mod pkce;
 pub mod token;
 pub mod webauthn;

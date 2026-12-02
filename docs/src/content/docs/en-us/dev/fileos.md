@@ -289,6 +289,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
 | `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
 | Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |
+| Signed URLs (URI Signing, RFC 9246)                               | Yes                                          |
 
 ## Costs and open questions
 

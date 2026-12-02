@@ -84,6 +84,7 @@ fileos node status
   - [x] 一个程序（`fileos`）加一个数据目录
   - [x] 本地网关和命令行
   - [x] 用 passkey 登录 App：带 PKCE 的 OAuth 2.0，绑定 DPoP 的令牌，不用 Cookie
+  - [x] 用于 `<img>`、下载和限时链接的签名 URL（RFC 9246）
 
 ## 文档
 
