@@ -101,6 +101,14 @@ impl Node {
                     let Inner { node, store, .. } = &mut *inner;
                     node.receive(from, *msg, store)
                 }
+                Some(fileos_net::Event::RendezvousRequest { from, id, request }) => {
+                    inner.rendezvous_request(from, id, *request);
+                    return;
+                }
+                Some(fileos_net::Event::RendezvousResponse { tag, response }) => {
+                    inner.rendezvous_response(tag, response.map(|r| *r));
+                    return;
+                }
                 Some(fileos_net::Event::SendFailed { to, content }) => {
                     inner.send_failed(to, content);
                     return;
@@ -124,6 +132,7 @@ impl Node {
                     let now = (inner.clock)();
                     inner.node.set_time(now);
                     inner.publish_addresses(&self.shared.changed);
+                    inner.publish_rendezvous(&self.shared.changed);
                     let Inner {
                         node,
                         store,

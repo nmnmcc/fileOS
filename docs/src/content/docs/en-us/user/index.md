@@ -118,6 +118,11 @@ give to other people. Only the node that holds the signing key can add nodes
   node. All your nodes move to it by themselves.
 - **More rotation keys.** `fileos identity add-rotation-key <did:key>` and
   `fileos identity remove-rotation-key <did:key>`.
+- **Find someone.** `fileos identity find <their link, DID or domain>` finds
+  their nodes and connects to them.
+- **Rendezvous nodes.** Your nodes send where they are to the rendezvous
+  nodes in your list (`meet` in `fileos identity`). Change it with
+  `fileos identity add-rendezvous` and `remove-rendezvous`.
 - **Your domain as your name.** `fileos identity add-name alice.example` prints a
   DNS record to make. `fileos identity check-name alice.example` says if the
   name works.

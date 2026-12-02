@@ -99,6 +99,15 @@ enum NodeCommand {
         /// Do not look for nodes on the home network.
         #[arg(long)]
         no_mdns: bool,
+        /// Whom this node keeps rendezvous records for: `owner` (the nodes
+        /// of its identity and the ones it trusts), `everyone` (to be a
+        /// rendezvous node for many people), or `off`.
+        #[arg(long, default_value = "owner")]
+        rendezvous: String,
+        /// The most rendezvous records this node keeps in memory. A record
+        /// is about 1 KiB.
+        #[arg(long, default_value_t = 10_000)]
+        rendezvous_records: usize,
     },
     /// What the node is doing: its key, addresses, peers and spaces.
     Status,
@@ -203,6 +212,21 @@ enum IdentityCommand {
     /// Check a domain name: where DNS and the web point it, and if the DID
     /// points back.
     CheckName { domain: String },
+    /// Find the nodes of an identity, and connect to them: by its DID, its
+    /// link (with hints) or its domain name.
+    Find { identity: String },
+    /// Add a rendezvous node (a multiaddr) to the list of the identity.
+    /// The nodes of the identity send their addresses there, and people who
+    /// look for the identity ask there.
+    AddRendezvous {
+        addr: String,
+        /// Put it first, for example for a node of yours with a public
+        /// address.
+        #[arg(long)]
+        first: bool,
+    },
+    /// Take a rendezvous node out of the list, the one of the project too.
+    RemoveRendezvous { addr: String },
 }
 
 #[derive(Subcommand)]
@@ -427,7 +451,18 @@ fn node(command: NodeCommand, dir: &Path) -> Result<(), Error> {
             peer,
             port,
             no_mdns,
-        } => serve(dir, listen, peer, port, !no_mdns),
+            rendezvous,
+            rendezvous_records,
+        } => {
+            let rendezvous = fileos_node::RendezvousConfig {
+                help: rendezvous.parse()?,
+                limits: fileos_node::RendezvousLimits {
+                    records: rendezvous_records,
+                    ..fileos_node::RendezvousLimits::default()
+                },
+            };
+            serve(dir, listen, peer, port, !no_mdns, rendezvous)
+        }
         NodeCommand::Status => print(&Client::new(dir)?.call("GET", "/v0/status", &[])?),
         NodeCommand::Connect { addr } => Client::new(dir)?
             .call("POST", "/v0/dial", addr.as_bytes())
@@ -631,6 +666,27 @@ fn identity(client: &Client, command: Option<IdentityCommand>, dir: &Path) -> Re
         Some(IdentityCommand::CheckName { domain }) => {
             print(&client.call("GET", &format!("/v0/id/name?name={}", enc(&domain)), &[])?)
         }
+        Some(IdentityCommand::Find { identity }) => {
+            print(&client.call("GET", &format!("/v0/id/find?q={}", enc(&identity)), &[])?)
+        }
+        Some(IdentityCommand::AddRendezvous { addr, first }) => client
+            .call(
+                "POST",
+                &format!(
+                    "/v0/id/rendezvous?addr={}&first={}",
+                    enc(&addr),
+                    u8::from(first)
+                ),
+                &[],
+            )
+            .map(drop),
+        Some(IdentityCommand::RemoveRendezvous { addr }) => client
+            .call(
+                "DELETE",
+                &format!("/v0/id/rendezvous?addr={}", enc(&addr)),
+                &[],
+            )
+            .map(drop),
     }
 }
 
@@ -688,6 +744,7 @@ fn serve(
     peers: Vec<String>,
     port: u16,
     mdns: bool,
+    rendezvous: fileos_node::RendezvousConfig,
 ) -> Result<(), Error> {
     let config = NetConfig {
         listen,
@@ -698,6 +755,7 @@ fn serve(
     runtime.block_on(async {
         let node = Node::open(dir)?;
         let token = fileos_node::token(dir)?;
+        node.set_rendezvous(rendezvous);
         node.start_net(config)?;
         node.start_schedules();
         let port = fileos_gateway::start(node.clone(), port, token).await?;

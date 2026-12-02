@@ -791,6 +791,16 @@ fn route(
             ok(String::new())
         }
         (&Method::GET, "/v0/id/name") => ok(node.identity_check_name(&arg("name")?)?.to_string()),
+        (&Method::GET, "/v0/id/find") => ok(node.identity_find(&arg("q")?)?.to_string()),
+        (&Method::POST, "/v0/id/rendezvous") => {
+            let first = query.get("first").is_some_and(|v| v == "1");
+            node.identity_add_rendezvous(&arg("addr")?, first)?;
+            ok(String::new())
+        }
+        (&Method::DELETE, "/v0/id/rendezvous") => {
+            node.identity_remove_rendezvous(&arg("addr")?)?;
+            ok(String::new())
+        }
         (&Method::POST, "/v0/id/join") => {
             node.identity_join(arg("space")?.parse()?)?;
             ok(String::new())

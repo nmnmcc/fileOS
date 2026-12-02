@@ -1065,7 +1065,9 @@ dependencies = [
 name = "fileos-id"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bs58",
+ "chacha20poly1305",
  "fileos-core",
  "hmac",
  "serde",
@@ -1077,6 +1079,7 @@ name = "fileos-net"
 version = "0.1.0"
 dependencies = [
  "fileos-core",
+ "fileos-id",
  "fileos-space",
  "libp2p",
  "tokio",

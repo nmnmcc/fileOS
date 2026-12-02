@@ -85,6 +85,8 @@ App 做了什么不在 `fileos` 里，要在 App 里看。`fileos help <组>` �
 - **抄在纸上的恢复密钥。** 在保存密钥的节点上运行 `fileos identity new-recovery-key`，把 24 个单词抄在纸上。如果那个节点丢失或被盗，在你的另一个节点上运行 `fileos identity recover` 并输入这些单词。之后那个节点保存密钥，旧密钥什么也做不了。
 - **新的签名密钥。** `fileos identity new-signing-key` 在这个节点上生成一个。你的所有节点会自动迁移到它。
 - **更多轮换密钥。** `fileos identity add-rotation-key <did:key>` 和 `fileos identity remove-rotation-key <did:key>`。
+- **找到某人。** `fileos identity find <对方的链接、DID 或域名>` 找到对方的节点并连接。
+- **会合节点。** 你的节点会把自己的位置发给你列表中的会合节点（`fileos identity` 中的 `meet`）。用 `fileos identity add-rendezvous` 和 `remove-rendezvous` 修改列表。
 - **用你的域名作为名字。** `fileos identity add-name alice.example` 打印要创建的 DNS 记录。`fileos identity check-name alice.example` 告诉你这个名字是否可用。
 
 ## 登录 App

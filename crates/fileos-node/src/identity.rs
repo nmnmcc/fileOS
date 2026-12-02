@@ -41,6 +41,8 @@ pub struct Identity {
     pub holds_signing_key: bool,
     /// The nodes of the identity: the ones with a good certificate.
     pub nodes: Vec<PublicKey>,
+    /// The rendezvous nodes of the identity.
+    pub rendezvous: Vec<String>,
     /// Where the nodes of the identity are, as their address records say:
     /// this node's own, and the ones the other nodes sent.
     pub addresses: Vec<(PublicKey, Vec<String>)>,
@@ -448,7 +450,7 @@ impl Inner {
 
     /// The bytes of the files under `dir` in a space, by the rest of their
     /// name.
-    fn files_in(&self, space: Hash, dir: &str) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn files_in(&self, space: Hash, dir: &str) -> Vec<(String, Vec<u8>)> {
         let Some(s) = self.node.space(space) else {
             return Vec::new();
         };
@@ -523,7 +525,7 @@ impl Inner {
 
     /// The DID, the signing key and the space of the identity, when this
     /// node holds the signing key.
-    fn held_identity(&self) -> Result<(String, SecretKey, Hash), Error> {
+    pub(super) fn held_identity(&self) -> Result<(String, SecretKey, Hash), Error> {
         let none =
             || Error::denied("this node does not hold the signing key of an identity".into());
         let signing = self.signing_key.clone().ok_or_else(none)?;
@@ -633,9 +635,11 @@ impl Inner {
             for (name, _) in &mut more {
                 *name = format!("{}/{name}", fileos_id::REVOKED.trim_start_matches('/'));
             }
-            let home = fileos_id::HOME.trim_start_matches('/');
-            if let Some(bytes) = self.read_name(space, home) {
-                more.push((home.to_string(), bytes));
+            for file in [fileos_id::HOME, crate::RENDEZVOUS_FILE] {
+                let name = file.trim_start_matches('/');
+                if let Some(bytes) = self.read_name(space, name) {
+                    more.push((name.to_string(), bytes));
+                }
             }
             for (name, bytes) in more {
                 self.put_name(Some(&signing), new, &name, &bytes, changed)?;
@@ -767,6 +771,7 @@ impl Inner {
                 holds_rotation_key: false,
                 holds_signing_key: false,
                 nodes: Vec::new(),
+                rendezvous: Vec::new(),
                 addresses: Vec::new(),
                 link: None,
             });
@@ -786,7 +791,9 @@ impl Inner {
         // Other nodes find this one by its addresses only if it is one of
         // the nodes of the identity.
         let hints = if nodes.contains(&me) {
-            self.listening.clone()
+            let mut hints = self.own_addresses();
+            hints.extend(self.rendezvous_list());
+            hints
         } else {
             Vec::new()
         };
@@ -815,6 +822,7 @@ impl Inner {
                 .filter(|(n, _, _)| nodes.contains(n))
                 .map(|(n, addrs, _)| (n, addrs))
                 .collect(),
+            rendezvous: self.rendezvous_list(),
             nodes,
         })
     }
@@ -857,6 +865,7 @@ impl Inner {
                     .any(|(n, _, _)| *n == self.key.public())
                 {
                     self.addresses_sent = Some((addrs, now));
+                    self.own_record = Some(record);
                 }
                 if let Err(e) = self.process(step, changed) {
                     tracing::warn!("could not send the addresses of this node: {e}");
@@ -869,7 +878,7 @@ impl Inner {
     /// The addresses to put in this node's address record, the best
     /// first: addresses that other machines can reach before the ones of
     /// this machine only.
-    fn own_addresses(&self) -> Vec<String> {
+    pub(super) fn own_addresses(&self) -> Vec<String> {
         let local = |a: &String| a.starts_with("/ip4/127.") || a.starts_with("/ip6/::1/");
         let mut addrs: Vec<String> = self
             .listening
@@ -1146,6 +1155,9 @@ impl fmt::Display for Identity {
                     let _ = writeln!(out, "         at {addr}");
                 }
             }
+        }
+        for addr in &self.rendezvous {
+            let _ = writeln!(out, "meet     {addr}");
         }
         f.write_str(&out)
     }

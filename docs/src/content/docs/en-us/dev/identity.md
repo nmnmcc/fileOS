@@ -4,9 +4,10 @@ description: How a person has one identity, and how anyone who knows it finds al
 ---
 
 :::note[Status: design, partly built]
-`did:fileos`, the identity space, node certificates, identity links, more
-keys, domain names and address records are built (steps 1 to 3 of the
-[plan](#plan)). The rest is not built yet.
+Steps 1 to 4 of the [plan](#plan) are built: `did:fileos`, the identity
+space, node certificates, identity links, more keys, domain names, address
+records and rendezvous. The project's rendezvous node is not on a server
+yet (step 5). Relay addresses in address records are not built yet.
 :::
 
 ## The goal
@@ -378,6 +379,11 @@ shared rendezvous node or friend, we cannot find the nodes. In practice
 people get an identity from a link, a QR code or a friend, so there are
 always hints.
 
+`fileos identity find <DID, link or domain>` does a look and connects to the
+nodes it finds. A found node shows that it is a node of the identity (with
+`Iam`) when it connects; only a reader who has the DID log can check the
+certificate in a record before that.
+
 ## The protocol
 
 A libp2p request-response protocol, `/fileos/rendezvous/1`, with CBOR messages:
@@ -387,6 +393,56 @@ A libp2p request-response protocol, `/fileos/rendezvous/1`, with CBOR messages:
 
 The logic (records, checks, limits, what a rendezvous node keeps, the steps of
 a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
+
+## How it is built
+
+- **Records.** `fileos_id::rendezvous`. A record has the name, the node `N`,
+  `seq` and the end time in the clear, the sealed certificate and address
+  record, and the signature of `N` over all of them. The nonce comes from
+  the key and what is sealed. A record ends when its address record ends, or
+  at the end of the period after its own, and is at most 4 KiB.
+- **Sending.** A node of an identity sends its records for this period (and
+  in the last two hours, for the next one) to every node in the rendezvous
+  list and to the connected nodes of its identity, and keeps them in its own
+  store. It sends again when its address record changes, at a new period,
+  and every hour.
+- **The rendezvous list** is the file `/rendezvous` in the identity space,
+  one multiaddr on each line. With no file, the list is the project's
+  rendezvous node, `/dns/rendezvous.fileos.app/tcp/4001` (`PROJECT_RENDEZVOUS`
+  in `fileos-node`). `fileos identity add-rendezvous <addr> [--first]` and
+  `fileos identity remove-rendezvous <addr>` change the list; removing the
+  project's node writes a list without it. `fileos identity` shows the list
+  (`meet`), and the link of a node has its addresses and then the list as
+  hints. An address with `/dns/…` is looked up with the resolver of the
+  machine; an address with no `/p2p/…` goes to whatever node answers there.
+- **Whom a node helps** is a policy (`--rendezvous` of `fileos node run`):
+  `owner` by default (the nodes of its identity, and the nodes and people
+  with a grant in a space on the node), `everyone`, or `off`. Anyone may ask
+  `Find`.
+- **Limits** (`Limits`, a policy): 10 000 records by default
+  (`--rendezvous-records`), 16 places for each name, 10 writes a minute for
+  each node, 4 KiB for each record, and records end. The store is in memory
+  only.
+- **Tests** in `fileos-sim` (`rendezvous`): a look finds every node; a name
+  shows nothing of the DID; the order of a look; records over the end of a
+  period; every limit; records that do not check; a node of the identity
+  that answers for all of its nodes, and that has nothing after a restart
+  until they send again. `fileos-node/tests/rendezvous.rs` does a look over
+  libp2p.
+
+### Running a rendezvous node
+
+Any node with a public address can be a rendezvous node for many people,
+with no other program:
+
+```sh
+fileos node init
+fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
+  --rendezvous-records 1000000
+```
+
+A million records is about 1 GB of memory. To make it the default for
+everyone, the project puts its address in `PROJECT_RENDEZVOUS` (step 5).
 
 ## Plan
 
@@ -400,5 +456,5 @@ a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
    identity send them to each other. Built.
 4. **Rendezvous:** names and encryption by period, the rendezvous store with
    its limits, the order of a look, and the project's rendezvous node as a
-   default. Tests in `fileos-sim`.
+   default. Tests in `fileos-sim`. Built.
 5. **The project's rendezvous node:** put it on a server.
