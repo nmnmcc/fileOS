@@ -159,7 +159,38 @@ fileOS 自己编写核心，使它保持轻量、易于扩展，并符合我们�
   内置能力（capabilities）和真正的删除。
 - **[cr-sqlite](https://github.com/vlcn-io/cr-sqlite)**：在 SQLite 里实现 CRDT。
 - **[Git](https://git-scm.com/book/en/v2/Git-Internals-Plumbing-and-Porcelain)**：
-  按内容寻址的历史记录，每天有数百万人用它同步。
+  按内容寻址的历史记录，每天有数百万人用它同步。它的 **tree** 把目录表示为名字和哈希的列表，
+  所以一个提交用一个哈希就能指向整棵树，没有改变的子树可以共享。
+  _我们的不同：_ 文件和目录在改变或移动时保持固定的 ID；目录的子项是由动作得出的链接集合，
+  而不是内容的哈希，所以两个人可以同时修改同一个目录。
+- **Kleppmann 等人，
+  [A highly-available move operation for replicated trees](https://martin.kleppmann.com/papers/move-op.pdf)**
+  （IEEE TPDS，2021）：多个副本同时修改一棵树时的移动操作，不产生环，每个节点只有一个父节点。
+  移动按一个固定的顺序处理，会形成环的移动不生效。我们的树规则就来自这里
+  （见[文件与目录](../dirs/#树规则)）。
+  _我们的不同：_ 我们按动作 ID 而不是时间戳排序链接，并把每个链接保留在添加优先的集合中，
+  而不是撤销再重做；只有目录只能有一个父目录，文件可以在多个目录中。
+
+## 文件系统与命名空间
+
+- **[Plan 9 from Bell Labs](https://9p.io/plan9/)**：一切皆文件，每个进程有自己的命名空间
+  （用 `bind` 和 `mount` 组合出自己的树），所有文件服务器都用同一个小协议 9P。
+  学习一个想法能走多远：网络、窗口系统和设备都是文件。也学习它的局限：控制文件接受没有类型的文本命令，
+  错误要到命令执行时才发现，而且两个程序可能对同一段文本有不同的理解。
+  _我们的不同：_ 每个节点只有一棵树，App 看到的是它自己的一个目录，而不是自己拼出来的命名空间。
+  不是数据的东西（申请访问、日志）走内核会检查的、有类型的 WIT 接口，而不是控制文件。
+- **Unix 的 [inode 与目录项](https://man7.org/linux/man-pages/man7/inode.7.html)**：
+  文件是一个有编号的 inode；目录是指向 inode 的名字列表；硬链接是同一个 inode 的第二个名字，
+  `rename` 移动名字而不复制数据。`st_nlink` 统计名字的数量。
+  _我们的不同：_ 名字保存在文件上而不是链接上，所以文件在它所在的每个目录中都是同一个名字；
+  和 Unix 一样，不允许对目录建硬链接。
+- **udev 的 [`/dev/disk/by-*`](https://wiki.archlinux.org/title/Persistent_block_device_naming)**：
+  同一块磁盘可以按 ID、UUID、卷标和路径找到，这些链接由程序按规则生成。内核提供设备，用户空间提供名字。
+  这是我们 `/by-id`（由内核生成）以及 `by-type`、`by-tag`、`by-date`（由 App 用普通目录生成）的范本。
+- **[Nix store](https://nixos.org/manual/nix/stable/store/) 与 profile**：东西按哈希平铺保存在 `/nix/store` 中，
+  用户看到的树（profile）只是指向 store 的链接。切换到新的 profile 是一次原子的链接修改，旧的保留下来以便回滚。
+  学习把“保存在哪里”和“在哪里看到”分开。
+  _我们的不同：_ 我们的 ID 是动作的位置，而不是内容的哈希，因为我们的文件会改变。
 
 ## 存储、数据库与搜索
 
@@ -169,8 +200,11 @@ fileOS 自己编写核心，使它保持轻量、易于扩展，并符合我们�
   **[fjall](https://github.com/fjall-rs/fjall)**：纯 Rust 的嵌入式键值存储。
 - **[Tantivy](https://github.com/quickwit-oss/tantivy)** 和
   [SQLite FTS5](https://www.sqlite.org/fts5.html)：覆盖各类数据的全文搜索。
-- **[Perkeep](https://perkeep.org/)**：按内容寻址、为一辈子设计的个人存储，
-  和我们的目标非常接近。
+- **[Perkeep](https://perkeep.org/)**（原名 Camlistore）：按内容寻址、为一辈子设计的个人存储，
+  和我们的目标非常接近。学习它的 “permanode”：由一条签名声明得到的固定 ID，
+  它的属性（比如名字，或在某个集合中的位置）由后来的签名声明给出。
+  我们的文件在名字和所在目录改变时保持 ID，就是这个思路。也学习它如何为同一批对象生成多种视图（按日期、按标签）。
+  _我们的不同：_ 访问由每个日志中的授权决定，带强移除，而不是公开或共享的声明；人看到的是普通的目录树。
 - **[Tahoe-LAFS](https://tahoe-lafs.org/)**：在朋友之间存储数据，存储方无法读取内容。
   这是加密互助备份的范本。
 - **[Garage](https://garagehq.deuxfleurs.fr/)**：用 Rust 编写的轻量 S3 存储，
