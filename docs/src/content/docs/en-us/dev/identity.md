@@ -295,8 +295,9 @@ for the nodes that its owner trusts.
 
 The project will also run a rendezvous node, on one small server with a
 relay that has limits. It does not run one yet (step 5): until it does, the
-default list (`PROJECT_RENDEZVOUS`) is empty. Its address will have
-`/p2p/<peer ID>` at the end, so that no other node can answer in its place. One small server is enough for a very large number of
+default list (`PROJECT_RENDEZVOUS`) is empty. Its address will be
+`/dns/rendezvous.fileos.app/tcp/4001/p2p/<peer ID>`: the name is in the
+project's own domain, and the peer ID at the end is there so that no other node can answer in its place. One small server is enough for a very large number of
 identities: a million identities is about 1 GB of memory, and the signatures
 of their records take about a tenth of one CPU core.
 
@@ -484,4 +485,6 @@ address, with its peer ID, in `PROJECT_RENDEZVOUS` (step 5).
 4. **Rendezvous:** names and encryption by period, the rendezvous store with
    its limits, the order of a look, and a default list for the project's
    rendezvous node (empty until step 5). Tests in `fileos-sim`. Built.
-5. **The project's rendezvous node:** put it on a server.
+5. **The project's rendezvous node:** put it on a server at
+   `rendezvous.fileos.app`, and put its address with its peer ID in
+   `PROJECT_RENDEZVOUS`.
