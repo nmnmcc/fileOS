@@ -143,6 +143,47 @@ impl World {
         self.nodes[node].node.peer_identity(self.key(peer))
     }
 
+    /// Makes a node sign its addresses, and send them to the nodes of its
+    /// identity. The record is good for a day from the time now.
+    ///
+    /// # Errors
+    ///
+    /// When the record is not good.
+    pub fn set_addresses(&mut self, node: usize, addrs: &[&str], seq: u64) -> Result<(), Error> {
+        let record = fileos_id::address::AddressRecord::sign(
+            &self.nodes[node].key,
+            addrs.iter().map(|a| (*a).to_string()).collect(),
+            seq,
+            self.time + 24 * 60 * 60 * 1000,
+        )?;
+        let time = self.time;
+        let step = self.nodes[node]
+            .node
+            .set_addresses(fileos_core::Bytes(record.to_bytes()), time)?;
+        self.apply(node, step);
+        self.run();
+        Ok(())
+    }
+
+    /// The addresses that a node knows for the nodes of its identity.
+    pub fn addresses(&self, node: usize) -> BTreeMap<PublicKey, Vec<String>> {
+        self.nodes[node]
+            .node
+            .addresses()
+            .into_iter()
+            .map(|(n, addrs, _)| (n, addrs))
+            .collect()
+    }
+
+    /// Lets time go by on every node, so records may end.
+    pub fn pass(&mut self, ms: u64) {
+        self.time += ms;
+        let time = self.time;
+        for n in &mut self.nodes {
+            n.node.set_time(time);
+        }
+    }
+
     /// Gives a node revocations of nodes of an identity, as its identity
     /// space would.
     pub fn revoke(&mut self, node: usize, revocations: Vec<fileos_core::Bytes>) {
@@ -399,6 +440,8 @@ impl World {
     }
 }
 
+#[cfg(test)]
+mod address_tests;
 #[cfg(test)]
 mod tests;
 

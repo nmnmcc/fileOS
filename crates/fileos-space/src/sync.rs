@@ -63,6 +63,10 @@ pub enum Msg {
     /// Nodes that are no longer nodes of an identity: revocations signed by
     /// its signing key.
     Revoked(Vec<Bytes>),
+    /// Where nodes of my identity are: for each, its node certificate and
+    /// its address record. Only nodes of one identity send these to each
+    /// other.
+    Addresses(Vec<(Bytes, Bytes)>),
 }
 
 /// Something the caller acts on.
@@ -75,6 +79,9 @@ pub enum Event {
     /// Acts of this node made at the same time as a checkpoint had no
     /// effect, and were written again on top. The person is told.
     Again { space: Hash, entries: usize },
+    /// A newer address record of another node of this node's identity
+    /// came, and that node is not connected.
+    Addresses { node: PublicKey, addrs: Vec<String> },
 }
 
 /// The output of one step.
@@ -99,6 +106,17 @@ type Proof = (Hash, Vec<Bytes>, Bytes);
 const CONTENT_IN_FLIGHT: usize = 16;
 /// A request can take three retry ticks. The host gives a tick every five seconds.
 const REQUEST_TICKS: u64 = 3;
+/// The most address records a node keeps for the nodes of its identity.
+const MAX_ADDRESS_RECORDS: usize = 256;
+
+/// The newest address record of a node of this node's identity, with the
+/// certificate of that node.
+#[derive(Clone, Debug)]
+struct Known {
+    cert: Bytes,
+    bytes: Bytes,
+    record: fileos_id::address::AddressRecord,
+}
 
 #[derive(Debug)]
 struct Request {
@@ -134,6 +152,9 @@ pub struct Node {
     tried: BTreeSet<(Hash, PublicKey, Hash)>,
     /// Node revocations this node knows: (the identity, the node, the bytes).
     revocations: Vec<(Hash, PublicKey, Bytes)>,
+    /// The newest address records of the nodes of this node's identity,
+    /// this node's own too.
+    addresses: BTreeMap<PublicKey, Known>,
     /// The newest time this node has seen, for what it writes when a
     /// message comes (this crate has no clock).
     time: u64,
@@ -177,6 +198,7 @@ impl Node {
             proofs: BTreeMap::new(),
             proof_order: Vec::new(),
             revocations: Vec::new(),
+            addresses: BTreeMap::new(),
             tried: BTreeSet::new(),
             time: 0,
         }
@@ -625,6 +647,9 @@ impl Node {
         {
             return Ok(step);
         }
+        if self.identity.as_ref().is_some_and(|(d, _, _)| *d != did) {
+            self.addresses.clear();
+        }
         self.identity = Some((did, ops.clone(), cert.clone()));
         // Show it in the spaces here that name the identity, such as a
         // space the identity owns.
@@ -768,6 +793,132 @@ impl Node {
         }
     }
 
+    /// Tells the node the time now, in milliseconds since 1970, for the ends
+    /// of address records. The host calls it from time to time.
+    pub fn set_time(&mut self, now: u64) {
+        self.time = self.time.max(now);
+        let now = self.time;
+        self.addresses.retain(|_, k| k.record.expires > now);
+    }
+
+    /// Takes the newest address record of this node (signed by its key),
+    /// and sends it to the connected nodes of its identity. Does nothing
+    /// when this node is not a node of an identity.
+    ///
+    /// # Errors
+    ///
+    /// When the record is not of this node.
+    pub fn set_addresses(&mut self, record: Bytes, now: u64) -> Result<Step, Error> {
+        self.set_time(now);
+        let mut step = Step::default();
+        let parsed = fileos_id::address::AddressRecord::from_bytes(&record.0)?;
+        if parsed.node != self.me() {
+            return Err(Error::invalid("an address record of another node".into()));
+        }
+        let Some((_, _, cert)) = self.identity.clone() else {
+            return Ok(step);
+        };
+        self.take_addresses(None, vec![(cert, record)], &mut step);
+        Ok(step)
+    }
+
+    /// The address records this node knows for the nodes of its identity,
+    /// its own too, that have not ended: (the node, its addresses, when the
+    /// record ends).
+    pub fn addresses(&self) -> Vec<(PublicKey, Vec<String>, u64)> {
+        self.addresses
+            .values()
+            .filter(|k| k.record.expires > self.time)
+            .map(|k| (k.record.node, k.record.addrs.clone(), k.record.expires))
+            .collect()
+    }
+
+    /// The connected peers that showed they are nodes of this node's
+    /// identity.
+    fn identity_peers(&self) -> Vec<PublicKey> {
+        let Some((did, _, _)) = &self.identity else {
+            return Vec::new();
+        };
+        self.proofs
+            .iter()
+            .filter(|(peer, (d, _, _))| d == did && self.peers.contains(peer))
+            .map(|(peer, _)| *peer)
+            .collect()
+    }
+
+    /// The address records to send: all that have not ended.
+    fn address_list(&self) -> Vec<(Bytes, Bytes)> {
+        self.addresses
+            .values()
+            .filter(|k| k.record.expires > self.time)
+            .map(|k| (k.cert.clone(), k.bytes.clone()))
+            .collect()
+    }
+
+    /// Keeps the address records that are good and newer than the ones
+    /// here, and sends them on to the other connected nodes of the
+    /// identity. A record is good when it is signed by its node, has not
+    /// ended, comes with a certificate of that node by the signing key of
+    /// this node's identity, and the node is not revoked.
+    fn take_addresses(
+        &mut self,
+        from: Option<PublicKey>,
+        records: Vec<(Bytes, Bytes)>,
+        step: &mut Step,
+    ) {
+        let Some(did) = self.identity() else {
+            return;
+        };
+        let now = self.time;
+        let mut new = Vec::new();
+        for (cert, bytes) in records.into_iter().take(MAX_ADDRESS_RECORDS) {
+            let Ok(record) = fileos_id::address::AddressRecord::from_bytes(&bytes.0) else {
+                continue;
+            };
+            if record.check(now).is_err()
+                || self.check_proof(record.node, &[], &cert).ok() != Some(did)
+                || self
+                    .addresses
+                    .get(&record.node)
+                    .is_some_and(|k| k.record.seq >= record.seq)
+            {
+                continue;
+            }
+            if !self.addresses.contains_key(&record.node)
+                && self.addresses.len() >= MAX_ADDRESS_RECORDS
+            {
+                self.addresses.retain(|_, k| k.record.expires > now);
+                if self.addresses.len() >= MAX_ADDRESS_RECORDS {
+                    continue;
+                }
+            }
+            if record.node != self.me() && !self.peers.contains(&record.node) {
+                step.events.push(Event::Addresses {
+                    node: record.node,
+                    addrs: record.addrs.clone(),
+                });
+            }
+            new.push((cert.clone(), bytes.clone()));
+            self.addresses.insert(
+                record.node,
+                Known {
+                    cert,
+                    bytes,
+                    record,
+                },
+            );
+        }
+        if new.is_empty() {
+            return;
+        }
+        for peer in self.identity_peers() {
+            if Some(peer) == from {
+                continue;
+            }
+            step.out.push((peer, Msg::Addresses(new.clone())));
+        }
+    }
+
     /// Takes node revocations: from the identity space of this node, or
     /// from a peer. Writes an `Unvouch` into each space here that still
     /// counts the node as a node of its identity, and tells connected peers.
@@ -792,6 +943,17 @@ impl Node {
             }
             self.unvouch_all(&mut step);
             self.drop_revoked_proofs();
+            // Records of nodes that are no longer good go, but only by a
+            // revocation that a signing key of the identity signed.
+            let gone: Vec<PublicKey> = self
+                .addresses
+                .iter()
+                .filter(|(node, k)| self.check_proof(**node, &[], &k.cert).is_err())
+                .map(|(node, _)| *node)
+                .collect();
+            for node in gone {
+                self.addresses.remove(&node);
+            }
         }
         step
     }
@@ -1255,6 +1417,18 @@ impl Node {
                     }
                     self.proofs.insert(from, (did, ops, cert));
                     step.out.push((from, self.have_for(from)));
+                    // A node of my identity gets every address record I know.
+                    if self.identity.as_ref().is_some_and(|(d, _, _)| *d == did) {
+                        let all = self.address_list();
+                        if !all.is_empty() {
+                            step.out.push((from, Msg::Addresses(all)));
+                        }
+                    }
+                }
+            }
+            Msg::Addresses(records) => {
+                if self.identity_peers().contains(&from) {
+                    self.take_addresses(Some(from), records, &mut step);
                 }
             }
             Msg::Revoked(revocations) => {

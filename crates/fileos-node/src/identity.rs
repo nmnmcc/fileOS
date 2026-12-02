@@ -14,6 +14,13 @@ use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
 /// Where the identity space is mounted in the home space.
 pub const IDENTITY_AT: &str = "/identity";
 
+/// How long the address record of a node is good for: a day.
+const ADDRESS_LIFETIME: u64 = 24 * 60 * 60 * 1000;
+
+/// A node signs its addresses again after this time, before the record
+/// ends: an hour.
+const ADDRESS_REFRESH: u64 = 60 * 60 * 1000;
+
 /// The identity of a node.
 #[derive(Clone, Debug)]
 pub struct Identity {
@@ -34,6 +41,9 @@ pub struct Identity {
     pub holds_signing_key: bool,
     /// The nodes of the identity: the ones with a good certificate.
     pub nodes: Vec<PublicKey>,
+    /// Where the nodes of the identity are, as their address records say:
+    /// this node's own, and the ones the other nodes sent.
+    pub addresses: Vec<(PublicKey, Vec<String>)>,
     /// The link that people give to others, with the addresses of this node
     /// as hints.
     pub link: Option<String>,
@@ -757,6 +767,7 @@ impl Inner {
                 holds_rotation_key: false,
                 holds_signing_key: false,
                 nodes: Vec::new(),
+                addresses: Vec::new(),
                 link: None,
             });
         };
@@ -797,8 +808,78 @@ impl Inner {
             signing_key: signing.map(fileos_id::did_key),
             rotation_keys: state.rotation_keys,
             also_known_as: state.also_known_as,
+            addresses: self
+                .node
+                .addresses()
+                .into_iter()
+                .filter(|(n, _, _)| nodes.contains(n))
+                .map(|(n, addrs, _)| (n, addrs))
+                .collect(),
             nodes,
         })
+    }
+
+    /// Signs the addresses of this node and sends them to the other nodes
+    /// of its identity: when they changed, or when the last record is an
+    /// hour old (a record is good for a day).
+    pub(super) fn publish_addresses(&mut self, changed: &Changed) {
+        let now = (self.clock)();
+        let addrs = self.own_addresses();
+        if addrs.is_empty()
+            || self.addresses_sent.as_ref().is_some_and(|(sent, at)| {
+                *sent == addrs && now.saturating_sub(*at) < ADDRESS_REFRESH
+            })
+        {
+            return;
+        }
+        let record = match fileos_id::address::AddressRecord::sign(
+            &self.key,
+            addrs.clone(),
+            now,
+            now + ADDRESS_LIFETIME,
+        ) {
+            Ok(record) => record,
+            Err(e) => {
+                tracing::warn!("could not sign the addresses of this node: {e}");
+                return;
+            }
+        };
+        match self
+            .node
+            .set_addresses(fileos_core::Bytes(record.to_bytes()), now)
+        {
+            Ok(step) => {
+                // Only a node of an identity keeps its own record.
+                if self
+                    .node
+                    .addresses()
+                    .iter()
+                    .any(|(n, _, _)| *n == self.key.public())
+                {
+                    self.addresses_sent = Some((addrs, now));
+                }
+                if let Err(e) = self.process(step, changed) {
+                    tracing::warn!("could not send the addresses of this node: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("could not keep the addresses of this node: {e}"),
+        }
+    }
+
+    /// The addresses to put in this node's address record, the best
+    /// first: addresses that other machines can reach before the ones of
+    /// this machine only.
+    fn own_addresses(&self) -> Vec<String> {
+        let local = |a: &String| a.starts_with("/ip4/127.") || a.starts_with("/ip6/::1/");
+        let mut addrs: Vec<String> = self
+            .listening
+            .iter()
+            .filter(|a| !local(a))
+            .cloned()
+            .collect();
+        addrs.extend(self.listening.iter().filter(|a| local(a)).cloned());
+        addrs.truncate(fileos_id::address::MAX_ADDRS);
+        addrs
     }
 
     /// When this node is a node of its identity, tells the kernel, so that a
@@ -1060,6 +1141,11 @@ impl fmt::Display for Identity {
         }
         for node in &self.nodes {
             let _ = writeln!(out, "node     {node}");
+            for (_, addrs) in self.addresses.iter().filter(|(n, _)| n == node) {
+                for addr in addrs {
+                    let _ = writeln!(out, "         at {addr}");
+                }
+            }
         }
         f.write_str(&out)
     }

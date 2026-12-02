@@ -34,6 +34,7 @@ use std::str::FromStr;
 use fileos_core::{Error, Hash, PublicKey, SecretKey, Signature, decode, encode};
 use serde::{Deserialize, Serialize};
 
+pub mod address;
 pub mod name;
 pub mod recovery;
 

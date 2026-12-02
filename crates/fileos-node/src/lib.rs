@@ -179,6 +179,8 @@ struct Inner {
     rotation_key: Option<SecretKey>,
     /// The signing key of the identity, when this node holds it.
     signing_key: Option<SecretKey>,
+    /// The addresses this node last signed, and when.
+    addresses_sent: Option<(Vec<String>, u64)>,
     /// The identity space that is mounted, and the one the identity moved
     /// to from it with a new signing key, while the mount is not changed yet.
     identity_moved: Option<(Hash, Hash)>,
@@ -458,6 +460,7 @@ impl Node {
             rotation_key,
             signing_key,
             identity_moved: None,
+            addresses_sent: None,
         };
         // Follow the mounted spaces that are not here yet.
         for (_, id) in inner.mounts() {
@@ -1258,6 +1261,17 @@ impl Inner {
                     // may be what just came.
                     proof_changed = true;
                     mounts_changed = true;
+                }
+                Event::Addresses { node, addrs } => {
+                    // A node of the identity is somewhere new: connect to it.
+                    if let Some(net) = &self.net {
+                        tracing::debug!(name: "node.identity.addresses", %node, "a node of the identity moved");
+                        for addr in addrs {
+                            if let Ok(addr) = addr.parse() {
+                                let _ = net.send(fileos_net::Command::Dial(addr));
+                            }
+                        }
+                    }
                 }
                 Event::Again { space, entries } => {
                     tracing::info!(name: "node.space.rebased", %space, entries, "offline changes were written again");

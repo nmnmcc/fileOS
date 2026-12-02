@@ -5,8 +5,8 @@ description: How a person has one identity, and how anyone who knows it finds al
 
 :::note[Status: design, partly built]
 `did:fileos`, the identity space, node certificates, identity links, more
-keys and domain names are built (steps 1 and 2 of the [plan](#plan)). The
-rest is not built yet.
+keys, domain names and address records are built (steps 1 to 3 of the
+[plan](#plan)). The rest is not built yet.
 :::
 
 ## The goal
@@ -224,6 +224,28 @@ addresses (through Circuit Relay), not the IP address of the home.
 Both kinds of record are signed. So any node can pass them on, but no node can
 make false ones. The worst that a helper can do is to say nothing.
 
+### How the nodes of one identity send address records
+
+- A node signs a record of the addresses it listens on, the ones that other
+  machines can reach first, at most 8. It is good for a day. The node signs
+  a new one when its addresses change, and every hour. `seq` is the time
+  it was signed. (Relay addresses are not built yet.)
+- The record goes to the connected nodes that showed (with `Iam`) that they
+  are nodes of the same identity, in the sync message `Addresses`, with the
+  certificate of the node. A node that connects gets every record that
+  the other node has.
+- A node keeps a record when it is signed by its node, has not ended, is
+  newer than the one it has, and the certificate is good for the DID log
+  of its own identity, and the node is not revoked. It sends new records
+  on to its other nodes of the identity, so they go along a line of nodes.
+- When a record of a node that is not connected comes, the node connects
+  to it. So the nodes of one identity find each other again when one of
+  them moves.
+- Records are kept in memory only, at most 256, and go when they end or
+  when their node is revoked. `fileos identity` shows them.
+
+The logic is in `fileos_space::Node` (sans-IO), and `fileos-sim` tests it.
+
 ## Rendezvous nodes
 
 A **rendezvous node** keeps address records for identities and gives them to
@@ -375,7 +397,7 @@ a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
    a recovery key kept on paper, and domain names (`_fileos` and
    `/.well-known/fileos-did`). Built.
 3. **Address records:** nodes sign their addresses, and the nodes of one
-   identity send them to each other.
+   identity send them to each other. Built.
 4. **Rendezvous:** names and encryption by period, the rendezvous store with
    its limits, the order of a look, and the project's rendezvous node as a
    default. Tests in `fileos-sim`.

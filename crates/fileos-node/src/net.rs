@@ -89,6 +89,7 @@ impl Node {
                         "{addr}/p2p/{}",
                         fileos_net::peer_id(self.key()).unwrap_or_default()
                     ));
+                    inner.publish_addresses(&self.shared.changed);
                     return;
                 }
                 Some(fileos_net::Event::Connected(peer)) => inner.node.connected(peer),
@@ -120,6 +121,9 @@ impl Node {
                     if let Err(e) = inner.follow_identity_move(&self.shared.changed) {
                         tracing::debug!("could not follow the identity: {e}");
                     }
+                    let now = (inner.clock)();
+                    inner.node.set_time(now);
+                    inner.publish_addresses(&self.shared.changed);
                     let Inner {
                         node,
                         store,
