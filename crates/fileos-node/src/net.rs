@@ -35,6 +35,8 @@ impl Node {
         };
         let (commands, mut events) = fileos_net::start(inner.key.seed(), config)?;
         inner.net = Some(commands);
+        drop(inner);
+        self.start_work();
         let shared = Arc::downgrade(&self.shared);
         tokio::spawn(async move {
             // Missing content is retried after three of these ticks.
@@ -100,6 +102,16 @@ impl Node {
                 }
                 Some(fileos_net::Event::SendFailed { to, content }) => {
                     inner.send_failed(to, content);
+                    return;
+                }
+                Some(fileos_net::Event::Work { from, id, request }) => {
+                    drop(inner);
+                    self.on_work(from, id, *request);
+                    return;
+                }
+                Some(fileos_net::Event::Answered { id, answer }) => {
+                    drop(inner);
+                    self.on_answered(id, answer.map(|a| *a));
                     return;
                 }
                 None => {

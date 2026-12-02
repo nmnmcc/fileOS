@@ -5,8 +5,10 @@ description: Apps belong to an identity and sync with it, are found by the ident
 
 :::note[Status: built in part]
 Built: a new instance for each event and each HTTP request, watch options,
-schedules, and apps that belong to the identity and sync. Not built yet:
-`wasi:filesystem`, lists of nodes for each event, and the shared domain.
+schedules, apps that belong to the identity and sync, lists of nodes for each
+event with fallback and heartbeats, requests sent between nodes, and the
+address `<app>.localhost`. Not built yet: `wasi:filesystem`, and the shared
+domain.
 :::
 
 ## Apps belong to the identity, not to a node
@@ -132,9 +134,10 @@ At those times the kernel sends `POST /.well-known/fileos/schedule/<name>`,
 with the header `fileos-event: schedule`, to the app's own `wasi:http` handler.
 So a schedule needs nothing new in the app interface. Requests from outside
 never reach paths under `/.well-known/fileos/`, and the gateway takes
-`fileos-event` away from them. A schedule runs first one period after the node
-starts; times missed while the node was off are not made up, as with cron.
-Today each node runs the schedules of its own apps.
+`fileos-event` away from them. The times are counted from 1970 in UTC (a
+schedule of `1d` runs at 00:00 UTC), so every node of the person has the same
+times, and one node of the list for `schedule` runs each time (see below).
+Times missed while the nodes were off are not made up, as with cron.
 
 ### Sending a file as the answer
 
@@ -201,14 +204,48 @@ timeout, and of Temporal's heartbeats:
 There is no special "local" kind of handler: data that an event makes is
 synced, so it is handled once and every node gets the result.
 
+### How it is built
+
+- **The settings** are files in the home space of the identity:
+  `.work/<app>/<kind>` has the list for one kind of event (`fetch`,
+  `change` or `schedule`), one node key on each line. Set them with
+  `fileos app nodes photos change <node> <node>`, see them with
+  `fileos app nodes photos change`, and go back to the default with
+  `--default`. Only nodes of the person may be in a list.
+- **Nodes that are always on** say so with `fileos node always-on yes`
+  (`.always-on/<node>` in the home space). The default lists for `change` and
+  `schedule` have them first, then the others, each group in the order of
+  their keys, so every node works out the same list.
+- **Event IDs**: for a change, the hash of the app, the kind of change, the
+  path in the app's view and the versions of the file; for a schedule, the
+  hash of the app, the name and the time slot.
+- **T is 5 seconds** (a policy, with a default). The k-th node waits k × T,
+  where k counts only the nodes before it that are online.
+- **Heartbeats**: a node that handles an event sends "done in 2 × T" every T
+  to the other online nodes of the list. They go over the libp2p protocol
+  `/fileos/work/0.1.0`, which takes requests only from nodes of the person.
+- **The "done" mark** is `.done/<event ID>` in the home space. Today it is
+  written just after the result, not in the same batch: a node that stops
+  between the two leaves the event to the next node, which handles it again.
+  This is safe because results can be made two times. Marks are kept for one
+  day and then deleted. With only one node in the list, no mark is written.
+- **Requests**: the gateway sends a request on to the first online node of
+  the list for `fetch`, with a body of at most 16 MiB, over the same
+  protocol, and the whole answer comes back. When no node in the list is
+  online, the answer is `503`: a request cannot wait.
+- **Addresses**: the ID of an app is the ID in its manifest, so its address
+  is `http://photos.localhost:7341/` on every node. When an ID is used by
+  another app space than before, the next answer on each node has
+  `Clear-Site-Data`.
+
 ## What changes from today
 
 | Part             | Today                                                             | New                                                           |
 | ---------------- | ----------------------------------------------------------------- | ------------------------------------------------------------- |
 | Where apps are   | A space in the home space of a node; each device installs its own | The home space of the identity; synced                        |
-| Address          | By node: `photos-<hash>.localhost`                                | By identity: `photos.localhost` on every device               |
+| Address          | By node: `photos-<hash>.localhost` (before)                       | By identity: `photos.localhost` on every device (built)       |
 | How apps run     | One instance kept for events; HTTP per request                    | A worker: a new instance for each event                       |
-| Where events run | The node that gets the event                                      | The list of nodes the person sets, with fallback              |
+| Where events run | The node that gets the event (before)                             | The list of nodes the person sets, with fallback (built)      |
 | App state        | `kv` on one node only                                             | Files: synced in the home space, and cache files on each node |
 | App keys         | From the node key                                                 | From the shared app seed of the identity                      |
 

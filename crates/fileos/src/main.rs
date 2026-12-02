@@ -104,6 +104,13 @@ enum NodeCommand {
     Status,
     /// Connect to another node by its multiaddr.
     Connect { addr: String },
+    /// Say if this node is always on, such as a VPS or a box at home. Nodes
+    /// that are always on come first in the default lists of nodes for
+    /// `change` and `schedule` events.
+    AlwaysOn {
+        #[arg(value_parser = ["yes", "no"])]
+        on: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -207,6 +214,23 @@ enum AppCommand {
     },
     /// Say no to a request.
     Refuse { id: String },
+    /// The ordered list of nodes that may handle one kind of event of an
+    /// app: `fetch` (HTTP requests), `change` (files it watches) or
+    /// `schedule`. The first online node in the list handles the event; the
+    /// next one takes over when it does not. With NODE keys, set the list for
+    /// every node of the person; with --default, use the default again; with
+    /// neither, show the list.
+    Nodes {
+        /// The ID of the app, such as `photos`.
+        app: String,
+        /// fetch, change or schedule.
+        kind: String,
+        /// Node keys, in order.
+        nodes: Vec<String>,
+        /// Use the default list again.
+        #[arg(long, conflicts_with = "nodes")]
+        default: bool,
+    },
 }
 
 fn default_dir() -> PathBuf {
@@ -311,6 +335,27 @@ fn run(cli: Cli) -> Result<(), Error> {
             &[],
         )?),
         Command::App {
+            command:
+                AppCommand::Nodes {
+                    app,
+                    kind,
+                    nodes,
+                    default,
+                },
+        } => {
+            let url = format!("/v0/apps/{}/nodes/{}", enc(&app), enc(&kind));
+            let client = Client::new(&dir)?;
+            if default {
+                client.call("DELETE", &url, &[]).map(drop)
+            } else if nodes.is_empty() {
+                print(&client.call("GET", &url, &[])?)
+            } else {
+                client
+                    .call("PUT", &url, nodes.join("\n").as_bytes())
+                    .map(drop)
+            }
+        }
+        Command::App {
             command: AppCommand::Refuse { id },
         } => Client::new(&dir)?
             .call("DELETE", &format!("/v0/requests/{}", enc(&id)), &[])
@@ -355,6 +400,13 @@ fn node(command: NodeCommand, dir: &Path) -> Result<(), Error> {
         NodeCommand::Status => print(&Client::new(dir)?.call("GET", "/v0/status", &[])?),
         NodeCommand::Connect { addr } => Client::new(dir)?
             .call("POST", "/v0/dial", addr.as_bytes())
+            .map(drop),
+        NodeCommand::AlwaysOn { on } => Client::new(dir)?
+            .call(
+                if on == "yes" { "PUT" } else { "DELETE" },
+                "/v0/always-on",
+                &[],
+            )
             .map(drop),
     }
 }

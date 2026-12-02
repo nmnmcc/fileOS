@@ -53,6 +53,8 @@ fileos node connect /ip4/192.0.2.10/tcp/4001/p2p/12D3KooW…
 
 网络使用 [libp2p](https://libp2p.io)：TCP 加 Noise 和 Yamux、中继和打洞。没有 DHT：节点只和你让它连接的节点通信，也只把空间发给有保存授权的节点（对整个空间有 `data.keep` 或 `files.read`）。
 
+如果一个节点常在线，比如 VPS 或家里的盒子，告诉它：`fileos node always-on yes`。这样默认情况下，它会先于其他节点处理用户的 App 的工作（文件变更和定时任务）。
+
 ## 数据目录
 
 ```text

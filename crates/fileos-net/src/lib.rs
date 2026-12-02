@@ -2,8 +2,9 @@
 
 //! The fileOS network, on libp2p.
 //!
-//! It only carries [`Msg`] values between nodes. It does not know what they
-//! mean: [`fileos_space::Node`] does. The node key is the libp2p identity, so
+//! It carries [`Msg`] values between nodes, for sync, and work requests
+//! ([`work::Request`]) between the nodes of a person, with an answer. It
+//! does not know what they mean: [`fileos_space::Node`] and the node do. The node key is the libp2p identity, so
 //! a [`PublicKey`] and a `PeerId` name the same node.
 //!
 //! In use: TCP, Noise, Yamux, Identify, Ping, mDNS on the home
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
 use fileos_space::Msg;
+use fileos_space::work;
 use libp2p::futures::StreamExt as _;
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;
@@ -27,6 +29,13 @@ use tokio::sync::mpsc;
 
 /// The libp2p protocol of fileOS sync.
 pub const PROTOCOL: &str = "/fileos/sync/0.1.0";
+
+/// The libp2p protocol for work between the nodes of a person: heartbeats
+/// and HTTP requests sent on to another node.
+pub const WORK_PROTOCOL: &str = "/fileos/work/0.1.0";
+
+/// How long a node waits for the answer to a work request.
+const WORK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The largest message, in bytes. A message may carry a batch of entries.
 const MAX_MESSAGE: u64 = 64 << 20;
@@ -58,13 +67,40 @@ pub enum Event {
         from: PublicKey,
         msg: Box<Msg>,
     },
+    /// A work request from another node. Answer it with
+    /// [`Command::Answer`] and the same `id`.
+    Work {
+        from: PublicKey,
+        id: u64,
+        request: Box<work::Request>,
+    },
+    /// The answer to [`Command::Ask`] with this `id`, or why there is none.
+    Answered {
+        id: u64,
+        answer: Result<Box<work::Answer>, String>,
+    },
 }
 
 /// What the node asks the network to do.
 #[derive(Clone, Debug)]
 pub enum Command {
-    Send { to: PublicKey, msg: Box<Msg> },
+    Send {
+        to: PublicKey,
+        msg: Box<Msg>,
+    },
     Dial(Address),
+    /// Sends a work request. The answer comes as [`Event::Answered`] with
+    /// the same `id`, which the caller picks.
+    Ask {
+        to: PublicKey,
+        id: u64,
+        request: Box<work::Request>,
+    },
+    /// Answers the [`Event::Work`] with this `id`.
+    Answer {
+        id: u64,
+        answer: Box<work::Answer>,
+    },
 }
 
 /// An address on the network.
@@ -122,7 +158,7 @@ mod behaviour {
 
     use super::{
         Msg, NetworkBehaviour, Toggle, autonat, dcutr, identify, mdns, ping, relay,
-        request_response,
+        request_response, work,
     };
 
     #[derive(NetworkBehaviour)]
@@ -134,6 +170,7 @@ mod behaviour {
         pub dcutr: dcutr::Behaviour,
         pub autonat: autonat::Behaviour,
         pub sync: request_response::cbor::Behaviour<Msg, bool>,
+        pub work: request_response::cbor::Behaviour<work::Request, work::Answer>,
     }
 }
 
@@ -187,6 +224,13 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
                 [(StreamProtocol::new(PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
             );
+            let work = request_response::cbor::Behaviour::with_codec(
+                request_response::cbor::codec::Codec::default()
+                    .set_request_size_maximum(MAX_MESSAGE)
+                    .set_response_size_maximum(MAX_MESSAGE),
+                [(StreamProtocol::new(WORK_PROTOCOL), ProtocolSupport::Full)],
+                request_response::Config::default().with_request_timeout(WORK_TIMEOUT),
+            );
             let mdns = if mdns_on {
                 mdns::tokio::Behaviour::new(mdns::Config::default(), me).ok()
             } else {
@@ -203,6 +247,7 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
                 dcutr: dcutr::Behaviour::new(me),
                 autonat: autonat::Behaviour::new(me, autonat::Config::default()),
                 sync,
+                work,
             }
         })
         .map_err(|e| net_error(&e))?
@@ -232,6 +277,7 @@ async fn run(
     events: mpsc::Sender<Event>,
 ) {
     let mut requests = HashMap::new();
+    let mut work = Work::default();
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -248,6 +294,22 @@ async fn run(
                         }
                     }
                 }
+                Some(Command::Ask { to, id, request }) => {
+                    let Some(peer) = peer_for(to) else {
+                        let answer = Err("not a node key".to_string());
+                        if events.send(Event::Answered { id, answer }).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    };
+                    let request_id = swarm.behaviour_mut().work.send_request(&peer, *request);
+                    work.asked.insert(request_id, id);
+                }
+                Some(Command::Answer { id, answer }) => {
+                    if let Some(channel) = work.answers.remove(&id) {
+                        let _ = swarm.behaviour_mut().work.send_response(channel, *answer);
+                    }
+                }
                 Some(Command::Dial(addr)) => {
                     let text = addr.to_string();
                     if let Err(e) = swarm.dial(addr.0) {
@@ -256,7 +318,7 @@ async fn run(
                 }
             },
             event = swarm.select_next_some() => {
-                if let Some(event) = handle(&mut swarm, event, &mut requests)
+                if let Some(event) = handle(&mut swarm, event, &mut requests, &mut work)
                     && events.send(event).await.is_err()
                 {
                     return;
@@ -266,11 +328,26 @@ async fn run(
     }
 }
 
+/// The work requests in flight.
+#[derive(Default)]
+struct Work {
+    /// Requests this node sent: the IDs that the node picked.
+    asked: HashMap<request_response::OutboundRequestId, u64>,
+    /// Requests from other nodes that wait for an answer.
+    answers: HashMap<u64, request_response::ResponseChannel<work::Answer>>,
+    next: u64,
+}
+
+/// The most work requests from other nodes that wait for an answer at one
+/// time. More are answered at once with a failure.
+const MAX_WORK_IN: usize = 64;
+
 /// Handles a swarm event and gives any event for the node.
 fn handle(
     swarm: &mut Swarm<Behaviour>,
     event: SwarmEvent<BehaviourEvent>,
     requests: &mut HashMap<request_response::OutboundRequestId, Hash>,
+    work: &mut Work,
 ) -> Option<Event> {
     let event = match event {
         SwarmEvent::NewListenAddr { address, .. } => Event::Listening(address.to_string()),
@@ -344,9 +421,73 @@ fn handle(
                 content,
             }
         }
+        SwarmEvent::Behaviour(BehaviourEvent::Work(event)) => {
+            return handle_work(swarm, event, work);
+        }
         _ => return None,
     };
     Some(event)
+}
+
+fn handle_work(
+    swarm: &mut Swarm<Behaviour>,
+    event: request_response::Event<work::Request, work::Answer>,
+    work: &mut Work,
+) -> Option<Event> {
+    match event {
+        request_response::Event::Message {
+            peer,
+            message:
+                request_response::Message::Request {
+                    request, channel, ..
+                },
+            ..
+        } => {
+            if work.answers.len() >= MAX_WORK_IN {
+                let busy = work::Answer::Failed("the node is busy".into());
+                let _ = swarm.behaviour_mut().work.send_response(channel, busy);
+                return None;
+            }
+            let from = node_key(&peer)?;
+            work.next += 1;
+            let id = work.next;
+            work.answers.insert(id, channel);
+            Some(Event::Work {
+                from,
+                id,
+                request: Box::new(request),
+            })
+        }
+        request_response::Event::Message {
+            message:
+                request_response::Message::Response {
+                    request_id,
+                    response,
+                },
+            ..
+        } => {
+            let id = work.asked.remove(&request_id)?;
+            Some(Event::Answered {
+                id,
+                answer: Ok(Box::new(response)),
+            })
+        }
+        request_response::Event::OutboundFailure {
+            request_id, error, ..
+        } => {
+            let id = work.asked.remove(&request_id)?;
+            Some(Event::Answered {
+                id,
+                answer: Err(error.to_string()),
+            })
+        }
+        request_response::Event::InboundFailure { .. }
+        | request_response::Event::ResponseSent { .. } => {
+            // The channel is gone: drop answers that can no longer be sent.
+            work.answers.retain(|_, channel| channel.is_open());
+            None
+        }
+    }
 }
 
 #[cfg(test)]

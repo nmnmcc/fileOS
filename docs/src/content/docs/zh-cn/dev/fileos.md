@@ -225,7 +225,9 @@ wit/fileos.wit      App 接口
 | 定时任务：内核向 App 发送请求                | 是                                           |
 | 监听选项                                     | 是                                           |
 | 属于身份的 App，在每个节点上都相同           | 是                                           |
-| `wasi:filesystem`、事件的节点列表            | 否                                           |
+| 每个事件的节点列表，带接替和心跳             | 是（`fileos-space`，在 `fileos-sim` 中测试） |
+| 把请求转给另一个节点；`<app>.localhost` 地址 | 是                                           |
+| `wasi:filesystem`                            | 否                                           |
 | 用户登录（带 PKCE 和 DPoP 的 OAuth）         | 是                                           |
 
 ## 代价和未决问题
@@ -237,5 +239,5 @@ wit/fileos.wit      App 接口
 
 ## 下一步
 
-1. 每个事件的节点列表，以及接替。
-2. App 的 `wasi:filesystem`。
+1. App 的 `wasi:filesystem`。
+2. 事件的结果和 “已完成” 标记作为一批一起写入。

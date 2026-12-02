@@ -285,7 +285,9 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | Schedules: a request from the kernel to the app                   | Yes                                          |
 | Watch options                                                     | Yes                                          |
 | Apps that belong to the identity, the same on every node          | Yes                                          |
-| `wasi:filesystem`, lists of nodes for each event                  | No                                           |
+| Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-space`, tested in `fileos-sim`) |
+| Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
+| `wasi:filesystem`                                                 | No                                           |
 | Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |
 
 ## Costs and open questions
@@ -303,5 +305,5 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 ## Next steps
 
-1. Lists of nodes for each event, with fallback.
-2. `wasi:filesystem` for apps.
+1. `wasi:filesystem` for apps.
+2. The result of an event and its "done" mark written as one batch.
