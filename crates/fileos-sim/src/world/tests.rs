@@ -689,3 +689,80 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
             .any(|k| fileos_space::content::open(&old.content.unwrap(), k, &store).is_some())
     );
 }
+
+#[test]
+fn a_revoked_node_and_an_old_certificate_are_not_taken() {
+    use fileos_core::{Bytes, SecretKey};
+    let mut world = World::default();
+    let (laptop, phone, old, friend) = (world.add(1), world.add(2), world.add(3), world.add(4));
+    let rotation = SecretKey::from_seed(&[50; 32]);
+    let (s1, s2) = (
+        SecretKey::from_seed(&[51; 32]),
+        SecretKey::from_seed(&[52; 32]),
+    );
+    let state = |signing: &SecretKey| fileos_id::State {
+        rotation_keys: vec![fileos_id::did_key(rotation.public())],
+        verification_methods: [(
+            fileos_id::SIGNING_METHOD.to_string(),
+            fileos_id::did_key(signing.public()),
+        )]
+        .into(),
+        ..fileos_id::State::default()
+    };
+    let genesis = fileos_id::Op::genesis(state(&s1), &rotation).unwrap();
+    let did = genesis.did();
+    let did_hash = fileos_id::did_hash(&did).unwrap();
+    let first = vec![Bytes(genesis.to_bytes())];
+    let cert = |signing: &SecretKey, node: usize| {
+        Bytes(fileos_id::NodeCert::sign(&did, signing, world.key(node)).to_bytes())
+    };
+    let (phone_cert, old_cert) = (cert(&s1, phone), cert(&s1, old));
+    world
+        .set_identity(phone, first.clone(), phone_cert)
+        .unwrap();
+    world.set_identity(old, first.clone(), old_cert).unwrap();
+
+    // The identity moves to a new signing key. The laptop has the new log.
+    let moved = fileos_id::Op::sign(
+        fileos_id::Change::Update(state(&s2)),
+        Some(genesis.hash()),
+        &rotation,
+    );
+    let now = vec![Bytes(genesis.to_bytes()), Bytes(moved.to_bytes())];
+    let laptop_cert = Bytes(fileos_id::NodeCert::sign(&did, &s2, world.key(laptop)).to_bytes());
+    world.set_identity(laptop, now, laptop_cert).unwrap();
+
+    // A node with a certificate of the old key shows only the old part of
+    // the log. The laptop knows more, and does not take it.
+    world.connect(laptop, old);
+    assert_eq!(world.peer_identity(laptop, old), None);
+
+    // A friend first meets the laptop, so it knows the new log too.
+    world.connect(friend, laptop);
+    assert_eq!(world.peer_identity(friend, laptop), Some(did_hash));
+    world.connect(friend, old);
+    assert_eq!(world.peer_identity(friend, old), None);
+
+    // The phone gets a certificate of the new key, and is taken.
+    let new_phone_cert = Bytes(fileos_id::NodeCert::sign(&did, &s2, world.key(phone)).to_bytes());
+    let now = vec![Bytes(genesis.to_bytes()), Bytes(moved.to_bytes())];
+    world.set_identity(phone, now, new_phone_cert).unwrap();
+    world.connect(laptop, phone);
+    assert_eq!(world.peer_identity(laptop, phone), Some(did_hash));
+
+    // The phone is revoked: the laptop forgets what it showed, and does not
+    // take it again.
+    let revocation = fileos_id::NodeRevocation::sign(&did, &s2, world.key(phone));
+    world.revoke(laptop, vec![Bytes(revocation.to_bytes())]);
+    assert_eq!(world.peer_identity(laptop, phone), None);
+    world.disconnect(laptop, phone);
+    world.connect(laptop, phone);
+    assert_eq!(world.peer_identity(laptop, phone), None);
+
+    // A revocation that no signing key of the identity signed counts for
+    // nothing.
+    let forged =
+        fileos_id::NodeRevocation::sign(&did, &SecretKey::from_seed(&[60; 32]), world.key(laptop));
+    world.revoke(friend, vec![Bytes(forged.to_bytes())]);
+    assert_eq!(world.peer_identity(friend, laptop), Some(did_hash));
+}
