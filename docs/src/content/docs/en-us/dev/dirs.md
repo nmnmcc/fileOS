@@ -1,0 +1,673 @@
+---
+title: "Files and dirs: one tree"
+description: The planned model. Files have IDs, a dir is a file, and every node has one tree. Logs are hidden. Spaces, mounts and views go away.
+---
+
+:::note[Status: planned]
+This is the design for the next changes. Nothing on this page is built yet.
+Until it is, the other pages say how the code works today. The steps of the
+work are in [Order of work](#order-of-work). This page is the plan that each
+step follows; when a step makes it more exact, the step changes this page
+too.
+:::
+
+## The goal
+
+People and apps see **one normal file system**: dirs, files, moves, links
+and shares, as on any computer. The word "space" goes away: from the code,
+the command line and the docs.
+
+The model goes from seven ideas to five:
+
+| Idea          | What it is                                                                     |
+| ------------- | ------------------------------------------------------------------------------ |
+| **Content**   | Bytes that never change, in chunks named by their BLAKE3 hash (no change)      |
+| **File**      | Something with a fixed ID, a name of its own and versions. **A dir is a file** |
+| **Principal** | A person, a device, a group or an app (no change)                              |
+| **Grant**     | Access given to a principal, on a file or a dir and everything under it        |
+| **Event**     | What wakes an app (no change)                                                  |
+
+A view is no longer an idea of its own. **A view is a dir**: a person sees
+their root dir, and an app sees its own root dir.
+
+## What each old idea becomes
+
+| Today                                                           | Planned                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------- |
+| A space (the unit of sync, owner, keys, checkpoints)            | A **log**. It belongs to one dir, its top dir. People never see it  |
+| Crate `fileos-space`                                            | Crate `fileos-dir`                                                  |
+| A name with `/` in it, such as `2026/cat.jpg`                   | A name of one part, `cat.jpg`, in a dir                             |
+| A directory: only a prefix of names                             | A dir: a file of kind `dir`; its content is the IDs of its children |
+| `Change` with no content (a delete)                             | `Unlink` from every dir it is in; a file in no dir is in the trash  |
+| A rename to another directory (a new name)                      | `Unlink` + `Link` in one entry (a move), keeping the ID             |
+| `Resource::Prefix(String)` and `Resource::File(Id)`             | `Resource::Node(Id)`: a file, or a dir and everything under it      |
+| `KeyRef::Root(epoch)` and `KeyRef::Prefix(epoch, String)`       | `KeyRef::Dir(epoch, Id)`; the top dir's key is the epoch root key   |
+| `Wrapped.prefix`                                                | `Wrapped.dir`: the ID of the dir whose key wraps it                 |
+| Prefix keys made from names, one part at a time                 | A random key for each dir, wrapped under its parent dir's key       |
+| The home space                                                  | The root dir: the top dir of the home log                           |
+| A mount file `.mounts/<at>` with a space hash                   | A `Link` that names another log                                     |
+| `resolve()` with the longest mount prefix                       | A walk from the root dir, one part at a time, by IDs                |
+| `settle_names`: `photos~1a2b3c4d`                               | The display rule: `photos (Ming)`                                   |
+| `.views/<app>/<name>` files                                     | The app's root dir, with links in it                                |
+| `/granted/<12-hex handle>`                                      | `/granted/<name>`, the dir's own name                               |
+| `.appdata/<id>`                                                 | `/system/appdata/<id>`                                              |
+| `.requests/`, `.work/`, `.always-on/`, `.done/`, `.links/`      | `/system/requests/`, `/system/work/`, and so on                     |
+| Three lists of hidden names (`list`, `kernel_name`, `app_file`) | One test: is it under `/system`?                                    |
+| Files copied into the identity's home when a node joins         | Links: the old root's entries are linked into the new root          |
+| The permission `space.checkpoint`                               | `data.checkpoint`                                                   |
+| `fileos space new`, `mount`, `grant`, `grants`, `take`          | `fileos fs mkdir`, `ln`, `share`, `shares`, `unshare`               |
+| `fileos space checkpoint`                                       | Automatic, after every 1000 entries (a policy, as today)            |
+| mkdir that keeps nothing, rmdir that does nothing               | Real dirs in `wasi:filesystem`                                      |
+
+## Files and dirs
+
+### IDs and names
+
+Files are kept **flat, by ID**, as today. An ID is the place of the act that
+made the file: the hash of its entry and its index in that entry. An ID never
+changes: not on a rename, not on a move, not when the file goes to another
+log.
+
+A file's **name is its own**: one part, with no `/` in it. It is kept on its
+versions, as today, so a rename is a new version. Names are UTF-8 in NFC
+form and case-sensitive; `.`, `..` and the empty name are not allowed, and
+names have a size limit.
+
+A file has a **kind**, set when it is made, which never changes:
+
+```rust
+pub enum FileKind {
+    File,
+    Dir,
+}
+```
+
+A **dir** is a file of kind `Dir`. Its content is the set of the IDs of its
+children. That set is not stored as bytes: it is made from the `Link` and
+`Unlink` acts in the log. The versions of a dir carry its name and the
+empty content.
+
+```
+/                        the root dir                 (top dir of the home log)
+├── Photos/              dir    3kPa…:0
+│   └── 2026/            dir    9xQe…:2
+│       ├── cat.jpg      file   7Hq2…:0
+│       └── beach.jpg    file   7Hq2…:1
+└── Notes/               dir    Bv4c…:0
+    └── cat.jpg          file   7Hq2…:0    the same file: a link
+```
+
+Here `/Photos/2026/cat.jpg` and `/Notes/cat.jpg` are one file, `7Hq2…:0`,
+in two dirs. A change to one is a change to the other.
+
+### The acts
+
+The acts of files change to these. The other acts (`Give`, `Take`, `Group`,
+`Vouch`, `Unvouch`, `Recipient`, `Keys`, `Checkpoint`) stay as they are,
+with the changes to resources and keys below.
+
+```rust
+pub enum Act {
+    /// The first act of a log. Its entry's hash is the ID of the log.
+    Genesis {
+        owner: Principal,
+        nonce: u64,
+        /// None: a new top dir, with the ID `Id { entry: <this entry>, index: 0 }`.
+        /// Some(x): this log takes over the dir `x`, which is already in
+        /// another log (a split, see below).
+        dir: Option<Id>,
+    },
+    /// Makes a file or a dir in the dir `in`, which is in this log. The ID is
+    /// the place of this act. This act is also the first link of the new
+    /// file into `in`.
+    Create {
+        kind: FileKind,
+        r#in: Id,
+        name: String,
+        /// The empty content for a dir.
+        content: Content,
+        /// For a file: its data key, wrapped under the key of `in`.
+        /// For a dir: its own key, wrapped under the key of `in`.
+        key: Option<Wrapped>,
+    },
+    /// A new version of a file or a dir, after the versions in `parents`.
+    /// It can change the name (one part), the content, or both. A rename in
+    /// the same dir is only this act.
+    Change {
+        file: Id,
+        parents: Vec<Id>,
+        name: String,
+        content: Content,
+        key: Option<Wrapped>,
+    },
+    /// Puts `child` into `dir` (a dir of this log).
+    Link {
+        dir: Id,
+        child: Id,
+        /// The log that holds `child`, when it is not this log.
+        log: Option<Hash>,
+        /// When `child` is in this log: its key (a dir's key, or a file's
+        /// data key) wrapped under the key of `dir`. None for another log.
+        key: Option<Wrapped>,
+    },
+    /// Takes `child` out of `dir`: every link of `child` into `dir` that is
+    /// in the causal past of this act.
+    Unlink { dir: Id, child: Id },
+    /// Brings the files and dirs under one dir into this log (see "Logs").
+    Adopt { /* below */ },
+    /// Takes the files and dirs under `node` out of this log (see "Logs").
+    Moved { node: Id, to: Hash },
+    // Give, Take, Group, Vouch, Unvouch, Recipient, Keys, Checkpoint: as today.
+}
+```
+
+The field `in` is a keyword in Rust, so the code names it `r#in` or `dir`.
+
+`Change` always has content. The old delete (a `Change` with no content) is
+gone, so **there is one way to remove a file: unlink it**.
+
+### Moves
+
+A **move** is `Unlink` from the old dir and `Link` into the new dir **in one
+entry**, so it is atomic: no node ever sees the file in both places, or in
+none. A move with a new name has a `Change` in the same entry too. When the
+user moves a dir, the kernel unlinks it from **every** dir where it has a
+live link, also links with no effect (see the tree rule), so a link that lost
+does not come back later.
+
+### Dir membership is an add-wins set
+
+The children of a dir are an **add-wins set**, kept by the kernel with no new
+dependency (no Loro):
+
+- Every `Link` act, and every `Create` act (the first link), is one element,
+  named by its act ID.
+- An `Unlink { dir, child }` takes out every link of `child` into `dir` that
+  is in its causal past.
+- A `Link` at the same time as an `Unlink` (not in its past) stays. So when
+  one device adds a file and another removes it at the same time, the file
+  stays: nothing is lost in secret.
+
+A link is **live** when no `Unlink` has it in its past.
+
+### The trash
+
+A file or dir is **in the tree** when a chain of links that take effect leads
+from the top dir of its log to it. Otherwise it is **in the trash**. A file in
+a dir that is in the trash is in the trash too, unless it is also in a dir
+that is in the tree.
+
+Nothing is lost at once. A file can come back from the trash with a `Link`.
+At a checkpoint, a file that has been in the trash for longer than
+`retention.deleted_days` (counted from the entry that took its last live
+link) is dropped, with its versions, as deleted files are today.
+
+## The tree rule
+
+**A dir has exactly one parent. A file may be in many dirs** (that is a
+link, as a Unix hard link).
+
+Writers check this when they write. But with no ordering node, two devices
+can move one dir to two places at the same time, or move A into B while
+another moves B into A. So the state uses this rule:
+
+1. Take every live link whose child is a dir of this log, **in the order of
+   their act IDs** (the hash of the entry, then the index).
+2. Keep a link only when the dir has **no parent yet**, and the link **makes
+   no cycle** with the links kept before it.
+3. The other links are kept in the log but **have no effect**.
+4. A dir that has live links but none that takes effect (this needs two moves
+   at the same time that would make a loop) is placed **in the top dir of its
+   log**, so it never goes to the trash by accident. The person can move it
+   again.
+
+The top dir of a log never has a parent in its own log. A `Link` whose child
+is the top dir of this log is not valid.
+
+The rule uses only the set of acts, never a clock, so **every node gets the
+same tree from the same causal graph**, in any order. The state made step by
+step (`extend`) and the state worked out from all entries (`work_out`) must
+agree, as today. The idea of a fixed order for moves, with moves that would
+make a cycle having no effect, comes from Kleppmann and others, "A
+highly-available move operation for replicated trees" (see
+[Projects to learn from](../prior-art/)). We use act IDs in place of their
+timestamps, and keep each link in the set in place of undo and redo.
+
+Links to other logs (`log: Some(..)`) are not part of the tree rule: each log
+has its own tree. A walk of paths does not follow a link to another log into
+a dir that is already on the path. It gives the error "loop" (as `ELOOP` in
+Unix).
+
+### Checking a write
+
+A write is checked against the tree **in its causal past**, as grants are
+today. So a write into a dir that someone moved out of a shared dir at the
+same time is valid, if it was valid where the dir was when it was written.
+
+## Grants
+
+```rust
+pub enum Resource {
+    /// A file, or a dir and everything under it in the tree of this log.
+    Node(Id),
+    /// A group, as today.
+    Group(Id),
+}
+```
+
+- A grant on a **dir** covers the dir and everything under it, through links
+  that take effect, **in the tree of the same log**. It does not follow links
+  to other logs: those have their own grants.
+- A grant on a **file** covers only that file, in every dir it is in.
+- A `Give` on a node that is not in this log is not valid.
+- The old bug where the prefix `2026` also matched `2026x/…` goes away,
+  because grants no longer match text.
+
+Permissions for the acts of files:
+
+| Act                              | Needs                                                           |
+| -------------------------------- | --------------------------------------------------------------- |
+| `Create { in }`, `Link { dir }`  | `files.create` on `in` or `dir`                                 |
+| `Unlink { dir }`                 | `files.delete` on `dir`                                         |
+| `Change { file }` (a rename too) | `files.change` on the file                                      |
+| A move                           | `files.delete` on the old dir and `files.create` on the new dir |
+| Listing a dir                    | `files.list` on the dir (it is checked now; today it is not)    |
+| Reading a file                   | `files.read` on the file, and a key for it                      |
+
+Strong removal, deny wins, giving on only the same or smaller, and taking
+back what was given on: no change. The permission `space.checkpoint` is
+renamed `data.checkpoint`, and the "Space" group of permissions becomes part
+of the "Keep" group.
+
+## Keys
+
+- In every epoch, **each dir has its own random key**. It is wrapped under the
+  key of its parent dir: a chain of wrapped keys, not keys made from names.
+- The key of the **top dir** of a log is the **epoch root key**.
+- A file's **data key** is wrapped under the key of a dir that it is in. A
+  file in two dirs has its data key wrapped under each of them (the `key` of
+  each `Link`).
+- **Holding a dir's key opens everything below it**: the keys of its child
+  dirs, and the data keys of its files.
+- **Moving a dir** in its log wraps only that dir's key again, under its new
+  parent's key (the `key` of the new `Link`). It is O(1), whatever the size
+  of the dir.
+
+```rust
+pub enum KeyRef {
+    /// The key of a dir in an epoch, and of all under it.
+    /// `Dir(epoch, top dir)` is the epoch root key.
+    Dir(Hash, Id),
+    /// The data key of one file, as it is in an epoch.
+    File(Id, Hash),
+}
+
+pub struct Wrapped {
+    pub epoch: Hash,
+    /// The dir whose key wraps this key.
+    pub dir: Id,
+    pub nonce: Bytes,
+    pub sealed: Bytes,
+}
+```
+
+The AAD of a wrapped key is `("fileOS wrapped key", epoch, dir)`. In a new
+epoch, `Keys { rewrap }` wraps again the keys of dirs (under their parent)
+and the data keys of files (under each dir they are in). HPKE recipients,
+epochs, a new epoch when someone loses access, and destroying keys at
+checkpoints: no change.
+
+## Logs
+
+A **log** is what a space is today: the signed logs of every writer in one
+causal graph, with an owner, keys, epochs, checkpoints and retention. Only the
+name and the inside change:
+
+- **Every log holds exactly one top dir.** `Genesis { dir: None }` makes a new
+  top dir with the ID `Id { entry: <genesis hash>, index: 0 }`. A new top dir
+  has the empty name until a `Change` gives it one (the kernel gives one when
+  it needs it, such as the ID of an app).
+- In code the type is `Log`, and it **belongs to a dir**. People never see the
+  word. `fileos node status` may list "shared dirs".
+- The ID of a log is the hash of its genesis entry, as today.
+- A node keeps a log only when its key has `data.keep` or `files.read` on the
+  log's top dir (the whole log), as today.
+
+### Which dirs have their own log
+
+A dir made with mkdir is kept in the log of the **nearest dir above it that
+has its own log**. Most dirs never get a log of their own. A dir gets one when
+it is **shared**: when a `Give` on it names a principal that cannot already
+keep the log. These can already keep it, so a grant to them does not split:
+
+- the owner of the log, and principals with `files.read` or `data.keep` on its
+  top dir;
+- the apps of the owner, because they run on the owner's nodes.
+
+A grant to another person, or to a group, does split.
+
+### Split on share
+
+When someone shares a dir `x` that has no log of its own, the kernel gives it
+one. The node does these steps, in this order:
+
+1. **Genesis** of a new log `N`: `Genesis { owner, nonce, dir: Some(x) }`. The
+   owner is the owner of the old log `O`.
+2. **Moved** in `O`: `Moved { node: x, to: N }`. From this act on, `x` and
+   everything under it are **out of the state of `O`**: their versions,
+   their links, their keys, and the grants on them. Every link in `O` to a
+   node under `x` (the link of `x` in its parent too) now names the log `N`,
+   as a `Link` with `log: Some(N)` does. So the person's paths do not change:
+   `/Photos/2026` is still there, but now it is in its own log.
+3. **Adopt** in `N`: the state of everything under `x`, **as it is in the
+   causal past of the `Moved` act**:
+
+```rust
+Adopt {
+    /// The old log.
+    from: Hash,
+    /// The Moved act in the old log.
+    moved: Id,
+    /// Every file and dir under the adopted node, the node too.
+    nodes: Vec<Adopted>,
+    /// The grants that covered any of them in the old log, given again here.
+    grants: Vec<AdoptedGrant>,
+}
+
+pub struct Adopted {
+    pub id: Id,
+    pub kind: FileKind,
+    /// The head versions, with their names, content and authors.
+    pub heads: Vec<Head>,
+    /// The dirs among `nodes` that it is in (links that took effect for a
+    /// dir; live links for a file). Each one counts as a link made by this
+    /// act. Empty for the adopted node itself.
+    pub r#in: Vec<Id>,
+    /// Its key wrapped under the key of each dir in `in`, in the new
+    /// epoch. For a split, the adopted node's key is the new epoch root key.
+    pub keys: Vec<Wrapped>,
+}
+
+pub struct Head {
+    pub version: Id,
+    pub name: String,
+    pub content: Content,
+    pub author: Principal,
+    pub time: u64,
+}
+
+pub struct AdoptedGrant {
+    pub to: Principal,
+    pub effect: Effect,
+    pub permissions: Vec<Permission>,
+    /// The node it was on, or the adopted node when it was on a dir above it.
+    pub on: Id,
+}
+```
+
+Then the kernel writes the `Give` that the person asked for in `N`, and a
+`Keys` act that seals the new epoch's keys to the recipients of `N`.
+
+- **IDs do not change**, so links and grants in other logs that name these
+  IDs keep working.
+- **Old history stays in the old log.** Nodes that could read `O` see nothing
+  new about `x`. People given `N` get only `N`: they never see the history
+  from before the split, or anything else in `O`.
+- An adopted grant is a new grant, given by the owner, with its ID at its
+  place in the `Adopt` act. Taking back the old grant in `O` does not take
+  back the adopted one.
+- A node that wrote `Moved` and has not yet written `Adopt` writes it when it
+  starts again. Until then, readers of `N` see an empty dir.
+
+**Who may write these acts:**
+
+- `Moved` needs `files.delete` on the parent of `x` in `O`.
+- `Genesis { dir: Some(x) }` and `Adopt` are written by the owner of the new
+  log (a key that acts for it, as for checkpoints: the owner, or a principal
+  with `data.checkpoint` on the top dir of `O`), and the writer must be able
+  to read `x` in `O`. A person who can give access on `x` but cannot write
+  these acts gets an error that says who can share the dir.
+- Inside `N`, each adopted ID is **checked to be unique**: an `Adopt` that
+  brings an ID that is already in `N` is not valid.
+- `N` trusts the owner's `Adopt`. A node that keeps only `N` cannot read `O`,
+  so it does not check `O`.
+
+When the last grant that made the split is taken back, the dir keeps its own
+log. A new epoch starts, as it does today when someone loses access.
+
+### Moves between logs
+
+Moving one file or dir into a shared dir, or out of one, is **the same
+`Moved` and `Adopt`, smaller**:
+
+1. In the old log: `Moved { node, to }` and an `Unlink` of the node from its
+   old dir, in one entry. Needs `files.delete` on the old dir.
+2. In the new log: `Adopt` of the node and everything under it, and a `Link`
+   of the node into its new dir, in one entry. Needs `files.create` on the
+   new dir, and the writer must be able to read the node in the old log.
+
+Moving a dir that has its own log needs none of this: it moves the link to
+its log, in the log of the dir it is in.
+
+### At the same time as a split
+
+These cases need tests in `fileos-sim`:
+
+- **Two splits of one dir at the same time** (two devices of the owner share
+  `x` while offline). In `O`, the `Moved` act with the lowest act ID takes
+  effect; the other has no effect. The owner's node then writes, in the log
+  that lost, `Moved { node: x, to: <the log that won> }`: a `Moved` of a top
+  dir means "this log goes on there". It writes the acts of the lost log
+  (such as the `Give` to Mom) again on top in the log that won. A node that
+  keeps the lost log follows to the new one when it has access there.
+- **A write in the old log at the same time as the split.** An act in `O` that
+  is about a node under `x`, or about a grant on one, and that is not in the
+  causal past of `Moved`, has no effect in `O`. The author's node writes it
+  again on top, in `N`, when it has access there, and tells the person. This
+  is the same as the stale entries at checkpoints today.
+- **A move between logs at the same time as a take-back.** A `Take` in `O`
+  that is not in the causal past of `Moved` did not reach `Adopt`, so the
+  grant is in `N` again. The node of the author of the `Take` writes the
+  `Take` again on top in `N`, on the adopted grant. Until then, strong
+  removal in `N` does not know of it. The test checks that every node gets
+  the same result, and that the access goes in the end.
+- Also: two moves of one dir to two places at the same time; two moves that
+  make a cycle; a `Link` at the same time as an `Unlink`; random histories
+  where the state made step by step and the state worked out from all entries
+  must be the same.
+
+## One tree on a node
+
+A node has **one root dir**: the top dir of its home log. Every path is a
+walk from the root, one part at a time.
+
+```
+/                          the root dir (top dir of the home log)
+├── Photos/
+│   └── 2026/              its own log, shared with Mom
+│       └── cat.jpg        7Hq2…:0
+├── from Mom/
+│   └── Recipes/           Mom's dir, placed here with a Link to her log
+├── apps/
+│   └── Photos.app/
+├── identity/              the identity dir, its own log
+└── system/                kernel data
+    ├── requests/
+    ├── work/
+    ├── always-on/
+    ├── done/
+    ├── links/
+    ├── app-seed
+    └── appdata/
+        └── photos/        a Link to the top dir of the photos app's data log
+```
+
+- **A dir that someone else shared** is placed in the tree with a `Link` that
+  names its log: `fileos fs ln <dir> <path>`. The node then syncs that log.
+- **Kernel data is in `/system`.** The three lists of today (what `list`
+  hides, what apps never hear of in `kernel_name`, and what moves with apps
+  in `app_file`) become one test: **is it under `/system`?** People see
+  `/system`, as on other systems; apps never see it, and watches of apps never
+  send changes from it.
+- Mount files, `.views`, `resolve()` and `settle_names` go.
+- `/cache` stays as today: files on this node only, for apps, not in the
+  tree.
+
+### The display rule: names that repeat, and conflicts
+
+Two files in one dir can have the same name: two people added `cat.jpg` at the
+same time, or a link brought in a file with a name that was there. A file can
+also have more than one head version, after changes at the same time. There
+is **one rule for both**:
+
+- When names repeat in a dir, the file with the **lowest ID** shows its name.
+  The others show as **`name (author)`**, where the author is who made the
+  file (for a link to another log: the owner of that log).
+- A file with more than one head version shows **one entry for each head**,
+  in the same way: the head with the lowest version ID shows the name, the
+  others `name (author)`, with the author of that version.
+- When the name has an extension, the author goes before it, so the file
+  still opens in the right app: `cat (Mom).jpg`. When two entries would still
+  have the same name, the first 4 letters of the ID are added:
+  `cat (Mom 7Hq2).jpg`.
+- The author is the name the node knows for that principal (a contact's
+  name), or else a short form of its DID or key.
+
+This is **only display**: the data does not change. Paths use the names that
+are shown, so `/Photos/cat (Mom).jpg` opens that file. **Deleting one entry
+settles it**: deleting a file that repeats a name unlinks it; deleting a head
+entry writes a `Change` after all heads, with the content of the head that
+stays. Every node shows the same names, because the rule uses only IDs and
+the names of principals.
+
+## Identity
+
+- The identity dir is at **`/identity`**, the top dir of its own log, as the
+  identity space is today.
+- When a node **joins an identity**, the node's root becomes **the identity's
+  root**. The entries of the old root (not `/system` and not `/identity`) are
+  **linked into the new root**, with links that name the old home log. No
+  file is copied. The node gives the identity `files.read` and `data.keep` on
+  the old home log, so the identity's other nodes can keep it and open the
+  links. Names that repeat follow the display rule.
+- The data of apps moves as today: from the old app keys to the new ones.
+
+## Apps
+
+- **An app's view is its root dir**: the top dir of its data log. The log is
+  owned by the app's key. It is linked at `/system/appdata/<app id>` in the
+  root of the person's tree.
+- **A permission in the manifest and a grant at run time are the same
+  thing**: a `Give` on the ID to the app's key, and a `Link` of that ID into
+  the app's root dir.
+  - For `[[permissions]] path = "/photos"`, the link is at the same path in
+    the app's root: the kernel makes the dirs above it in the app's log. If
+    the person has no `/photos`, the kernel makes it at install.
+  - For a grant at run time (the picker, `fileos app answer` or
+    `fileos app grant`), the link is at **`granted/<name>`**, where name is
+    the dir's own name.
+- The app sees the granted dir's own name, and **nothing above it**: not the
+  path, not the dirs above, not the log.
+- A grant to the owner's apps does not split the dir (see [Which dirs have
+  their own log](#which-dirs-have-their-own-log)).
+- **Watches are on dir IDs.** A change to a file fires the watches on every
+  dir above it, through every link of the file, and through links from other
+  logs (such as `granted/Photos` in the app's log, to the person's dir).
+- **`wasi:filesystem`** becomes a real file system:
+
+| Call                   | Planned                                                              |
+| ---------------------- | -------------------------------------------------------------------- |
+| `create-directory-at`  | `Create { kind: Dir }`                                               |
+| `remove-directory-at`  | `Unlink` of an empty dir (`not-empty` when it is not)                |
+| `unlink-file-at`       | `Unlink` of a file                                                   |
+| `rename-at`            | A move (files and dirs), or a `Change` of the name in the same dir   |
+| `link-at`              | A `Link` of a file into another dir; for a dir it is `not-permitted` |
+| `metadata-hash`        | From the file's ID, so it is the same for every link of the file     |
+| `link-count` in `stat` | The number of dirs in its log that the file is in                    |
+
+A rename into a dir of another log does `Moved` and `Adopt`. The WIT does not
+change.
+
+## The command line and the gateway
+
+The `space` group goes. `fileos fs` gets the rest:
+
+```
+fileos fs ls [<path>]                    the entries of a dir, with the display rule
+fileos fs cat <path>
+fileos fs put <path> [<file>]
+fileos fs append <path> <text>
+fileos fs rm <path>                      unlink (to the trash when it was the last link)
+fileos fs mkdir <path>
+fileos fs mv <from> <to>                 a move; between logs, Moved and Adopt
+fileos fs ln <dir> <path>                put a dir (or a file) into the dir at <path>
+fileos fs share <path> <who> read|write|manage
+fileos fs shares <path>                  the grants that cover <path>
+fileos fs unshare <path> <who|grant id>
+```
+
+- `fs ln` with a path in this node's tree makes a link in the same log, or a
+  link to another log. With `<dir>` as `fs share` prints it (the log and the
+  ID, `<log>/<id>`; the log alone means its top dir), it places a dir that
+  someone else shared.
+- `fs share` splits the dir when it must, makes the grant, and prints what the
+  other person gives to `fs ln`.
+- Checkpoints are automatic: after every 1000 entries, as the policy is today.
+- `fileos app grant <app> <path> <permissions>` uses the same `Give` and
+  `Link` as the picker.
+
+The gateway follows the command line:
+
+- `/v0/space`, `/v0/mount` and `/v0/checkpoint` go.
+- `/v0/fs/<path>` gets `POST ?mkdir`, `POST ?mv=<to>` and `POST ?ln=<dir>`.
+  `DELETE` unlinks.
+- `/v0/grants/<path>` is for `share`, `shares` and `unshare`.
+- `/v0/apps/<app>/view` lists the app's root dir in place of the view files.
+
+## Generated views
+
+`/by-id/<id>` is made by the kernel. It is **read only and not stored**:
+`/by-id/7Hq2…:0` opens the file with that ID, in any log that the node keeps,
+when the reader may read it. Listing `/by-id` shows nothing, because it would
+be every file. Apps see `/by-id` too, for the files in their own view.
+
+Other `by-*` folders (`by-type`, `by-tag`, `by-date` from the EXIF of photos)
+are **made by apps, as normal dirs with links**. The kernel gives the
+mechanism (dirs, links, watches); which views to make is policy, so it is in
+apps. This is like udev's `/dev/disk/by-id` and `/dev/disk/by-uuid`: one
+thing, many places to find it.
+
+## What does not change
+
+Signed logs, the causal graph, strong removal, checkpoints, compaction,
+retention, content in chunks, HPKE, epochs, identity and DID, sign-in, the
+network, the node lists of events, and the WIT.
+
+The formats of entries and of the store change, and nothing is released yet,
+so **a node made before these changes must be made again**. There is no
+migration.
+
+## Order of work
+
+Each step is one pull request. `main` is green after each one.
+
+1. **This page.**
+2. **`fileos-dir`**: rename the crate `fileos-space` to `fileos-dir`. Dirs,
+   `FileKind`, `Create { in }`, `Link`, `Unlink`, the tree rule, the trash,
+   `children()`. The `Summary` and the digest include membership. Grants and
+   keys by ID in the same step, so that no code is written for prefixes on a
+   tree only to be taken out again: `Resource::Node`, `KeyRef::Dir`,
+   `Wrapped.dir`, a key for each dir, `files.list` checked, `data.checkpoint`.
+   The node keeps working with paths: it walks a path in a log, and makes
+   the dirs that are not there. Simulation tests: concurrent moves, cycles,
+   add-wins, grants and keys after moves, and the state made step by step
+   against the state worked out from all entries.
+3. **Split and moves between logs**: `Genesis { dir }`, `Adopt`, `Moved`, and
+   the simulation tests in [At the same time as a
+   split](#at-the-same-time-as-a-split).
+4. **The node**: one root tree, `/system`, links in place of mounts, joining
+   an identity with links.
+5. **Apps and `files.rs`**: app root dirs, `granted/<name>`, watches on dir
+   IDs, real dirs in `wasi:filesystem`.
+6. **The command line and the gateway.**
+7. **`/by-id` and the display rule**, and no "space" left in the docs.

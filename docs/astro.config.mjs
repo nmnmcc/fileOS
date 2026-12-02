@@ -67,6 +67,7 @@ const topics = [
         "The model: spaces, grants and views",
         "模型：空间、授权与视图",
       ),
+      page("dev/dirs", "Files and dirs: one tree", "文件与目录：一棵树"),
       page("dev/workers", "Apps as workers", "App 作为 Worker"),
       page("dev/app-data", "Data in apps: good patterns", "App 数据的最佳实践"),
       page("dev/apps", "Writing apps and engines", "编写 App 和引擎"),

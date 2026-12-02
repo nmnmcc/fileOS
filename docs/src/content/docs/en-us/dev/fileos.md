@@ -10,6 +10,13 @@ gateway on top of it. [What is built](#what-is-built) says what is not yet.
 The name "fileOS" is a working name.
 :::
 
+:::tip[Planned: one tree of files and dirs]
+The next changes replace spaces, mounts and views with one normal tree: a
+dir is a file, every file has an ID, and logs are hidden. The design is in
+[Files and dirs: one tree](../dirs/). This page says how the code works
+today.
+:::
+
 ## In one sentence
 
 **The kernel keeps only facts: data, signatures, grants and transport. Every

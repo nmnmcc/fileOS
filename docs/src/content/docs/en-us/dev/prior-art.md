@@ -210,7 +210,53 @@ few large servers.
   Earthstar team, with capabilities and real deletion built in.
 - **[cr-sqlite](https://github.com/vlcn-io/cr-sqlite)**: CRDTs inside SQLite.
 - **[Git](https://git-scm.com/book/en/v2/Git-Internals-Plumbing-and-Porcelain)**:
-  content-addressed history that millions of people sync every day.
+  content-addressed history that millions of people sync every day. Its
+  **trees** are a dir as a list of names and hashes, so a commit names a
+  whole tree with one hash, and a tree that did not change is shared.
+  _We differ:_ a file and a dir keep a fixed ID when they change or move,
+  and a dir's children are a set of links made from acts, not a hash of
+  their content, so two people can change one dir at the same time.
+- **Kleppmann and others,
+  [A highly-available move operation for replicated trees](https://martin.kleppmann.com/papers/move-op.pdf)**
+  (IEEE TPDS, 2021): moves in a tree that many replicas change at the same
+  time, with no cycles and with one parent for each node. Moves are taken in
+  one fixed order, and a move that would make a cycle has no effect. This is
+  where our tree rule comes from (see [Files and dirs](../dirs/#the-tree-rule)).
+  _We differ:_ we order links by act ID, not by timestamps, and we keep each
+  link in an add-wins set in place of undo and redo; only dirs have one
+  parent, and files may be in many dirs.
+
+## File systems and namespaces
+
+- **[Plan 9 from Bell Labs](https://9p.io/plan9/)**: everything is a file,
+  each process has its own namespace (its own tree, put together with
+  `bind` and `mount`), and one small protocol, 9P, for every file server.
+  Learn from how far one idea goes: the network, the window system and
+  devices are all files. Learn also from its limits: control files take
+  text commands with no types, so a mistake is found only when the command
+  runs, and two programs can read the same text in different ways.
+  _We differ:_ every node has one tree, and apps see a dir of their own, not
+  a namespace that they put together. What is not data (asking for access,
+  logs) goes through typed WIT interfaces, which the kernel checks, not
+  through control files.
+- **Unix [inodes and directory entries](https://man7.org/linux/man-pages/man7/inode.7.html)**:
+  a file is an inode with a number; a dir is a list of names that point to
+  inodes; a hard link is a second name for one inode, and `rename` moves a
+  name with no copy. `st_nlink` counts the names. _We differ:_ the name is
+  kept on the file, not on the link, so a file has one name in every dir
+  that it is in; and hard links to dirs are not allowed, as on Unix.
+- **udev's [`/dev/disk/by-*`](https://wiki.archlinux.org/title/Persistent_block_device_naming)**:
+  the same disk is found by ID, by UUID, by label and by path, through links
+  that a program makes from rules. The kernel gives devices, and user space
+  gives the names. This is our model for `/by-id` (made by the kernel) and
+  `by-type`, `by-tag` and `by-date` (made by apps, as normal dirs).
+- **The [Nix store](https://nixos.org/manual/nix/stable/store/) and
+  profiles**: things are kept flat, by hash, in `/nix/store`, and the tree
+  that a user sees (a profile) is only links into the store. Moving to a new
+  profile is one atomic change of a link, and the old one stays for a
+  rollback. Learn from keeping "where it is kept" apart from "where it is
+  seen". _We differ:_ our IDs are the place of an act, not a hash of the
+  content, because our files change.
 
 ## Storage, databases and search
 
@@ -224,8 +270,14 @@ few large servers.
 - **[Tantivy](https://github.com/quickwit-oss/tantivy)** and
   [SQLite FTS5](https://www.sqlite.org/fts5.html): full-text search for every
   kind of data.
-- **[Perkeep](https://perkeep.org/)**: content-addressed personal storage,
-  made to last a lifetime. Very near to our goals.
+- **[Perkeep](https://perkeep.org/)** (once Camlistore): content-addressed
+  personal storage, made to last a lifetime. Very near to our goals. Learn
+  from its "permanodes": a fixed ID made from a signed claim, whose
+  attributes (such as a name or a place in a set) are later signed claims.
+  That is how our files keep an ID while their names and dirs change. Also
+  learn from how it makes many views (by date, by tag) of the same objects.
+  _We differ:_ access is grants in each log, with strong removal, not
+  public or shared claims; and people see a normal tree of dirs.
 - **[Tahoe-LAFS](https://tahoe-lafs.org/)**: storage among friends, where the
   storage providers cannot read the data. The model for encrypted mutual
   backup.
