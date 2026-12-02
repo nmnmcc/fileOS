@@ -67,6 +67,14 @@ pub enum Msg {
     /// its address record. Only nodes of one identity send these to each
     /// other.
     Addresses(Vec<(Bytes, Bytes)>),
+    /// Send me these entries of a space, if you have them. A node asks for
+    /// entries that its entries come after and that do not come by numbers:
+    /// a log can have two entries with one number. At most 64 hashes; a
+    /// node that does not know this message drops it.
+    WantEntries {
+        space: Hash,
+        hashes: Vec<Hash>,
+    },
 }
 
 /// Something the caller acts on.
@@ -108,6 +116,12 @@ const CONTENT_IN_FLIGHT: usize = 16;
 const REQUEST_TICKS: u64 = 3;
 /// The most address records a node keeps for the nodes of its identity.
 const MAX_ADDRESS_RECORDS: usize = 256;
+/// The most hashes in one [`Msg::WantEntries`], and the most entries a node
+/// asks one peer for in one space at a time.
+pub const WANT_ENTRIES_MAX: usize = 64;
+/// The most heads a node sends in answer to [`Msg::Have`], on top of the
+/// entries the peer lacks by numbers.
+pub(crate) const HEADS_MAX: usize = 64;
 
 /// The newest address record of a node of this node's identity, with the
 /// certificate of that node.
@@ -136,6 +150,11 @@ pub struct Node {
     /// Peers that have offered entries for a space.
     sources: BTreeMap<PublicKey, BTreeSet<Hash>>,
     asked: BTreeMap<Hash, Request>,
+    /// For each space and peer: entries that waiting entries come after and
+    /// that were asked of that peer with [`Msg::WantEntries`]. So a peer is
+    /// not asked again and again for entries that it does not have. Only
+    /// entries that are still lacking stay, at most [`WANT_ENTRIES_MAX`].
+    asked_entries: BTreeMap<(Hash, PublicKey), BTreeSet<Hash>>,
     ticks: u64,
     nonce: u64,
     /// The identity this node is a node of: its DID operations and the
@@ -192,6 +211,7 @@ impl Node {
             peers: BTreeSet::new(),
             sources: BTreeMap::new(),
             asked: BTreeMap::new(),
+            asked_entries: BTreeMap::new(),
             ticks: 0,
             nonce,
             identity: None,
@@ -594,6 +614,13 @@ impl Node {
     pub fn insert(&mut self, space: Space) {
         self.wanted.remove(&space.id());
         self.spaces.insert(space.id(), space);
+    }
+
+    /// How many entries this node has asked peers for by hash and waits
+    /// for, in all spaces.
+    #[cfg(test)]
+    pub(crate) fn asked_entries(&self) -> usize {
+        self.asked_entries.values().map(BTreeSet::len).sum()
     }
 
     fn may_keep(space: &Space, peer: PublicKey) -> bool {
@@ -1300,6 +1327,7 @@ impl Node {
         self.proof_order.retain(|p| *p != peer);
         self.sources.remove(&peer);
         self.asked.retain(|_, request| request.from != peer);
+        self.asked_entries.retain(|(_, p), _| *p != peer);
     }
 
     /// Releases a request after the transport reports a failure.
@@ -1381,7 +1409,23 @@ impl Node {
                                 },
                             ));
                         }
-                        let entries = s.missing(&logs);
+                        let mut entries = s.missing(&logs);
+                        // And the heads at a number the peer has already. A
+                        // log can have two entries with one number, when its
+                        // node wrote the acts of a stale entry again on top;
+                        // a peer that has the other one would never get this
+                        // one by numbers alone. Heads at higher numbers are
+                        // in `entries` already.
+                        entries.extend(
+                            s.heads()
+                                .into_iter()
+                                .filter_map(|h| s.entry(h))
+                                .filter(|e| {
+                                    e.header.seq < logs.get(&e.header.author).copied().unwrap_or(0)
+                                })
+                                .take(HEADS_MAX)
+                                .cloned(),
+                        );
                         if !entries.is_empty() {
                             step.out.push((from, Msg::Entries { space: id, entries }));
                         }
@@ -1428,6 +1472,20 @@ impl Node {
             }
             Msg::Entries { space, entries } => {
                 self.take_entries(from, space, entries, contents, &mut step);
+            }
+            Msg::WantEntries { space, hashes } => {
+                if let Some(s) = self.spaces.get(&space)
+                    && Self::may_keep(s, from)
+                {
+                    let entries: Vec<Entry> = hashes
+                        .iter()
+                        .take(WANT_ENTRIES_MAX)
+                        .filter_map(|h| s.entry(*h).cloned())
+                        .collect();
+                    if !entries.is_empty() {
+                        step.out.push((from, Msg::Entries { space, entries }));
+                    }
+                }
             }
             Msg::Iam { ops, cert } => {
                 if let Ok(did) = self.check_proof(from, &ops, &cert) {
@@ -1600,6 +1658,21 @@ impl Node {
         }
         let s = self.spaces.get_mut(&space).expect("the space is here");
         let (added, _) = s.insert_batch(entries);
+        // Entries that wait for entries that numbers do not bring (from a
+        // log with two entries with one number): ask the peer for them by
+        // hash, once each. Anyone can send an entry that waits for ever, so
+        // this asks for little and never for the whole space.
+        let lacking: BTreeSet<Hash> = s.lacking().into_iter().take(WANT_ENTRIES_MAX).collect();
+        let asked = self.asked_entries.entry((space, from)).or_default();
+        asked.retain(|h| lacking.contains(h));
+        let hashes: Vec<Hash> = lacking.difference(asked).copied().collect();
+        asked.extend(hashes.iter().copied());
+        if asked.is_empty() {
+            self.asked_entries.remove(&(space, from));
+        }
+        if !hashes.is_empty() {
+            step.out.push((from, Msg::WantEntries { space, hashes }));
+        }
         if added.is_empty() {
             return;
         }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use fileos_core::{Hash, SecretKey};
+use std::collections::BTreeMap;
+
+use fileos_core::{Hash, PublicKey, SecretKey};
 
 use super::*;
 
@@ -687,4 +689,247 @@ fn one_device_is_taken_back_and_the_others_keep_access() {
     fresh2.write(&mom, 2, vec![ming.vouch(&phone)]).unwrap();
     assert!(!fresh2.may(who(&phone), Permission::FilesRead, &all));
     assert!(fresh.may(who(&laptop), Permission::FilesRead, &all));
+}
+
+/// A content store with nothing in it.
+struct NoContents;
+
+impl Contents for NoContents {
+    fn has(&self, _: Hash) -> bool {
+        false
+    }
+    fn get(&self, _: Hash) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// Says if `step` asks `peer` for the whole space `id`.
+fn wants_whole(step: &Step, peer: PublicKey, id: Hash) -> bool {
+    step.out.contains(&(peer, Msg::Want(id)))
+}
+
+/// The hashes that `step` asks `peer` for in the space `id`.
+fn wanted_entries(step: &Step, peer: PublicKey, id: Hash) -> Vec<Hash> {
+    step.out
+        .iter()
+        .filter_map(|(to, m)| match m {
+            Msg::WantEntries { space, hashes } if *to == peer && *space == id => {
+                Some(hashes.clone())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn an_entry_that_waits_for_ever_asks_for_its_parents_by_hash_once() {
+    let owner = key(7);
+    let source = owner.public();
+    let (space, genesis) = Space::create(who(&owner), &owner, 1, 2);
+    let id = space.id();
+    let mut follower = Node::new(key(8), 3);
+    follower.connected(source);
+    follower.follow(id);
+    follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![genesis],
+        },
+        &NoContents,
+    );
+
+    // Anyone can sign an entry that comes after an entry no one has.
+    let nothing = Hash::of(b"nothing");
+    let forged = Entry::sign(
+        Some(id),
+        0,
+        None,
+        vec![nothing],
+        3,
+        &[create("x", b"x")],
+        &key(9),
+    );
+    let step = follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![forged.clone()],
+        },
+        &NoContents,
+    );
+    assert_eq!(wanted_entries(&step, source, id), vec![nothing]);
+    assert!(!wants_whole(&step, source, id));
+
+    // It is not asked for again, and never for the whole space.
+    let step = follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![forged],
+        },
+        &NoContents,
+    );
+    assert_eq!(wanted_entries(&step, source, id), Vec::<Hash>::new());
+    assert!(!wants_whole(&step, source, id));
+
+    // Many of them: the node asks for no more than the limit.
+    let many: Vec<Entry> = (0..200u32)
+        .map(|n| {
+            Entry::sign(
+                Some(id),
+                0,
+                None,
+                vec![Hash::of(&n.to_le_bytes())],
+                3,
+                &[create("x", b"x")],
+                &key(10),
+            )
+        })
+        .collect();
+    let step = follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: many,
+        },
+        &NoContents,
+    );
+    assert!(wanted_entries(&step, source, id).len() <= sync::WANT_ENTRIES_MAX);
+    assert!(follower.asked_entries() <= sync::WANT_ENTRIES_MAX);
+    assert!(!wants_whole(&step, source, id));
+}
+
+#[test]
+fn what_was_asked_by_hash_is_forgotten_when_it_comes() {
+    let owner = key(7);
+    let source = owner.public();
+    let (mut space, genesis) = Space::create(who(&owner), &owner, 1, 2);
+    let id = space.id();
+    let one = space.write(&owner, 2, vec![create("a", b"a")]).unwrap();
+    let two = space.write(&owner, 3, vec![create("b", b"b")]).unwrap();
+    let mut follower = Node::new(key(8), 3);
+    follower.connected(source);
+    follower.follow(id);
+    follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![genesis],
+        },
+        &NoContents,
+    );
+
+    // `two` comes first: the node asks for `one`, which it comes after.
+    let step = follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![two],
+        },
+        &NoContents,
+    );
+    assert_eq!(wanted_entries(&step, source, id), vec![one.hash()]);
+    assert_eq!(follower.asked_entries(), 1);
+
+    // When `one` comes, nothing is lacking and nothing is kept.
+    follower.receive(
+        source,
+        Msg::Entries {
+            space: id,
+            entries: vec![one],
+        },
+        &NoContents,
+    );
+    assert_eq!(follower.asked_entries(), 0);
+    assert_eq!(follower.space(id).unwrap().logs()[&source], 3);
+}
+
+#[test]
+fn entries_asked_for_by_hash_go_only_to_a_node_that_may_keep_the_space() {
+    let owner = key(7);
+    let reader = key(8);
+    let (mut space, _) = Space::create(who(&owner), &owner, 1, 2);
+    let id = space.id();
+    let item = space.write(&owner, 2, vec![create("a", b"a")]).unwrap();
+    space
+        .write(
+            &owner,
+            3,
+            vec![give(&reader, &[Permission::FilesRead], prefix(""))],
+        )
+        .unwrap();
+    let mut node = Node::new(owner, 4);
+    node.insert(space);
+    let ask = Msg::WantEntries {
+        space: id,
+        hashes: vec![item.hash(), Hash::of(b"nothing")],
+    };
+
+    let step = node.receive(reader.public(), ask.clone(), &NoContents);
+    assert_eq!(
+        step.out,
+        vec![(
+            reader.public(),
+            Msg::Entries {
+                space: id,
+                entries: vec![item],
+            }
+        )]
+    );
+    let step = node.receive(key(9).public(), ask, &NoContents);
+    assert_eq!(step.out, Vec::new());
+}
+
+/// The hashes of the entries that a node with `space` sends to its owner
+/// in answer to a Have with `logs`.
+fn sent_for_have(space: &Space, logs: BTreeMap<PublicKey, u64>) -> Vec<Hash> {
+    let Principal::Key(owner) = space.owner() else {
+        unreachable!("the test spaces are owned by keys")
+    };
+    let mut node = Node::new(key(8), 4);
+    node.insert(space.clone());
+    node.connected(owner);
+    node.receive(owner, Msg::Have(vec![(space.id(), logs)]), &NoContents)
+        .out
+        .into_iter()
+        .filter_map(|(_, m)| match m {
+            Msg::Entries { entries, .. } => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| e.hash())
+        .collect()
+}
+
+#[test]
+fn heads_go_with_have_only_at_numbers_the_peer_has() {
+    let owner = key(7);
+    let (mut space, _) = Space::create(who(&owner), &owner, 1, 2);
+    let one = space.write(&owner, 2, vec![create("a", b"a")]).unwrap();
+
+    // A peer with every number gets the head again: it may have another
+    // entry at that number.
+    assert_eq!(sent_for_have(&space, space.logs()), vec![one.hash()]);
+    // A peer that lacks it by number gets it once.
+    let mut logs = space.logs();
+    logs.insert(owner.public(), 1);
+    assert_eq!(sent_for_have(&space, logs), vec![one.hash()]);
+
+    // Many heads: no more than the limit go on top of the numbers.
+    for n in 0..100u8 {
+        let other = Entry::sign(
+            Some(space.id()),
+            0,
+            None,
+            vec![one.hash()],
+            3,
+            &[create("x", b"x")],
+            &key(100 + n),
+        );
+        space.insert(vec![other]).unwrap();
+    }
+    assert!(space.heads().len() > sync::HEADS_MAX);
+    assert!(sent_for_have(&space, space.logs()).len() <= sync::HEADS_MAX);
 }

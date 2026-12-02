@@ -4,7 +4,8 @@
 //! every entry, and worked out again from all entries in any other case.
 //! These tests make random histories and check, after every step, that the
 //! state on every node is the same as the state worked out from all its
-//! entries.
+//! entries, and at the end that every node that may read agrees with the
+//! owner.
 
 use fileos_space::Permission::{
     AccessGive, AccessTake, DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead,
@@ -125,13 +126,27 @@ fn history(seed: u64, steps: usize) {
         }
         check(&world, space, seed, step);
     }
-    // Everyone online again. The state on every node is still the full one.
+    // Everyone online again. The state on every node is still the full one,
+    // and every node that may still read has the same state as the owner.
     for (i, &a) in nodes.iter().enumerate() {
         for &b in &nodes[i + 1..] {
             world.connect(a, b);
         }
     }
     check(&world, space, seed, steps);
+    let owner_space = world.space(owner, space).expect("the owner's space");
+    for &n in &nodes[1..] {
+        if !owner_space.may(world.who(n), FilesRead, &all()) {
+            continue;
+        }
+        if let Some(s) = world.space(n, space) {
+            assert_eq!(
+                s.digest(),
+                owner_space.digest(),
+                "seed {seed}: node {n} does not agree with the owner"
+            );
+        }
+    }
 }
 
 #[test]
