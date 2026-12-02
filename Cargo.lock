@@ -1046,6 +1046,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileos-dir"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chacha20poly1305",
+ "fileos-core",
+ "fileos-id",
+ "hpke",
+ "serde",
+]
+
+[[package]]
 name = "fileos-gateway"
 version = "0.1.0"
 dependencies = [
@@ -1082,8 +1094,8 @@ name = "fileos-net"
 version = "0.1.0"
 dependencies = [
  "fileos-core",
- "fileos-id",
  "fileos-dir",
+ "fileos-id",
  "libp2p",
  "tokio",
  "tracing",
@@ -1095,10 +1107,10 @@ version = "0.1.0"
 dependencies = [
  "fileos-auth",
  "fileos-core",
+ "fileos-dir",
  "fileos-id",
  "fileos-net",
  "fileos-runtime",
- "fileos-dir",
  "fileos-store",
  "rustls",
  "tempfile",
@@ -1131,20 +1143,8 @@ name = "fileos-sim"
 version = "0.1.0"
 dependencies = [
  "fileos-core",
- "fileos-id",
  "fileos-dir",
-]
-
-[[package]]
-name = "fileos-dir"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "chacha20poly1305",
- "fileos-core",
  "fileos-id",
- "hpke",
- "serde",
 ]
 
 [[package]]

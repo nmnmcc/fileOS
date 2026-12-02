@@ -2,8 +2,8 @@
 
 //! Signed entries, and the acts in them.
 //!
-//! An entry has a small header (the space, the writer, its place in the
-//! writer's log, the entries it depends on, and the hash of the body) and a
+//! An entry has a small header (the log, the writer, its place in the
+//! writer's own chain, the entries it depends on, and the hash of the body) and a
 //! body (a list of [`Act`]s). The writer signs the header. The header names
 //! the body by its hash, so a body can be deleted later and the chain of
 //! hashes stays good.
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// The place of an act: the hash of its entry and its index in that entry.
 ///
 /// Files, versions and grants are named by the act that made them, so their
-/// IDs prove themselves, as the ID of a space and a `did:fileos` do.
+/// IDs prove themselves, as the ID of a log and a `did:fileos` do.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct Id {
     pub entry: Hash,
@@ -56,7 +56,7 @@ pub enum Principal {
     /// it.
     Group(Id),
     /// A person: a `did:fileos` identity, by the hash of the first operation of
-    /// its DID log. Its nodes act for it, once a `Vouch` in the space shows
+    /// its DID log. Its nodes act for it, once a `Vouch` in the log shows
     /// that they are its nodes.
     Identity(Hash),
 }
@@ -101,8 +101,8 @@ pub enum Permission {
     ShareSend,
     #[serde(rename = "data.keep")]
     DataKeep,
-    #[serde(rename = "space.checkpoint")]
-    SpaceCheckpoint,
+    #[serde(rename = "data.checkpoint")]
+    DataCheckpoint,
     /// On a group: being in it.
     #[serde(rename = "member")]
     Member,
@@ -124,7 +124,7 @@ impl fmt::Display for Permission {
             Self::RulesSet => "rules.set",
             Self::ShareSend => "share.send",
             Self::DataKeep => "data.keep",
-            Self::SpaceCheckpoint => "space.checkpoint",
+            Self::DataCheckpoint => "data.checkpoint",
             Self::Member => "member",
         })
     }
@@ -148,7 +148,7 @@ impl std::str::FromStr for Permission {
             "rules.set" => Ok(Self::RulesSet),
             "share.send" => Ok(Self::ShareSend),
             "data.keep" => Ok(Self::DataKeep),
-            "space.checkpoint" => Ok(Self::SpaceCheckpoint),
+            "data.checkpoint" => Ok(Self::DataCheckpoint),
             "member" => Ok(Self::Member),
             _ => Err(Error::invalid(format!("not a permission: {text:?}"))),
         }
@@ -158,10 +158,9 @@ impl std::str::FromStr for Permission {
 /// What a grant is on.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum Resource {
-    /// Every name that starts with this text. `""` is the whole space.
-    Prefix(String),
-    /// One file, by its ID. It follows the file when the file is renamed.
-    File(Id),
+    /// A file, or a dir and everything under it in the tree of this log.
+    /// It follows the file or dir when it is renamed or moved.
+    Node(Id),
     /// A group. A grant of `member` on it puts someone in it; `access.give`
     /// on it lets someone put others in it.
     Group(Id),
@@ -170,9 +169,7 @@ pub enum Resource {
 impl fmt::Display for Resource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Prefix(prefix) if prefix.is_empty() => f.write_str("the whole space"),
-            Self::Prefix(prefix) => write!(f, "prefix {prefix:?}"),
-            Self::File(id) => write!(f, "file {id}"),
+            Self::Node(id) => write!(f, "{id}"),
             Self::Group(id) => write!(f, "group {id}"),
         }
     }
@@ -181,13 +178,21 @@ impl fmt::Display for Resource {
 /// A key that a device may be given.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum KeyRef {
-    /// The root key of an epoch: every key of the space in that epoch.
-    Root(Hash),
-    /// The key of a directory prefix in an epoch, and of all under it.
-    Prefix(Hash, String),
+    /// The key of a dir in an epoch, which opens everything under it.
+    /// `Dir(epoch, top dir)` is the root key of the epoch.
+    Dir(Hash, Id),
     /// The data key of one file, as it is in an epoch (a file gets a new
     /// data key in a new epoch).
     File(Id, Hash),
+}
+
+/// What a file is. It is set when the file is made and never changes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum FileKind {
+    /// A file with bytes.
+    File,
+    /// A dir: its children are the files and dirs linked into it.
+    Dir,
 }
 
 /// Keys sealed to one device with HPKE. Which keys they are is in the
@@ -235,6 +240,15 @@ pub struct Content {
 }
 
 impl Content {
+    /// The content with no bytes: the content of every dir.
+    pub fn empty() -> Self {
+        Self {
+            hash: Hash::of(&[]),
+            size: 0,
+            chunks: false,
+        }
+    }
+
     /// The content of `bytes`, cut into chunks as [`crate::content::split`]
     /// does. The caller keeps the pieces that `split` gives.
     pub fn of(bytes: &[u8]) -> Self {
@@ -245,29 +259,56 @@ impl Content {
 /// One thing that an entry does.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Act {
-    /// The first entry of a space. Its hash is the ID of the space.
+    /// The first act of a log. Its entry's hash is the ID of the log. It
+    /// makes the top dir of the log, with the ID `Id { entry: <this entry>,
+    /// index: 0 }` and the empty name.
     Genesis {
         owner: Principal,
-        /// So that two spaces made at the same time are different.
+        /// So that two logs made at the same time are different.
         nonce: u64,
+        /// For a log that takes over a dir of another log (a split). Only
+        /// `None` is valid for now.
+        dir: Option<Id>,
     },
-    /// Makes a file. The ID of the file is the place of this act. `key` is
-    /// the data key of the file, wrapped, when the content is encrypted.
+    /// Makes a file or a dir in the dir `dir` of this log, with a name of
+    /// one part. The ID is the place of this act, and the act is also the
+    /// first link of the new file into `dir`.
     Create {
+        kind: FileKind,
+        dir: Id,
         name: String,
+        /// [`Content::empty`] for a dir.
         content: Content,
+        /// For a file: its data key, when the content is encrypted. For a
+        /// dir: its own key. Wrapped under the key of `dir`.
         key: Option<Wrapped>,
     },
-    /// Makes a new version of a file, after the versions in `parents`. It can
-    /// change the name, the content, or both. With no content, the file is
-    /// deleted.
+    /// Makes a new version of a file or a dir, after the versions in
+    /// `parents`. It can change the name (one part), the content, or both.
+    /// A rename in the same dir is only this act.
     Change {
         file: Id,
         parents: Vec<Id>,
         name: String,
-        content: Option<Content>,
+        content: Content,
+        /// The data key of a file, wrapped under the key of a dir it is in.
+        /// `None` for a dir.
         key: Option<Wrapped>,
     },
+    /// Puts `child` into the dir `dir` of this log.
+    Link {
+        dir: Id,
+        child: Id,
+        /// The log that holds `child`, when it is not this log. Only `None`
+        /// is valid for now.
+        log: Option<Hash>,
+        /// The key of `child` (the key of a dir, or the data key of a file)
+        /// wrapped under the key of `dir`, when the log is encrypted.
+        key: Option<Wrapped>,
+    },
+    /// Takes `child` out of `dir`: every link of `child` into `dir` that is
+    /// in the causal past of this entry.
+    Unlink { dir: Id, child: Id },
     /// Gives a grant. Its ID is the place of this act.
     Give {
         to: Principal,
@@ -291,17 +332,19 @@ pub enum Act {
     /// changes it from time to time and destroys the old secret.
     Recipient { key: Bytes },
     /// Keys. With `epoch`, starts a new epoch with that ID (random); only
-    /// the owner, or a principal with `space.checkpoint`, may. `sealed`
-    /// sends keys to devices; `rewrap` wraps the data keys of files again,
-    /// under the new epoch.
+    /// the owner, or a principal with `data.checkpoint` on the top dir, may.
+    /// `sealed` sends keys to devices. `rewrap` wraps keys again: with a new
+    /// epoch, the key of each dir under its parent and the data key of each
+    /// file under each dir it is in; with no new epoch, only data keys of
+    /// files, under more of the dirs they are in.
     Keys {
         epoch: Option<Hash>,
         sealed: Vec<Sealed>,
         rewrap: Vec<(Id, Wrapped)>,
     },
     /// Makes the state in the past of this entry final, and signs its hash
-    /// (see `space::Summary`). Made by the owner, or by a principal with
-    /// `space.checkpoint` on the whole space. It is alone in its entry.
+    /// (see `log::Summary`). Made by the owner, or by a principal with
+    /// `data.checkpoint` on the top dir. It is alone in its entry.
     Checkpoint { state: Hash, retention: Retention },
 }
 
@@ -365,10 +408,10 @@ impl Retention {
 /// The signed part of an entry.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Header {
-    /// The space. `None` only in the first entry, whose hash is the ID.
-    pub space: Option<Hash>,
+    /// The log. `None` only in the first entry, whose hash is the ID.
+    pub log: Option<Hash>,
     pub author: PublicKey,
-    /// The place in the author's log in this space, from 0.
+    /// The place in the author's chain of entries in this log, from 0.
     pub seq: u64,
     /// The author's entry before this one (with `seq - 1`).
     pub prev: Option<Hash>,
@@ -400,7 +443,7 @@ pub struct Entry {
 impl Entry {
     /// Makes and signs an entry.
     pub fn sign(
-        space: Option<Hash>,
+        log: Option<Hash>,
         seq: u64,
         prev: Option<Hash>,
         deps: Vec<Hash>,
@@ -410,7 +453,7 @@ impl Entry {
     ) -> Self {
         let body = encode(&acts);
         let header = Header {
-            space,
+            log,
             author: key.public(),
             seq,
             prev,
@@ -454,12 +497,15 @@ impl Entry {
     }
 }
 
-/// Says if `name` is a good file name: not empty, no `/` at the start or
-/// end, no empty, `.` or `..` parts, and at most 1024 bytes.
+/// The most bytes in a name.
+pub const NAME_MAX: usize = 255;
+
+/// Says if `name` is a good name for a file or a dir: one part, not empty,
+/// not `.` or `..`, with no `/` and no NUL, and at most [`NAME_MAX`] bytes.
 pub fn good_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 1024
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && name.len() <= NAME_MAX
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\0'])
 }

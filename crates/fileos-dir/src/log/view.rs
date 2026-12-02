@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Looks up files and grants at one point in the causal graph.
+//! Looks up files, dirs and grants at one point in the causal graph.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Bytes, Error, Hash, PublicKey};
@@ -9,38 +10,42 @@ use fileos_id::{NodeCert, NodeRevocation, Op as DidOp};
 
 use crate::crypto::{Key, Wrapped};
 use crate::entry::{
-    Act, Effect, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed, good_name,
+    Act, Content, Effect, Entry, FileKind, Id, KeyRef, Permission, Principal, Resource, Retention,
+    Sealed, good_name,
 };
 
-use super::{BASE, Given, Space, State, Summary, Ver, Version};
+use super::{BASE, Given, Lnk, Log, State, Summary, Tree, Ver, Version};
 
 /// What a permission is checked against.
 #[derive(Clone, Debug)]
 pub(super) enum Target {
-    /// A name for a new file.
-    Name(String),
-    /// A file, with its names at that point.
-    File(Id, Vec<String>),
-    /// Everything under a prefix.
-    Prefix(String),
+    /// A file or a dir, with itself and every dir above it at that point
+    /// (through every dir a file is in).
+    Node(Id, BTreeSet<Id>),
     /// A group: who is in it, and who manages it.
     Group(Id),
 }
 
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Node(id, _) => write!(f, "{id}"),
+            Self::Group(id) => write!(f, "group {id}"),
+        }
+    }
+}
+
 fn covers(on: &Resource, target: &Target) -> bool {
     match (on, target) {
-        (Resource::Prefix(p), Target::Name(n) | Target::Prefix(n)) => n.starts_with(p.as_str()),
-        (Resource::Prefix(p), Target::File(_, names)) => {
-            !names.is_empty() && names.iter().all(|n| n.starts_with(p.as_str()))
-        }
-        (Resource::File(a), Target::File(b, _)) | (Resource::Group(a), Target::Group(b)) => a == b,
+        (Resource::Node(n), Target::Node(_, above)) => above.contains(n),
+        (Resource::Group(a), Target::Group(b)) => a == b,
         _ => false,
     }
 }
 
 /// A point in the graph to check at, and which entries count there.
 pub(super) struct View<'s> {
-    pub(super) space: &'s Space,
+    pub(super) log: &'s Log,
     pub(super) state: &'s State,
     /// The entry being checked; `None` means after every entry.
     pub(super) at: Option<usize>,
@@ -48,6 +53,10 @@ pub(super) struct View<'s> {
     pub(super) valid: &'s [bool],
     /// In step 3: the results of step 1, for takes that are concurrent.
     pub(super) causal: Option<&'s [bool]>,
+    /// The tree at this point, when it is known already.
+    pub(super) known_tree: Option<&'s Tree>,
+    /// The tree at this point, once worked out.
+    pub(super) tree: OnceCell<Tree>,
 }
 
 impl View<'_> {
@@ -113,17 +122,180 @@ impl View<'_> {
             .collect()
     }
 
-    pub(super) fn names(&self, file: Id) -> Vec<String> {
-        let mut names: Vec<String> = self.heads(file).iter().map(|v| v.name.clone()).collect();
-        names.sort();
-        names.dedup();
-        names
+    /// The kind of a file or dir, if the act that made it counts here.
+    pub(super) fn kind(&self, id: Id) -> Option<FileKind> {
+        self.state
+            .kinds
+            .get(&id)
+            .filter(|(at, _)| self.counts(*at))
+            .map(|(_, kind)| *kind)
+    }
+
+    fn is_dir(&self, id: Id) -> bool {
+        self.kind(id) == Some(FileKind::Dir)
+    }
+
+    /// Says if an unlink at `u` takes out a link at `l`: the link is in the
+    /// causal past of the unlink.
+    fn unlinks(&self, u: usize, l: usize) -> bool {
+        u != BASE && (l == BASE || self.state.past[u].has(l))
+    }
+
+    /// Says if a link is live here: it counts, and no unlink that counts has
+    /// it in its past.
+    pub(super) fn live(&self, link: &Lnk) -> bool {
+        self.counts(link.at)
+            && !self
+                .state
+                .by_pair
+                .get(&(link.dir, link.child))
+                .into_iter()
+                .flatten()
+                .any(|&u| {
+                    let at = self.state.unlinks[u].0;
+                    self.counts(at) && self.unlinks(at, link.at)
+                })
+    }
+
+    /// The live links of `child`.
+    pub(super) fn links_of(&self, child: Id) -> impl Iterator<Item = &Lnk> {
+        self.state
+            .by_child
+            .get(&child)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.state.links[i])
+            .filter(|l| self.live(l))
+    }
+
+    fn make_tree(&self) -> Tree {
+        let links = self
+            .state
+            .dir_links
+            .iter()
+            .map(|&i| &self.state.links[i])
+            .filter(|l| self.is_dir(l.dir) && self.is_dir(l.child) && self.live(l))
+            .map(|l| (l.id, l.dir, l.child))
+            .collect();
+        Tree::build(self.log.top(), links)
+    }
+
+    /// The tree of dirs at this point.
+    pub(super) fn tree(&self) -> &Tree {
+        match self.known_tree {
+            Some(tree) => tree,
+            None => self.tree.get_or_init(|| self.make_tree()),
+        }
+    }
+
+    /// The dirs that a file or dir is in: for a dir, its parent; for a
+    /// file, the dirs of its live links.
+    pub(super) fn dirs_of(&self, id: Id) -> Vec<Id> {
+        match self.kind(id) {
+            Some(FileKind::Dir) => self.tree().parent(id).into_iter().collect(),
+            Some(FileKind::File) => {
+                let dirs: BTreeSet<Id> = self
+                    .links_of(id)
+                    .map(|l| l.dir)
+                    .filter(|d| self.is_dir(*d))
+                    .collect();
+                dirs.into_iter().collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Says if a file or dir is in the tree (not in the trash).
+    pub(super) fn in_tree(&self, id: Id) -> bool {
+        match self.kind(id) {
+            Some(FileKind::Dir) => self.tree().contains(id),
+            Some(FileKind::File) => self
+                .dirs_of(id)
+                .into_iter()
+                .any(|d| self.tree().contains(d)),
+            None => false,
+        }
+    }
+
+    /// A file or dir, and every dir above it.
+    pub(super) fn above(&self, id: Id) -> BTreeSet<Id> {
+        let mut out = BTreeSet::from([id]);
+        let starts = match self.kind(id) {
+            Some(FileKind::File) => self.dirs_of(id),
+            _ => vec![id],
+        };
+        for dir in starts {
+            out.extend(self.tree().above(dir));
+        }
+        out
+    }
+
+    /// The files and dirs in `dir`: the dirs whose parent it is, and the
+    /// files with a live link into it.
+    pub(super) fn children(&self, dir: Id) -> Vec<Id> {
+        let mut out: BTreeSet<Id> = self.tree().child_dirs(dir).iter().copied().collect();
+        out.extend(
+            self.state
+                .by_dir
+                .get(&dir)
+                .into_iter()
+                .flatten()
+                .map(|&i| &self.state.links[i])
+                .filter(|l| self.kind(l.child) == Some(FileKind::File) && self.live(l))
+                .map(|l| l.child),
+        );
+        out.into_iter().collect()
+    }
+
+    /// When each file or dir in the trash went there: for one with no live
+    /// link, the time of the entry that took its last live link; for one
+    /// in a dir in the trash, when that dir went there (the latest of its
+    /// dirs, for a file).
+    pub(super) fn trash_times(&self) -> BTreeMap<Id, u64> {
+        let mut unlinked: BTreeMap<Id, u64> = self.state.trashed.clone();
+        for (at, _, child) in &self.state.unlinks {
+            if self.counts(*at) {
+                let time = self.log.known[&self.state.order[*at]].entry.header.time;
+                let t = unlinked.entry(*child).or_insert(time);
+                *t = (*t).max(time);
+            }
+        }
+        let mut out = BTreeMap::new();
+        let ids: Vec<Id> = self
+            .state
+            .kinds
+            .keys()
+            .copied()
+            .filter(|id| *id != self.log.top() && self.kind(*id).is_some())
+            .collect();
+        for id in ids {
+            if !self.in_tree(id) {
+                self.trash_time(id, &unlinked, &mut out);
+            }
+        }
+        out
+    }
+
+    fn trash_time(&self, id: Id, unlinked: &BTreeMap<Id, u64>, out: &mut BTreeMap<Id, u64>) -> u64 {
+        if let Some(t) = out.get(&id) {
+            return *t;
+        }
+        let dirs = self.dirs_of(id);
+        let t = if dirs.is_empty() {
+            unlinked.get(&id).copied().unwrap_or(0)
+        } else {
+            dirs.into_iter()
+                .map(|d| self.trash_time(d, unlinked, out))
+                .max()
+                .unwrap_or(0)
+        };
+        out.insert(id, t);
+        t
     }
 
     pub(super) fn target(&self, on: &Resource) -> Target {
         match on {
-            Resource::Prefix(p) => Target::Prefix(p.clone()),
-            Resource::File(id) => Target::File(*id, self.names(*id)),
+            Resource::Node(id) => Target::Node(*id, self.above(*id)),
             Resource::Group(id) => Target::Group(*id),
         }
     }
@@ -217,7 +389,7 @@ impl View<'_> {
         if depth > Self::DEPTH {
             return false;
         }
-        if self.acts_as(who, self.space.owner, depth) {
+        if self.acts_as(who, self.log.owner, depth) {
             return true;
         }
         // The owner of a group has every permission on it.
@@ -273,31 +445,49 @@ impl View<'_> {
     }
 
     /// The state at this point, as a checkpoint made at `time` with
-    /// `retention` signs it. Files that were deleted longer ago than the
-    /// retention keeps deleted files are left out.
+    /// `retention` signs it. Files and dirs that went to the trash longer
+    /// ago than the retention keeps deleted files are left out.
     pub(super) fn summary(&self, time: u64, retention: &Retention) -> Summary {
-        let ids: BTreeSet<Id> = self
+        let trash = self.trash_times();
+        let kept: BTreeSet<Id> = self
             .state
-            .versions
-            .iter()
-            .filter(|v| self.counts(v.at))
-            .map(|v| v.file)
-            .collect();
-        let files: Vec<(Id, Vec<Version>)> = ids
-            .into_iter()
-            .filter_map(|id| {
-                let mut heads: Vec<Version> = self.heads(id).into_iter().cloned().collect();
-                heads.sort_by_key(|v| v.id);
-                let gone = heads
-                    .iter()
-                    .all(|v| v.content.is_none() && !retention.keeps_deleted(v.time, time));
-                (!gone).then_some((id, heads))
+            .kinds
+            .keys()
+            .copied()
+            .filter(|id| self.kind(*id).is_some())
+            .filter(|id| {
+                trash
+                    .get(id)
+                    .is_none_or(|t| retention.keeps_deleted(*t, time))
             })
+            .collect();
+        let files: Vec<(Id, FileKind, Vec<Version>)> = kept
+            .iter()
+            .filter_map(|id| {
+                let mut heads: Vec<Version> = self.heads(*id).into_iter().cloned().collect();
+                heads.sort_by_key(|v| v.id);
+                Some((*id, self.kind(*id)?, heads))
+            })
+            .collect();
+        let mut links: Vec<(Id, Id, Id)> = self
+            .state
+            .links
+            .iter()
+            .filter(|l| kept.contains(&l.dir) && kept.contains(&l.child) && self.live(l))
+            .map(|l| (l.id, l.dir, l.child))
+            .collect();
+        links.sort();
+        links.dedup();
+        let with_links: BTreeSet<Id> = links.iter().map(|l| l.2).collect();
+        let trashed: Vec<(Id, u64)> = trash
+            .iter()
+            .filter(|(id, _)| kept.contains(id) && !with_links.contains(id))
+            .map(|(id, t)| (*id, *t))
             .collect();
         let mut grants: Vec<Given> = self.grants().into_iter().cloned().collect();
         grants.sort_by_key(|g| g.id);
         let mut logs: BTreeMap<PublicKey, (Hash, u64)> = self
-            .space
+            .log
             .base
             .as_ref()
             .map(|b| {
@@ -311,7 +501,7 @@ impl View<'_> {
             .unwrap_or_default();
         for (j, h) in self.state.order.iter().enumerate() {
             if self.before(j) {
-                let header = &self.space.known[h].entry.header;
+                let header = &self.log.known[h].entry.header;
                 let last = logs.entry(header.author).or_insert((*h, header.seq));
                 if (header.seq, *h) > (last.1, last.0) {
                     *last = (*h, header.seq);
@@ -360,23 +550,26 @@ impl View<'_> {
         revocations.sort_by(|a, b| a.0.cmp(&b.0));
         revocations.dedup();
         let epochs = self.latest_epochs();
-        let kept: BTreeSet<Id> = files.iter().map(|(id, _)| *id).collect();
         let mut needed: BTreeSet<Hash> = epochs.iter().copied().collect();
-        for (_, heads) in &files {
+        for (_, _, heads) in &files {
             needed.extend(heads.iter().filter_map(|v| v.key.as_ref().map(|w| w.epoch)));
         }
-        let mut rewrap: Vec<(Id, Wrapped)> = self
+        let mut wraps: Vec<(Id, Wrapped)> = self
             .state
-            .rewraps
+            .wraps
             .iter()
-            .filter(|(at, file, w)| {
-                self.counts(*at) && kept.contains(file) && epochs.contains(&w.epoch)
+            .filter(|(at, id, w)| {
+                self.counts(*at)
+                    && kept.contains(id)
+                    && kept.contains(&w.dir)
+                    && needed.contains(&w.epoch)
             })
-            .map(|(_, file, w)| (*file, w.clone()))
+            .map(|(_, id, w)| (*id, w.clone()))
             .collect();
-        rewrap.sort_by(|a, b| {
-            (a.0, &a.1.epoch, &a.1.sealed.0).cmp(&(b.0, &b.1.epoch, &b.1.sealed.0))
+        wraps.sort_by(|a, b| {
+            (a.0, &a.1.epoch, a.1.dir, &a.1.sealed.0).cmp(&(b.0, &b.1.epoch, b.1.dir, &b.1.sealed.0))
         });
+        wraps.dedup();
         let mut sealed: Vec<Sealed> = self
             .state
             .sealed
@@ -384,7 +577,7 @@ impl View<'_> {
             .filter(|(at, _)| self.counts(*at))
             .filter(|(_, x)| {
                 x.refs.iter().any(|r| match r {
-                    KeyRef::Root(e) | KeyRef::Prefix(e, _) => needed.contains(e),
+                    KeyRef::Dir(e, dir) => needed.contains(e) && kept.contains(dir),
                     KeyRef::File(id, _) => kept.contains(id),
                 })
             })
@@ -405,6 +598,8 @@ impl View<'_> {
         recipients.sort_by_key(|r| r.0);
         Summary {
             files,
+            links,
+            trashed,
             grants,
             groups,
             identities,
@@ -412,7 +607,7 @@ impl View<'_> {
             logs: logs.into_iter().map(|(k, (h, s))| (k, h, s)).collect(),
             epochs,
             sealed,
-            rewrap,
+            wraps,
             recipients,
         }
     }
@@ -477,7 +672,7 @@ impl View<'_> {
                 Ok(())
             } else {
                 Err(Error::denied(format!(
-                    "{author} does not have {permission} on {target:?}"
+                    "{author} does not have {permission} on {target}"
                 )))
             }
         };
@@ -486,22 +681,21 @@ impl View<'_> {
         }
         for act in acts {
             match act {
-                Act::Genesis { .. } => {
+                Act::Genesis { dir, .. } => {
                     if !genesis || acts.len() != 1 {
                         return Err(Error::invalid(
                             "a genesis act that is not the first entry".into(),
                         ));
                     }
-                }
-                Act::Create { name, .. } => {
-                    if !good_name(name) {
-                        return Err(Error::invalid(format!("{name:?} is not a good name")));
+                    if dir.is_some() {
+                        return Err(Error::invalid(
+                            "a log that takes over a dir is not built yet".into(),
+                        ));
                     }
-                    need(Permission::FilesCreate, &Target::Name(name.clone()))?;
                 }
-                Act::Change {
-                    file,
-                    parents,
+                Act::Create {
+                    kind,
+                    dir,
                     name,
                     content,
                     ..
@@ -509,28 +703,85 @@ impl View<'_> {
                     if !good_name(name) {
                         return Err(Error::invalid(format!("{name:?} is not a good name")));
                     }
-                    let versions: Vec<&Ver> = self
+                    if !self.is_dir(*dir) {
+                        return Err(Error::invalid(format!("{dir} is not a dir of this log")));
+                    }
+                    if *kind == FileKind::Dir && *content != Content::empty() {
+                        return Err(Error::invalid("a dir with content".into()));
+                    }
+                    need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
+                }
+                Act::Change {
+                    file,
+                    parents,
+                    name,
+                    content,
+                    key,
+                } => {
+                    if !good_name(name) {
+                        return Err(Error::invalid(format!("{name:?} is not a good name")));
+                    }
+                    let found = self
                         .versions(*file)
                         .filter(|v| parents.contains(&v.version.id))
-                        .collect();
-                    if parents.is_empty() || versions.len() != parents.len() {
+                        .count();
+                    if parents.is_empty() || found != parents.len() {
                         return Err(Error::invalid(
                             "a change after versions that are not there".into(),
                         ));
                     }
-                    let mut names: Vec<String> =
-                        versions.iter().map(|v| v.version.name.clone()).collect();
-                    names.sort();
-                    names.dedup();
-                    let old = Target::File(*file, names.clone());
-                    if content.is_none() {
-                        need(Permission::FilesDelete, &old)?;
-                    } else {
-                        need(Permission::FilesChange, &old)?;
-                        if !names.contains(name) {
-                            need(Permission::FilesCreate, &Target::Name(name.clone()))?;
+                    if self.is_dir(*file) && (*content != Content::empty() || key.is_some()) {
+                        return Err(Error::invalid("a dir with content".into()));
+                    }
+                    need(Permission::FilesChange, &self.target(&Resource::Node(*file)))?;
+                }
+                Act::Link {
+                    dir,
+                    child,
+                    log,
+                    ..
+                } => {
+                    if log.is_some() {
+                        return Err(Error::invalid(
+                            "links to other logs are not built yet".into(),
+                        ));
+                    }
+                    if !self.is_dir(*dir) {
+                        return Err(Error::invalid(format!("{dir} is not a dir of this log")));
+                    }
+                    let Some(kind) = self.kind(*child) else {
+                        return Err(Error::invalid(format!("{child} is not in this log")));
+                    };
+                    if *child == self.log.top() {
+                        return Err(Error::invalid("a link to the top dir".into()));
+                    }
+                    if kind == FileKind::Dir {
+                        if self.above(*dir).contains(child) {
+                            return Err(Error::invalid(
+                                "a link that puts a dir under itself".into(),
+                            ));
+                        }
+                        // A dir has one parent: a move takes it out of
+                        // every dir it is in, in the same entry.
+                        let unlinked = |from: Id| {
+                            acts.iter().any(|a| {
+                                matches!(a, Act::Unlink { dir: d, child: c } if *d == from && c == child)
+                            })
+                        };
+                        if self.links_of(*child).any(|l| !unlinked(l.dir)) {
+                            return Err(Error::invalid(format!(
+                                "{child} is in a dir already: a dir is in one dir only"
+                            )));
                         }
                     }
+                    need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
+                    need(Permission::FilesRead, &self.target(&Resource::Node(*child)))?;
+                }
+                Act::Unlink { dir, child } => {
+                    if !self.links_of(*child).any(|l| l.dir == *dir) {
+                        return Err(Error::invalid(format!("{child} is not in {dir}")));
+                    }
+                    need(Permission::FilesDelete, &self.target(&Resource::Node(*dir)))?;
                 }
                 Act::Give {
                     effect,
@@ -539,10 +790,12 @@ impl View<'_> {
                     ..
                 } => {
                     let target = self.target(on);
-                    if let Target::File(_, names) = &target
-                        && names.is_empty()
+                    if let Target::Node(id, _) = &target
+                        && self.kind(*id).is_none()
                     {
-                        return Err(Error::invalid("a grant on a file that is not there".into()));
+                        return Err(Error::invalid(
+                            "a grant on a file that is not there".into(),
+                        ));
                     }
                     if let Target::Group(g) = &target
                         && self.group_owner(*g).is_none()
@@ -632,7 +885,7 @@ impl View<'_> {
                         ));
                     }
                     // Only a device that may read something here gets keys.
-                    let reads = self.acts_as(who, self.space.owner, 0)
+                    let reads = self.acts_as(who, self.log.owner, 0)
                         || self.grants().iter().any(|g| {
                             g.effect == Effect::Allow
                                 && g.permissions.contains(&Permission::FilesRead)
@@ -647,22 +900,42 @@ impl View<'_> {
                     sealed,
                     rewrap,
                 } => {
-                    let whole = Target::Prefix(String::new());
+                    let top = self.log.top();
+                    let whole = self.target(&Resource::Node(top));
                     if epoch.is_some() {
-                        need(Permission::SpaceCheckpoint, &whole)?;
-                    } else if !rewrap.is_empty() {
-                        return Err(Error::invalid("wraps again with no new epoch".into()));
+                        need(Permission::DataCheckpoint, &whole)?;
+                    } else {
+                        // With no new epoch, only the data keys of files, for
+                        // more of the dirs they are in.
+                        for (id, _) in rewrap {
+                            if self.kind(*id) != Some(FileKind::File) {
+                                return Err(Error::invalid(
+                                    "wraps the key of a dir again with no new epoch".into(),
+                                ));
+                            }
+                            need(Permission::FilesChange, &self.target(&Resource::Node(*id)))?;
+                        }
+                    }
+                    for (_, w) in rewrap {
+                        if !self.is_dir(w.dir) {
+                            return Err(Error::invalid(format!(
+                                "a key wrapped under {}, which is not a dir",
+                                w.dir
+                            )));
+                        }
                     }
                     for x in sealed {
                         for r in &x.refs {
-                            let target = match r {
-                                KeyRef::Root(_) => {
-                                    need(Permission::SpaceCheckpoint, &whole)?;
-                                    continue;
-                                }
-                                KeyRef::Prefix(_, p) => Target::Prefix(p.clone()),
-                                KeyRef::File(id, _) => Target::File(*id, self.names(*id)),
+                            let on = match r {
+                                KeyRef::Dir(_, dir) => *dir,
+                                KeyRef::File(id, _) => *id,
                             };
+                            if matches!(r, KeyRef::Dir(_, d) if *d == top)
+                                && self.holds(who, Permission::DataCheckpoint, &whole)
+                            {
+                                continue;
+                            }
+                            let target = self.target(&Resource::Node(on));
                             // Who may give the access may give the key; and a
                             // reader may give a key to a device that may read
                             // it too, such as another device of the same
@@ -680,7 +953,10 @@ impl View<'_> {
                     if acts.len() != 1 {
                         return Err(Error::invalid("a checkpoint with other acts".into()));
                     }
-                    need(Permission::SpaceCheckpoint, &Target::Prefix(String::new()))?;
+                    need(
+                        Permission::DataCheckpoint,
+                        &self.target(&Resource::Node(self.log.top())),
+                    )?;
                     if self.summary(entry.header.time, retention).hash() != *state {
                         return Err(Error::invalid("a checkpoint whose state is wrong".into()));
                     }
