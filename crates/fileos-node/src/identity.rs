@@ -10,7 +10,7 @@ use fileos_dir::{Act, Id, Principal};
 use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
 
 use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
-use crate::space::Spaces as _;
+use crate::space::{Space, Spaces as _};
 
 /// Where the identity space is mounted in the home space.
 pub const IDENTITY_AT: &str = "/identity";
@@ -980,7 +980,7 @@ impl Inner {
         let ours: Vec<(String, Vec<u8>)> = self
             .node
             .space(old)
-            .map(|s| s.files())
+            .map(Space::files)
             .unwrap_or_default()
             .iter()
             .filter_map(|f| Some((f.versions.first()?.name.clone(), self.bytes(old, f)?)))
@@ -992,7 +992,7 @@ impl Inner {
         let theirs: BTreeMap<String, bool> = self
             .node
             .space(target)
-            .map(|s| s.files())
+            .map(Space::files)
             .unwrap_or_default()
             .iter()
             .filter_map(|f| {

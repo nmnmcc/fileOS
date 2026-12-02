@@ -664,7 +664,7 @@ impl Node {
             // The data key of a file is unwrapped from its newest version.
             let get = |r: &KeyRef| match r {
                 KeyRef::File(id, epoch) => s.data_key_in(&ring, *id, *epoch),
-                other => ring.get(other),
+                other @ KeyRef::Dir(..) => ring.get(other),
             };
             for (to, r) in &gaps {
                 if own.contains(to) {

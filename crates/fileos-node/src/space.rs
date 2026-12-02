@@ -58,7 +58,7 @@ pub(crate) fn split(path: &str) -> (&str, &str) {
 impl Space<'_> {
     /// Every file (not dir) in the tree, once, with the names of its
     /// versions as paths.
-    pub(crate) fn files(&self) -> Vec<File> {
+    pub(crate) fn files(self) -> Vec<File> {
         let mut seen = std::collections::BTreeSet::new();
         self.0
             .walk()
@@ -70,14 +70,14 @@ impl Space<'_> {
 
     /// The file with this ID, if it is in the tree, with the names of its
     /// versions as paths.
-    pub(crate) fn file(&self, id: Id) -> Option<File> {
+    pub(crate) fn file(self, id: Id) -> Option<File> {
         let path = self.0.paths(id).into_iter().next()?;
         Some(named(split(&path).0, self.0.file(id)?))
     }
 
     /// The files (not dirs) at `path`, with the names of their versions as
     /// paths.
-    pub(crate) fn find(&self, path: &str) -> Vec<File> {
+    pub(crate) fn find(self, path: &str) -> Vec<File> {
         let (dir, _) = split(path);
         self.0
             .lookup(path)
@@ -88,7 +88,7 @@ impl Space<'_> {
     }
 
     /// The dir at `path`, if there is one (the one with the lowest ID).
-    pub(crate) fn dir(&self, path: &str) -> Option<Id> {
+    pub(crate) fn dir(self, path: &str) -> Option<Id> {
         self.0
             .lookup(path)
             .into_iter()
@@ -97,7 +97,7 @@ impl Space<'_> {
     }
 
     /// The dir at `path`, or else the nearest dir above it that is there.
-    pub(crate) fn nearest_dir(&self, path: &str) -> Id {
+    pub(crate) fn nearest_dir(self, path: &str) -> Id {
         let mut path = path.trim_matches('/');
         loop {
             if let Some(dir) = self.dir(path) {
@@ -112,7 +112,7 @@ impl Space<'_> {
 
     /// What a grant or a check on `path` is on: the file at that path, or
     /// else the dir at that path, or else the nearest dir above it.
-    pub(crate) fn resource(&self, path: &str) -> Resource {
+    pub(crate) fn resource(self, path: &str) -> Resource {
         match self.find(path).first() {
             Some(file) => Resource::Node(file.id),
             None => Resource::Node(self.nearest_dir(path)),
@@ -120,7 +120,7 @@ impl Space<'_> {
     }
 
     /// The names in the dir at `path`, if it is there.
-    pub(crate) fn names_in(&self, path: &str) -> Option<Vec<String>> {
+    pub(crate) fn names_in(self, path: &str) -> Option<Vec<String>> {
         let dirs: Vec<Id> = self
             .0
             .lookup(path)
@@ -142,7 +142,7 @@ impl Space<'_> {
     }
 
     /// The dir of `file` that is at the dir path of `path`.
-    pub(crate) fn dir_of_path(&self, file: Id, path: &str) -> Option<Id> {
+    pub(crate) fn dir_of_path(self, file: Id, path: &str) -> Option<Id> {
         let at: Vec<Id> = self
             .0
             .lookup(split(path).0)

@@ -92,7 +92,7 @@ fn a_link_at_the_same_time_as_an_unlink_wins() {
     // An unlink that saw the link takes the file out.
     world.unlink(mom, space, f, a).unwrap();
     let s = world.log(ming, space).unwrap();
-    assert!(s.dirs_of(f).is_empty());
+    assert_eq!(s.dirs_of(f).len(), 0);
     assert_eq!(s.trash().iter().filter(|(t, _)| t.id == f).count(), 1);
 }
 
@@ -161,8 +161,8 @@ fn the_key_of_a_dir_opens_what_is_moved_in_and_not_what_is_moved_out_after_a_new
         .unwrap();
     world.connect(ming, chat);
     world.follow(chat, space);
-    assert!(world.read_id(chat, space, f).is_empty());
-    assert!(world.read_id(chat, space, g).is_empty());
+    assert_eq!(world.read_id(chat, space, f).len(), 0);
+    assert_eq!(world.read_id(chat, space, g).len(), 0);
 
     // A dir moved in: its key is wrapped under the key of `shared`, so the
     // files in it open. A file moved in: its data key is.
@@ -193,8 +193,8 @@ fn the_key_of_a_dir_opens_what_is_moved_in_and_not_what_is_moved_out_after_a_new
     world.change(ming, space, f, "f", Some(b"new f")).unwrap();
     world.change(ming, space, g, "g", Some(b"new g")).unwrap();
     assert_eq!(world.read_id(ming, space, f), [b"new f".to_vec()]);
-    assert!(world.read_id(chat, space, f).is_empty());
-    assert!(world.read_id(chat, space, g).is_empty());
+    assert_eq!(world.read_id(chat, space, f).len(), 0);
+    assert_eq!(world.read_id(chat, space, g).len(), 0);
     // What is still in `shared` opens in the new epoch.
     let h = world.put(ming, space, "shared/h", b"still shared").unwrap();
     assert_eq!(world.read_id(chat, space, h), [b"still shared".to_vec()]);

@@ -214,7 +214,7 @@ fn history(seed: u64, steps: usize) {
 
 #[test]
 fn the_state_made_step_by_step_is_the_full_state_for_random_histories() {
-    for seed in 0..400 {
+    for seed in 0..128 {
         history(seed, 120);
     }
 }

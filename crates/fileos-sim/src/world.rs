@@ -312,7 +312,7 @@ impl World {
             at.push_str(part);
             let found = self
                 .log(node, space)
-                .and_then(|s| s.lookup(&at).into_iter().find(|f| f.is_dir()));
+                .and_then(|s| s.lookup(&at).into_iter().find(File::is_dir));
             if let Some(found) = found {
                 dir = found.id;
                 continue;

@@ -142,7 +142,7 @@ fn the_id_of_a_log_and_a_file_is_the_hash_of_the_entry_that_made_it() {
         .collect();
     assert_eq!(names, ["2026"]);
     assert_eq!(log.lookup("")[0].id, log.top());
-    assert!(log.lookup("2026/dog.jpg").is_empty());
+    assert_eq!(log.lookup("2026/dog.jpg").len(), 0);
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     let later = 1000 + 31 * 24 * 60 * 60 * 1000;
     log.checkpoint(&ming, later, Retention::default()).unwrap();
     assert!(log.compact());
-    assert!(log.trash().is_empty());
+    assert_eq!(log.trash().len(), 0);
     assert_eq!(log.file(a), None);
     assert_eq!(log.digest(), digest, "the tree is the same");
     assert!(log.matches_full_work_out());

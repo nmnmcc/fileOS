@@ -1101,38 +1101,35 @@ impl Inner {
         };
         let (dir_path, last) = space::split(name);
         let last = last.to_string();
-        let acts = match file {
-            Some(file) => {
-                let dirs = s.dirs_of(file.id);
-                let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
-                for (hash, bytes) in pieces {
-                    self.store.put_piece(hash, &bytes)?;
-                }
-                let mut wraps = wraps.into_iter();
-                let mut acts = vec![Act::Change {
-                    file: file.id,
-                    parents: file.versions.iter().map(|v| v.id).collect(),
-                    name: last,
-                    content,
-                    key: wraps.next(),
-                }];
-                more_wraps(&mut acts, file.id, wraps);
-                acts
+        let acts = if let Some(file) = file {
+            let dirs = s.dirs_of(file.id);
+            let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
+            for (hash, bytes) in pieces {
+                self.store.put_piece(hash, &bytes)?;
             }
-            None => {
-                let dir = self.mkdir_p(author, space, dir_path, changed)?;
-                let (content, wraps, pieces) = self.node.seal(space, &[dir], None, data)?;
-                for (hash, bytes) in pieces {
-                    self.store.put_piece(hash, &bytes)?;
-                }
-                vec![Act::Create {
-                    kind: FileKind::File,
-                    dir,
-                    name: last,
-                    content,
-                    key: wraps.into_iter().next(),
-                }]
+            let mut wraps = wraps.into_iter();
+            let mut acts = vec![Act::Change {
+                file: file.id,
+                parents: file.versions.iter().map(|v| v.id).collect(),
+                name: last,
+                content,
+                key: wraps.next(),
+            }];
+            more_wraps(&mut acts, file.id, wraps);
+            acts
+        } else {
+            let dir = self.mkdir_p(author, space, dir_path, changed)?;
+            let (content, wraps, pieces) = self.node.seal(space, &[dir], None, data)?;
+            for (hash, bytes) in pieces {
+                self.store.put_piece(hash, &bytes)?;
             }
+            vec![Act::Create {
+                kind: FileKind::File,
+                dir,
+                name: last,
+                content,
+                key: wraps.into_iter().next(),
+            }]
         };
         self.write(author, space, acts, changed).map(drop)
     }
@@ -1762,6 +1759,37 @@ impl fmt::Display for Status {
     }
 }
 
+/// What a grant is on, for people: the whole space, a dir by its path, or a
+/// file by its ID.
+fn on_text(s: Space<'_>, on: &Resource) -> String {
+    match on {
+        Resource::Node(id) if *id == s.top() => "the whole space".into(),
+        Resource::Node(id) if s.file(*id).is_some_and(|f| !f.is_dir()) => format!("file {id}"),
+        Resource::Node(id) => match s.paths(*id).first() {
+            Some(path) => format!("dir {path:?} ({id})"),
+            None => format!("{id} (not in the tree)"),
+        },
+        Resource::Group(id) => format!("group {id}"),
+    }
+}
+
+/// Wraps of the data key of `file` under more dirs it is in, in a `Keys`
+/// act after `acts`.
+fn more_wraps(
+    acts: &mut Vec<Act>,
+    file: Id,
+    wraps: impl Iterator<Item = fileos_dir::crypto::Wrapped>,
+) {
+    let rewrap: Vec<_> = wraps.map(|w| (file, w)).collect();
+    if !rewrap.is_empty() {
+        acts.push(Act::Keys {
+            epoch: None,
+            sealed: Vec::new(),
+            rewrap,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1817,36 +1845,5 @@ mod tests {
         let names = settle_names(&files);
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
-    }
-}
-
-/// Wraps of the data key of `file` under more dirs it is in, in a `Keys`
-/// act after `acts`.
-fn more_wraps(
-    acts: &mut Vec<Act>,
-    file: Id,
-    wraps: impl Iterator<Item = fileos_dir::crypto::Wrapped>,
-) {
-    let rewrap: Vec<_> = wraps.map(|w| (file, w)).collect();
-    if !rewrap.is_empty() {
-        acts.push(Act::Keys {
-            epoch: None,
-            sealed: Vec::new(),
-            rewrap,
-        });
-    }
-}
-
-/// What a grant is on, for people: the whole space, a dir by its path, or a
-/// file by its ID.
-fn on_text(s: Space<'_>, on: &Resource) -> String {
-    match on {
-        Resource::Node(id) if *id == s.top() => "the whole space".into(),
-        Resource::Node(id) if s.file(*id).is_some_and(|f| !f.is_dir()) => format!("file {id}"),
-        Resource::Node(id) => match s.paths(*id).first() {
-            Some(path) => format!("dir {path:?} ({id})"),
-            None => format!("{id} (not in the tree)"),
-        },
-        Resource::Group(id) => format!("group {id}"),
     }
 }
