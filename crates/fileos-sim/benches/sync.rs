@@ -9,7 +9,7 @@ use fileos_sim::world::World;
 use fileos_space::{Permission, Resource};
 
 fn main() {
-    for count in [100, 1000] {
+    for count in [100, 1000, 5000] {
         let mut world = World::default();
         let writer = world.add(1);
         let reader = world.add(2);
