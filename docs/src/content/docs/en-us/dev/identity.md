@@ -58,11 +58,11 @@ DID names the person, and the spaces they own have IDs of their own (see
 
 We change three things, each for a reason:
 
-| `did:plc`                                                                                                               | `did:fileos`                                                                                                                                                                                       | Why                                                                                                                                          |
-| ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rotation keys are secp256k1 or P-256                                                                                    | All keys are ed25519; the hash is BLAKE3                                                                                                                                                           | These are the key and hash of the rest of fileOS                                                                                             |
-| The DID is the first 120 bits of the hash                                                                               | The DID is the full hash (52 characters of base32)                                                                                                                                                 | Names are for people; the DID is for machines, so it does not need to be short                                                               |
-| A directory server (plc.directory) keeps the log, puts forks in order, and gives the time for a 72-hour recovery window | The log is in the identity space, on the nodes of the identity and of people who know it. At a fork, the branch whose first operation was signed by the rotation key with the higher priority wins | No center. A higher key can always take back what a lower key did. There is no time window, because no clock can be trusted without a server |
+| `did:plc`                                                                                                               | `did:fileos`                                                                                                                                                                                                                                                                                                          | Why                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rotation keys are secp256k1 or P-256                                                                                    | All keys are ed25519; the hash is BLAKE3                                                                                                                                                                                                                                                                              | These are the key and hash of the rest of fileOS                                                                                             |
+| The DID is the first 120 bits of the hash                                                                               | The DID is the full hash (52 characters of base32)                                                                                                                                                                                                                                                                    | Names are for people; the DID is for machines, so it does not need to be short                                                               |
+| A directory server (plc.directory) keeps the log, puts forks in order, and gives the time for a 72-hour recovery window | The log is in the identity space, on the nodes of the identity and of people who know it. At a fork, the branch whose first operation was signed by the rotation key with the higher priority wins. Between operations of the same priority, the one the node saw first stands, as in did:plc; the hash never decides | No center. A higher key can always take back what a lower key did. There is no time window, because no clock can be trusted without a server |
 
 The DID log is a fact that every node can check, so the kernel checks it.
 The formats are part of the contract between nodes.
@@ -149,6 +149,13 @@ gives this node a new signing key and a new identity space, as
 had another key loses the identity, because the recovery key has the
 higher priority.
 
+A thief with a stolen key can also fork the log from before the recovery
+key was added, with the same key. The nodes that saw the real operation
+first keep it, and the recovery key still wins from there. A node that
+never saw the log, and gets the thief's operation first, follows the
+thief: there is no directory to say which came first. So make the
+recovery key soon after the identity.
+
 ### A grant to a person
 
 `fileos space grant /family did:fileos:… read-write` gives the permissions to the
@@ -157,6 +164,12 @@ node shows its certificate when it connects; a node that has the space writes
 a vouch for it (see [The model](../access/#principals)). `fileos identity
 remove-node` takes one device away from every space; a new signing key takes
 all old certificates away at once.
+
+A node checks a certificate against all of the log that it knows, not only
+the part that the other node shows, and does not take a node that a
+revocation took out. So an old certificate is no good once the node knows
+the new signing key. A node that knows only the old part of the log takes
+it until it learns the rest.
 
 ### Identity links
 

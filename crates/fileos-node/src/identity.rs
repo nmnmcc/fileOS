@@ -453,15 +453,26 @@ impl Inner {
             .collect()
     }
 
-    /// The operations of the DID log in the identity space.
+    /// The operations of the DID log in the identity space, in the order
+    /// they were written: at a fork between operations of the same
+    /// priority, the one seen first stands.
     fn identity_ops(&self, space: Hash) -> Vec<DidOp> {
-        self.files_in(space, fileos_id::OPS)
-            .into_iter()
-            .filter_map(|(name, bytes)| {
-                let op = DidOp::from_bytes(&bytes).ok()?;
-                (op.hash().to_string() == name).then_some(op)
+        let Some(s) = self.node.space(space) else {
+            return Vec::new();
+        };
+        let prefix = format!("{}/", fileos_id::OPS.trim_matches('/'));
+        let mut ops: Vec<(u64, DidOp)> = s
+            .files()
+            .iter()
+            .filter_map(|f| {
+                let version = f.versions.first()?;
+                let name = version.name.strip_prefix(&prefix)?;
+                let op = DidOp::from_bytes(&self.bytes(space, f)?).ok()?;
+                (op.hash().to_string() == name).then_some((version.time, op))
             })
-            .collect()
+            .collect();
+        ops.sort_by_key(|(time, _)| *time);
+        ops.into_iter().map(|(_, op)| op).collect()
     }
 
     /// The operations of the DID log of `did`: the ones in `space`, and
@@ -548,82 +559,101 @@ impl Inner {
         }
         let old_signing = self.signing_key.clone();
         let signing = SecretKey::from_seed(&fileos_store::random_seed()?);
-        self.store.replace_identity_key("signing", &signing)?;
         self.signing_key = Some(signing.clone());
         self.node.add_key(signing.clone());
-        let (new, step) = self.node.create_as(&signing, (self.clock)());
-        self.process(step, changed)?;
-        let op = fileos_id::next_op(&did, &ops, signer, &|s: &mut State| {
-            change(s)?;
-            s.set_signing_key(signing.public());
-            s.set_folder(new);
-            Ok(())
-        })?;
-        let mut all = ops;
-        all.push(op.clone());
-        for o in &all {
-            let name = fileos_id::op_path(o);
-            self.put_name(
-                Some(&signing),
-                new,
-                name.trim_start_matches('/'),
-                &o.to_bytes(),
-                changed,
-            )?;
-        }
-        let mut my_cert = None;
-        for node in nodes {
-            let cert = NodeCert::sign(&did, &signing, node);
-            let name = fileos_id::node_path(node);
-            self.put_name(
-                Some(&signing),
-                new,
-                name.trim_start_matches('/'),
-                &cert.to_bytes(),
-                changed,
-            )?;
-            if node == me {
-                my_cert = Some(cert);
-            }
-            if node != signing.public() {
-                self.write(
+        // The new key is kept on disk only when the new space is ready, so
+        // that a failure here does not lose the old key.
+        let fill = || -> Result<(Hash, Vec<DidOp>, Option<NodeCert>), Error> {
+            let (new, step) = self.node.create_as(&signing, (self.clock)());
+            self.process(step, changed)?;
+            let op = fileos_id::next_op(&did, &ops, signer, &|s: &mut State| {
+                change(s)?;
+                s.set_signing_key(signing.public());
+                s.set_folder(new);
+                Ok(())
+            })?;
+            // Only the line that wins goes into the new space. An operation that
+            // lost never wins later, and leaving it out keeps a thief's
+            // operation from coming before the real one there.
+            let line = fileos_id::line(&did, &ops)?;
+            let mut all: Vec<DidOp> = line
+                .iter()
+                .filter_map(|step| ops.iter().find(|o| o.hash() == step.hash).cloned())
+                .collect();
+            all.push(op.clone());
+            for o in &all {
+                let name = fileos_id::op_path(o);
+                self.put_name(
                     Some(&signing),
                     new,
-                    vec![Act::Give {
-                        to: Principal::Key(node),
-                        effect: fileos_space::Effect::Allow,
-                        permissions: READ.to_vec(),
-                        on: fileos_space::Resource::Prefix(String::new()),
-                    }],
+                    name.trim_start_matches('/'),
+                    &o.to_bytes(),
                     changed,
                 )?;
             }
-        }
-        let mut more = self.files_in(space, fileos_id::REVOKED);
-        for (name, _) in &mut more {
-            *name = format!("{}/{name}", fileos_id::REVOKED.trim_start_matches('/'));
-        }
-        let home = fileos_id::HOME.trim_start_matches('/');
-        if let Some(bytes) = self.read_name(space, home) {
-            more.push((home.to_string(), bytes));
-        }
-        for (name, bytes) in more {
-            self.put_name(Some(&signing), new, &name, &bytes, changed)?;
-        }
-        // The nodes that still read the old space learn of the move there,
-        // when this node held the old key. Others learn of it from peers.
-        if let Some(old) = old_signing
-            && self.node.space(space).map(Space::owner) == Some(Principal::Key(old.public()))
-        {
-            let name = fileos_id::op_path(&op);
-            let _ = self.put_name(
-                Some(&old),
-                space,
-                name.trim_start_matches('/'),
-                &op.to_bytes(),
-                changed,
-            );
-        }
+            let mut my_cert = None;
+            for node in nodes {
+                let cert = NodeCert::sign(&did, &signing, node);
+                let name = fileos_id::node_path(node);
+                self.put_name(
+                    Some(&signing),
+                    new,
+                    name.trim_start_matches('/'),
+                    &cert.to_bytes(),
+                    changed,
+                )?;
+                if node == me {
+                    my_cert = Some(cert);
+                }
+                if node != signing.public() {
+                    self.write(
+                        Some(&signing),
+                        new,
+                        vec![Act::Give {
+                            to: Principal::Key(node),
+                            effect: fileos_space::Effect::Allow,
+                            permissions: READ.to_vec(),
+                            on: fileos_space::Resource::Prefix(String::new()),
+                        }],
+                        changed,
+                    )?;
+                }
+            }
+            let mut more = self.files_in(space, fileos_id::REVOKED);
+            for (name, _) in &mut more {
+                *name = format!("{}/{name}", fileos_id::REVOKED.trim_start_matches('/'));
+            }
+            let home = fileos_id::HOME.trim_start_matches('/');
+            if let Some(bytes) = self.read_name(space, home) {
+                more.push((home.to_string(), bytes));
+            }
+            for (name, bytes) in more {
+                self.put_name(Some(&signing), new, &name, &bytes, changed)?;
+            }
+            // The nodes that still read the old space learn of the move there,
+            // when this node held the old key. Others learn of it from peers.
+            if let Some(old) = &old_signing
+                && self.node.space(space).map(Space::owner) == Some(Principal::Key(old.public()))
+            {
+                let name = fileos_id::op_path(&op);
+                let _ = self.put_name(
+                    Some(old),
+                    space,
+                    name.trim_start_matches('/'),
+                    &op.to_bytes(),
+                    changed,
+                );
+            }
+            Ok((new, all, my_cert))
+        };
+        let (new, all, my_cert) = match fill() {
+            Ok(done) => done,
+            Err(e) => {
+                self.signing_key = old_signing;
+                return Err(e);
+            }
+        };
+        self.store.replace_identity_key("signing", &signing)?;
         // This node shows its new certificate first, so that it may write
         // into the home space of the identity, then it mounts the new space.
         if let Some(cert) = my_cert {
@@ -789,9 +819,9 @@ impl Inner {
         }
         let me = self.key.public().to_string();
         let ops: Vec<fileos_core::Bytes> = self
-            .files_in(space, fileos_id::OPS)
-            .into_iter()
-            .map(|(_, bytes)| fileos_core::Bytes(bytes))
+            .identity_ops(space)
+            .iter()
+            .map(|op| fileos_core::Bytes(op.to_bytes()))
             .collect();
         let Some(cert) = self
             .files_in(space, fileos_id::NODES)
