@@ -23,6 +23,10 @@ pub struct Claims {
     pub jkt: String,
     /// When it ends, in seconds since 1970.
     pub exp: u64,
+    /// The sign-in had the `openid` scope, so the token is good at the
+    /// `UserInfo` endpoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub openid: bool,
 }
 
 const CONTEXT: &[u8] = b"fileOS 2026 access token\0";

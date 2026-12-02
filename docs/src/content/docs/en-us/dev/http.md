@@ -4,8 +4,8 @@ description: How apps and plugins give their services over HTTP, each with an or
 ---
 
 :::note[Status: built in part]
-The gateway, apps as HTTP servers, sign-in and signed URLs (steps 1 to 3 of
-the [plan](#plan)) are built, but not OpenID Connect. The rest is not built
+The gateway, apps as HTTP servers, and sign-in with signed URLs and OpenID
+Connect (steps 1 to 3 of the [plan](#plan)) are built. The rest is not built
 yet.
 :::
 
@@ -81,7 +81,7 @@ The standards are OAuth 2.0 (RFC 6749) with PKCE (RFC 7636), as in "OAuth 2.0
 for Browser-Based Applications". Tokens are bound to a key that cannot be
 taken out of the browser, with DPoP (RFC 9449), so a stolen token is of no use
 somewhere else. Refresh tokens change at each use, and can be taken back
-(RFC 7009). The kernel is an OpenID Connect provider for other services too.
+(RFC 7009). The kernel is an OpenID Connect provider for apps too.
 
 With no cookies, the browser sends no credentials by itself, so cross-site
 request forgery is not possible. `<img>`, `<video>` and download links cannot
@@ -168,6 +168,54 @@ Not built yet: renewal of signed tokens (`cdniets`, `cdnistt`), and a way
 for the app's own code on the node (the WebAssembly component) to make
 links: today the app's page asks for them.
 
+### OpenID Connect
+
+The kernel is an OpenID Provider (OpenID Connect Core 1.0 and Discovery 1.0)
+on top of the OAuth 2.0 above: the same `/authorize`, `/token`, passkeys,
+PKCE and DPoP. An app that asks for the `openid` scope gets an ID token with
+its tokens, and so it knows who the person is without asking the gateway.
+
+- **Discovery** at `GET /.well-known/openid-configuration` and the **JWK
+  Set** at `GET /.well-known/jwks.json`, for the apps of this node only
+  (CORS), as `/token` is: other sites must not learn that a node is here, its
+  port or its key, which would follow the person from site to site.
+- **One issuer for each node**: `iss` is the kernel's origin as the browser
+  reaches it, `http://fileos.localhost:<port>`, and the JWK Set has only the
+  key of this node (`OKP`, `Ed25519`). An app signs in at the node of its
+  browser, whose codes and refresh tokens are on that node, so all its ID
+  tokens come from that node. With the same port on every node (7341 when
+  not changed), the issuer is the same text on every node, but the keys are
+  not: an ID token is checked with the JWK Set of the node that made it.
+- **`/authorize`** takes `scope` (with `openid`) and `nonce` as well.
+  `prompt=none` sends the browser back with `error=login_required`: with no
+  sessions, the person always signs in with the passkey, so `prompt=login`
+  and `max_age` are always met. `display`, `ui_locales`, `claims_locales`
+  and `acr_values` are taken and have no effect, as the standard lets them.
+- **The ID token** is a JWT signed with the node key (`EdDSA`, `kid` = the
+  node key) with `iss` (the kernel's origin, as in Discovery), `sub` (the
+  person's DID: `did:fileos:…`, or the node key as a `did:key` with no
+  identity), `aud` (the app's origin, its `client_id`), `exp` (10 minutes),
+  `iat`, `auth_time` and `nonce`. The token answer has `scope: openid` too.
+- **Refresh** gives a new ID token with the same `iss`, `sub`, `aud` and
+  `auth_time`, a new `iat`, and no `nonce` (Core, section 12.2).
+- **`GET /userinfo`** (or `POST`), from the app's origin with its DPoP token
+  and a proof, gives `{"sub": …}`. It needs a sign-in with `openid`.
+
+Where we do not follow the standard, and why:
+
+- **No `RS256`.** Core, section 15.1, says an OpenID Provider must sign with
+  `RS256`. The kernel signs with the node key (Ed25519), the key that signed
+  URLs use too, so there is no other key to keep. `ring` cannot make RSA
+  keys. Discovery says `EdDSA` is the only algorithm.
+- **The issuer is `http://fileos.localhost:<port>`, not `https`.** Browsers
+  take `localhost` as a secure context, and the gateway is on this machine
+  only (see "One origin for each app").
+- **Clients are not registered.** The `client_id` is the origin of an app on
+  this node, and any `redirect_uri` on that origin is taken.
+- No `id_token` or `token` response types (only `code`), no request
+  objects, no `claims` parameter, no pairwise subjects, and no claims other
+  than `sub`: the kernel knows nothing more about the person.
+
 ## What the gateway does
 
 - It listens on this machine only (127.0.0.1 and ::1), on a fixed port that
@@ -241,7 +289,7 @@ over WebSocket through a relay. It is a way in, not the home of your data:
 2. **Apps as HTTP servers:** `wasi:http` in the runtime, and requests sent by
    host name.
 3. **Sign-in:** `/authorize`, `/token` and `/revoke`, passkeys, DPoP and the
-   `FileOS-User` header, and signed URLs (built); OpenID Connect (not yet).
+   `FileOS-User` header, signed URLs, and OpenID Connect (built).
 4. **The web interface in `fileos`**, and the web page of the project that sends
    people to their local node.
 5. **The shared domain** for devices with no node.

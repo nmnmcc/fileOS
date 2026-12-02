@@ -85,6 +85,7 @@ fileos node status
   - [x] 本地网关和命令行
   - [x] 用 passkey 登录 App：带 PKCE 的 OAuth 2.0，绑定 DPoP 的令牌，不用 Cookie
   - [x] 用于 `<img>`、下载和限时链接的签名 URL（RFC 9246）
+  - [x] 内核作为 App 的 OpenID Connect 提供方：ID 令牌中是这个人的 DID
 
 ## 文档
 

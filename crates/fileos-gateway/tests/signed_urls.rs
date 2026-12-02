@@ -316,6 +316,13 @@ async fn a_link_of_one_node_works_at_another_node_and_through_a_forward() {
     let host = format!("{chat}.localhost");
     let app = format!("http://{host}:{port}");
 
+    // The JWK Set of the laptop has only the laptop's key: its ID tokens are
+    // made there, though the person has two nodes.
+    let a = get(port, "fileos.localhost", "/.well-known/jwks.json").await;
+    let keys = json(&a.body)["keys"].as_array().unwrap().clone();
+    assert_eq!(keys.len(), 1, "{}", a.body);
+    assert_eq!(keys[0]["kid"], laptop.key().to_string());
+
     // The VPS signs a link; the browser opens it at the laptop.
     let (url, link) = vps
         .sign_link(&format!("{app}/"), "GET", now(), 600)

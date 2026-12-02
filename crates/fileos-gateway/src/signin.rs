@@ -15,10 +15,13 @@
 //! | `GET /signin.js`               | The script of the two pages                         |
 //! | `POST /links`                  | A signed URL for the app (with `DPoP`)              |
 //! | `POST /links/revoke`           | Takes back a signed URL of the app (with `DPoP`)    |
+//! | `GET /userinfo`                | The person, for OpenID Connect (with `DPoP`)        |
+//! | `GET /.well-known/openid-configuration` | OpenID Connect Discovery            |
+//! | `GET /.well-known/jwks.json`   | The keys that sign ID tokens (a JWK Set)            |
 //!
-//! `/token`, `/revoke` and `/links` take requests from the origins of the
-//! apps on this node only (CORS). The pages and their requests are
-//! same-origin.
+//! `/token`, `/revoke`, `/links`, `/userinfo`, Discovery and the JWK Set
+//! take requests from the origins of the apps on this node only (CORS).
+//! The pages and their requests are same-origin.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,13 +48,24 @@ pub fn is_sign_in(path: &str) -> bool {
             | "/signin.js"
             | "/links"
             | "/links/revoke"
+            | "/userinfo"
+            | DISCOVERY
+            | JWKS
     )
 }
 
 /// The paths that apps call from their own origins.
 pub fn is_cross_origin(path: &str) -> bool {
-    matches!(path, "/token" | "/revoke" | "/links" | "/links/revoke")
+    matches!(
+        path,
+        "/token" | "/revoke" | "/links" | "/links/revoke" | "/userinfo" | DISCOVERY | JWKS
+    )
 }
+
+/// OpenID Connect Discovery 1.0.
+const DISCOVERY: &str = "/.well-known/openid-configuration";
+/// The JWK Set of the kernel.
+const JWKS: &str = "/.well-known/jwks.json";
 
 /// The ID of the app with this origin, if it is an app on this node.
 fn app_of_origin(node: &Node, origin: &str, kernel_host: &str) -> Option<String> {
@@ -161,6 +175,8 @@ if (document.body.dataset.page === "authorize") {
         redirect_uri: q.get("redirect_uri"),
         code_challenge: q.get("code_challenge"),
         state: q.get("state") || "",
+        scope: q.get("scope") || "",
+        nonce: q.get("nonce") || "",
         challenge,
         id: enc(cred.rawId),
         client_data: enc(r.clientDataJSON),
@@ -241,6 +257,10 @@ struct Finish {
     redirect_uri: String,
     code_challenge: String,
     state: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    nonce: Option<String>,
     challenge: String,
     id: String,
     client_data: String,
@@ -277,7 +297,9 @@ pub fn handle(node: &Node, req: &Request<'_>) -> Reply {
             reply(StatusCode::BAD_REQUEST, format!("{e}\n"))
         }
     };
-    // `/token` and `/revoke`: only the origins of the apps on this node.
+    // Only the origins of the apps on this node. Discovery and the keys
+    // too: other sites must not learn that a node is here, its port, or its
+    // key, which would follow the person from site to site.
     if is_cross_origin(req.path)
         && let Some(origin) = req.origin
         && is_app_origin(node, origin, req.host)
@@ -292,7 +314,7 @@ pub fn handle(node: &Node, req: &Request<'_>) -> Reply {
         );
         h.insert(
             "access-control-allow-methods",
-            HeaderValue::from_static("POST"),
+            HeaderValue::from_static("GET, POST"),
         );
     }
     answer
@@ -328,8 +350,41 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                      a redirect_uri on that origin\n",
                 ));
             }
+            // There are no sessions, so the person always signs in with the
+            // passkey: `prompt=none` cannot be done (OpenID Connect Core 1.0,
+            // section 3.1.2.1).
+            if q("prompt").split(' ').any(|p| p == "none") {
+                let back = q("redirect_uri");
+                let sep = if back.contains('?') { '&' } else { '?' };
+                let to = format!(
+                    "{back}{sep}error=login_required&state={}",
+                    query_text(q("state"))
+                );
+                let mut answer = reply(StatusCode::SEE_OTHER, "");
+                if let Ok(value) = HeaderValue::from_str(&to) {
+                    answer.headers_mut().insert(header::LOCATION, value);
+                }
+                return Ok(answer);
+            }
             Ok(page("authorize"))
         }
+        (&Method::GET, DISCOVERY) => {
+            let issuer = node.sign_in(|a| Ok(a.issuer().to_string()))?;
+            Ok(json(StatusCode::OK, &discovery(&issuer)))
+        }
+        (&Method::GET, JWKS) => {
+            // Only this node makes ID tokens for the apps that sign in
+            // here: the codes and refresh tokens are on this node.
+            let keys = [fileos_auth::jws::jwk(node.key())];
+            let mut answer = json(StatusCode::OK, &serde_json::json!({ "keys": keys }));
+            answer.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/jwk-set+json"),
+            );
+            Ok(answer)
+        }
+        (&Method::OPTIONS, "/userinfo") => Ok(reply(StatusCode::NO_CONTENT, "")),
+        (&Method::GET | &Method::POST, "/userinfo") => Ok(userinfo(node, req, now)),
         (&Method::GET, "/setup") => Ok(page("setup")),
         (&Method::POST, "/authorize/challenge") => {
             let (challenge, ids) = node.sign_in(|a| Ok((a.challenge(now), a.passkey_ids())))?;
@@ -370,6 +425,8 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                 redirect_uri: f.redirect_uri,
                 code_challenge: f.code_challenge,
                 state: f.state,
+                scope: f.scope,
+                nonce: f.nonce.filter(|n| !n.is_empty()),
             };
             let (id, client, data, sig) = (
                 b64(&f.id)?,
@@ -448,6 +505,74 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             Ok(reply(StatusCode::OK, ""))
         }
         _ => Ok(reply(StatusCode::METHOD_NOT_ALLOWED, "")),
+    }
+}
+
+/// Percent-encodes text for a query.
+fn query_text(text: &str) -> String {
+    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// The metadata of the OpenID Provider (OpenID Connect Discovery 1.0,
+/// section 3).
+fn discovery(issuer: &str) -> serde_json::Value {
+    serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"),
+        "jwks_uri": format!("{issuer}{JWKS}"),
+        "revocation_endpoint": format!("{issuer}/revoke"),
+        "scopes_supported": ["openid"],
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": [fileos_auth::jws::ALG],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint_auth_methods_supported": ["none"],
+        "code_challenge_methods_supported": ["S256"],
+        "dpop_signing_alg_values_supported": ["ES256", "EdDSA"],
+        "claims_supported": ["iss", "sub", "aud", "exp", "iat", "auth_time", "nonce"],
+        "prompt_values_supported": ["none", "login", "consent"],
+        "claims_parameter_supported": false,
+        "request_parameter_supported": false,
+        "request_uri_parameter_supported": false,
+    })
+}
+
+/// The `UserInfo` endpoint: the person, for an app that signed in with the
+/// `openid` scope, with its `DPoP` token.
+fn userinfo(node: &Node, req: &Request<'_>, now: u64) -> Reply {
+    let url = format!("http://{}/userinfo", req.host);
+    let sub = req
+        .authorization
+        .and_then(|a| a.strip_prefix("DPoP "))
+        .zip(req.origin)
+        .ok_or_else(|| Error::invalid("a DPoP token from an app is needed".into()))
+        .and_then(|(token, origin)| {
+            node.sign_in(|a| {
+                a.userinfo(
+                    token,
+                    req.dpop.unwrap_or_default(),
+                    req.method.as_str(),
+                    &url,
+                    origin,
+                    now,
+                )
+            })
+        });
+    match sub {
+        Ok(sub) => json(StatusCode::OK, &serde_json::json!({ "sub": sub })),
+        Err(e) => {
+            tracing::info!("userinfo: {e}");
+            let mut answer = reply(StatusCode::UNAUTHORIZED, "the sign-in is not good\n");
+            answer.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("DPoP error=\"invalid_token\", algs=\"ES256 EdDSA\""),
+            );
+            answer
+        }
     }
 }
 
