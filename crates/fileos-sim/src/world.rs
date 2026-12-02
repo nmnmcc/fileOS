@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A deterministic simulation of nodes of the new kernel ([`fileos_space`]).
+//! A deterministic simulation of fileOS nodes ([`fileos_space`]).
 //!
 //! Each node is a [`Node`] with its content in memory. Messages go through
 //! one queue, in order, and only between nodes that are connected. A message

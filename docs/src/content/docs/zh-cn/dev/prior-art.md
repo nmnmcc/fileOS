@@ -52,7 +52,7 @@ fileOS 自己编写核心，使它保持轻量、易于扩展，并符合我们�
 ## 网络与 NAT 穿透
 
 - **[iroh](https://github.com/n0-computer/iroh)**：按公钥而不是 IP 地址建立连接。
-  fileOS 用的是 libp2p，不是 iroh。但它和 `fileos-net` 要做的事最接近，值得深入研究：
+  fileOS 用的是 libp2p，不是 iroh。但 iroh 和 `fileos-net` 要做的事最接近，值得深入研究：
   - 打洞，以及直连失败时自动回退到中继。
   - 基于 HTTPS 和 WebSocket 的中继协议，用于封锁 UDP 的网络。
   - 网络探测（`net_report`）和多条路径之间的选择。
