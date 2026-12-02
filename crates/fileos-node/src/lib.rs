@@ -881,8 +881,29 @@ impl Inner {
     /// one is at the name with `~` and the first 8 characters of its file ID
     /// after it, such as `photos~1a2b3c4d`. Neither is lost, and the person
     /// can take one away or mount it again at another name.
+    ///
+    /// They are kept in memory, and read again from the home space only
+    /// when it changes: another home space, or new heads.
     fn mount_files(&self) -> Vec<MountFile> {
-        self.mount_files_in(self.home)
+        let Some(home) = self.node.space(self.home) else {
+            return Vec::new();
+        };
+        let heads = home.heads();
+        if let Some(m) = &*self.mounts.borrow()
+            && m.home == self.home
+            && m.heads == heads
+        {
+            return m.mounts.clone();
+        }
+        let (mounts, all_read) = self.read_mount_files(self.home);
+        // A mount whose content or key is not here yet may come with no new
+        // entry, so the mounts are kept only when every one was read.
+        *self.mounts.borrow_mut() = all_read.then(|| MountsAt {
+            home: self.home,
+            heads,
+            mounts: mounts.clone(),
+        });
+        mounts
     }
 
     /// Every mount that the home space `at_home` has, as
@@ -890,8 +911,14 @@ impl Inner {
     /// files, also from the ones whose content or key is not here yet, so
     /// every node gives each file the same name.
     fn mount_files_in(&self, at_home: Hash) -> Vec<MountFile> {
+        self.read_mount_files(at_home).0
+    }
+
+    /// Reads the mount files of the home space `at_home`, and says if every
+    /// one could be read.
+    fn read_mount_files(&self, at_home: Hash) -> (Vec<MountFile>, bool) {
         let Some(home) = self.node.space(at_home) else {
-            return Vec::new();
+            return (Vec::new(), true);
         };
         // `files` is sorted by file ID.
         let files: Vec<(File, String)> = home
@@ -911,11 +938,15 @@ impl Inner {
             .iter()
             .map(|(f, name)| (f.id, name[MOUNTS.len()..].to_string()))
             .collect();
-        files
+        let mut all_read = true;
+        let mounts = files
             .into_iter()
             .zip(settle_names(&raw))
             .filter_map(|((f, name), at)| {
-                let bytes = self.bytes(at_home, &f)?;
+                let Some(bytes) = self.bytes(at_home, &f) else {
+                    all_read = false;
+                    return None;
+                };
                 let space = String::from_utf8(bytes).ok()?.trim().parse().ok()?;
                 Some(MountFile {
                     at,
@@ -924,7 +955,8 @@ impl Inner {
                     name,
                 })
             })
-            .collect()
+            .collect();
+        (mounts, all_read)
     }
 
     /// Mounts `space` at `at` with a new mount file, also when something is
