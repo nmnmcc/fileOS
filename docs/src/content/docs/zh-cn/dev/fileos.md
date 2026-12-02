@@ -230,6 +230,7 @@ wit/fileos.wit      App 接口
 | App 的 `wasi:filesystem`（可以用 `std::fs`）              | 是                                           |
 | 用户登录（带 PKCE 和 DPoP 的 OAuth）                      | 是                                           |
 | 签名 URL（URI Signing，RFC 9246）                         | 是                                           |
+| 内核作为 OpenID 提供方（ID 令牌、Discovery、JWKS） | 是（只有 `EdDSA`）                           |
 
 ## 代价和未决问题
 

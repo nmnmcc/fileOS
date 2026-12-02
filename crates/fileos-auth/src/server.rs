@@ -7,6 +7,10 @@
 //! tokens and refresh tokens. Refresh tokens change at each use; a refresh
 //! token that is used a second time takes back all the tokens that came
 //! from the same sign-in, because one of the two users stole it.
+//!
+//! With the `openid` scope, the server is an OpenID Provider (OpenID
+//! Connect Core 1.0): `/token` also gives an ID token, a JWT signed by the
+//! node key, with the person's DID as `sub`.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +18,7 @@ use fileos_core::{Hash, SecretKey};
 use serde::{Deserialize, Serialize};
 
 use crate::webauthn::{self, Passkey};
-use crate::{Error, b64, dpop, pkce, sha256, token};
+use crate::{Error, b64, dpop, jws, pkce, sha256, token};
 
 /// How long an access token lasts, in seconds.
 pub const ACCESS_TTL: u64 = 10 * 60;
@@ -26,6 +30,10 @@ const CODE_TTL: u64 = 60;
 const CHALLENGE_TTL: u64 = 5 * 60;
 /// How long a setup code for a new passkey lasts.
 const SETUP_TTL: u64 = 10 * 60;
+/// How long an ID token lasts, in seconds.
+pub const ID_TTL: u64 = 10 * 60;
+/// The longest `nonce` that is taken.
+const MAX_NONCE: usize = 512;
 
 /// What the node keeps on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +54,12 @@ struct Refresh {
     exp: u64,
     /// Used already: a second use takes back the family.
     used: bool,
+    /// The sign-in had the `openid` scope.
+    #[serde(default)]
+    openid: bool,
+    /// When the person signed in with the passkey, for `auth_time`.
+    #[serde(default)]
+    auth_time: u64,
 }
 
 /// A request to `/authorize`.
@@ -59,6 +73,11 @@ pub struct Authorize {
     pub code_challenge: String,
     /// Given back to the app as it is.
     pub state: String,
+    /// The scopes, with spaces between them. With `openid`, the app gets
+    /// an ID token too.
+    pub scope: String,
+    /// Put in the ID token as it is (OpenID Connect).
+    pub nonce: Option<String>,
 }
 
 /// The answer of `/token`.
@@ -68,6 +87,12 @@ pub struct Tokens {
     pub token_type: &'static str,
     pub expires_in: u64,
     pub refresh_token: String,
+    /// With the `openid` scope: the ID token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    /// With the `openid` scope: `openid`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +101,23 @@ struct Code {
     redirect: String,
     challenge: String,
     exp: u64,
+    openid: bool,
+    nonce: Option<String>,
+    auth_time: u64,
+}
+
+/// What a new pair of tokens is for.
+struct Grant {
+    aud: String,
+    jkt: String,
+    family: Hash,
+    openid: bool,
+    auth_time: u64,
+}
+
+/// Says if `scope` has `openid` in it.
+fn has_openid(scope: &str) -> bool {
+    scope.split(' ').any(|s| s == "openid")
 }
 
 /// The authorization server of one node.
@@ -135,6 +177,11 @@ impl Auth {
     /// What to keep on disk after a change.
     pub fn state(&self) -> &AuthState {
         &self.state
+    }
+
+    /// The issuer of ID tokens: the kernel's origin.
+    pub fn issuer(&self) -> &str {
+        &self.origin
     }
 
     /// The person this node signs in.
@@ -252,6 +299,9 @@ impl Auth {
         if req.code_challenge.len() != 43 {
             return Err(Error::invalid("a PKCE challenge (S256) is needed".into()));
         }
+        if req.nonce.as_ref().is_some_and(|n| n.len() > MAX_NONCE) {
+            return Err(Error::invalid("the nonce is too long".into()));
+        }
         let c = self.take_challenge(challenge, now)?;
         let (origin, rp_id) = (self.origin.clone(), self.rp_id.clone());
         let key = self
@@ -269,6 +319,9 @@ impl Auth {
                 redirect: req.redirect_uri.clone(),
                 challenge: req.code_challenge.clone(),
                 exp: now + CODE_TTL,
+                openid: has_openid(&req.scope),
+                nonce: req.nonce.clone(),
+                auth_time: now,
             },
         );
         let sep = if req.redirect_uri.contains('?') {
@@ -299,13 +352,37 @@ impl Auth {
         Ok(p.jkt)
     }
 
-    fn tokens(&mut self, aud: String, jkt: String, family: Hash, now: u64) -> Tokens {
+    /// An ID token (OpenID Connect Core 1.0, section 2).
+    fn id_token(
+        &self,
+        sub: &str,
+        aud: &str,
+        auth_time: u64,
+        nonce: Option<&str>,
+        now: u64,
+    ) -> String {
+        let mut claims = serde_json::json!({
+            "iss": self.origin,
+            "sub": sub,
+            "aud": aud,
+            "exp": now + ID_TTL,
+            "iat": now,
+            "auth_time": auth_time,
+        });
+        if let Some(nonce) = nonce {
+            claims["nonce"] = nonce.into();
+        }
+        jws::sign(&claims, "JWT", &self.key)
+    }
+
+    fn tokens(&mut self, grant: Grant, id_token: Option<String>, now: u64) -> Tokens {
         let access_token = token::issue(
             &token::Claims {
                 sub: self.sub.clone(),
-                aud: aud.clone(),
-                jkt: jkt.clone(),
+                aud: grant.aud.clone(),
+                jkt: grant.jkt.clone(),
                 exp: now + ACCESS_TTL,
+                openid: grant.openid,
             },
             &self.key,
         );
@@ -313,17 +390,21 @@ impl Auth {
         self.state.refresh.push(Refresh {
             hash: Hash(sha256(refresh_token.as_bytes())),
             sub: self.sub.clone(),
-            aud,
-            jkt,
-            family,
+            aud: grant.aud,
+            jkt: grant.jkt,
+            family: grant.family,
             exp: now + REFRESH_TTL,
             used: false,
+            openid: grant.openid,
+            auth_time: grant.auth_time,
         });
         Tokens {
             access_token,
             token_type: "DPoP",
             expires_in: ACCESS_TTL,
             refresh_token,
+            scope: id_token.is_some().then(|| "openid".to_string()),
+            id_token,
         }
     }
 
@@ -356,7 +437,17 @@ impl Auth {
         }
         let jkt = self.proof(proof, url, now, None, "POST")?;
         let family = Hash(sha256(format!("{code}{}", self.random()).as_bytes()));
-        Ok(self.tokens(c.aud, jkt, family, now))
+        let id_token = c
+            .openid
+            .then(|| self.id_token(&self.sub, &c.aud, c.auth_time, c.nonce.as_deref(), now));
+        let grant = Grant {
+            aud: c.aud,
+            jkt,
+            family,
+            openid: c.openid,
+            auth_time: c.auth_time,
+        };
+        Ok(self.tokens(grant, id_token, now))
     }
 
     /// Changes a refresh token for new tokens (`grant_type=refresh_token`).
@@ -387,7 +478,8 @@ impl Auth {
             ));
         }
         r.used = true;
-        let (aud, jkt, family) = (r.aud.clone(), r.jkt.clone(), r.family);
+        let (aud, jkt, family, sub) = (r.aud.clone(), r.jkt.clone(), r.family, r.sub.clone());
+        let (openid, auth_time) = (r.openid, r.auth_time);
         if aud != client_id {
             return Err(Error::invalid(
                 "the refresh token is not for this app".into(),
@@ -398,7 +490,17 @@ impl Auth {
                 "the refresh token is bound to another key".into(),
             ));
         }
-        Ok(self.tokens(aud, jkt, family, now))
+        // The same person and time of sign-in as the first ID token, and no
+        // nonce (OpenID Connect Core 1.0, section 12.2).
+        let id_token = openid.then(|| self.id_token(&sub, &aud, auth_time, None, now));
+        let grant = Grant {
+            aud,
+            jkt,
+            family,
+            openid,
+            auth_time,
+        };
+        Ok(self.tokens(grant, id_token, now))
     }
 
     /// Takes back a refresh token and all the tokens of its sign-in (RFC
@@ -459,6 +561,33 @@ impl Auth {
     }
 }
 
+impl Auth {
+    /// The `UserInfo` endpoint (OpenID Connect Core 1.0, section 5.3): checks
+    /// the request as [`Auth::check`] does, and needs a sign-in with the
+    /// `openid` scope. Gives back the person.
+    ///
+    /// # Errors
+    ///
+    /// When the token or proof is not good, or the sign-in had no `openid`
+    /// scope.
+    pub fn userinfo(
+        &mut self,
+        access_token: &str,
+        proof: &str,
+        method: &str,
+        url: &str,
+        app_origin: &str,
+        now: u64,
+    ) -> Result<String, Error> {
+        let claims = token::check(access_token, self.key.public(), now)?;
+        if !claims.openid {
+            return Err(Error::denied("the sign-in has no openid scope".into()));
+        }
+        let sub = self.check(access_token, proof, method, url, app_origin, now)?;
+        Ok(sub)
+    }
+}
+
 /// Percent-encodes text for a query.
 fn percent(text: &str) -> String {
     text.bytes()
@@ -496,12 +625,23 @@ mod tests {
     /// Registers a passkey, and signs in for the photos app. Gives back the
     /// code and the verifier.
     fn sign_in(auth: &mut Auth, a: &mut Authenticator) -> (String, String) {
+        sign_in_with(auth, a, "", None)
+    }
+
+    fn sign_in_with(
+        auth: &mut Auth,
+        a: &mut Authenticator,
+        scope: &str,
+        nonce: Option<&str>,
+    ) -> (String, String) {
         let verifier = "a".repeat(43);
         let req = Authorize {
             client_id: APP.into(),
             redirect_uri: format!("{APP}/callback"),
             code_challenge: pkce::challenge(&verifier),
             state: "s 1".into(),
+            scope: scope.into(),
+            nonce: nonce.map(Into::into),
         };
         let c = auth.challenge(100);
         let ans = a.get(&b64::decode(&c).unwrap(), KERNEL, "fileos.localhost");
@@ -654,6 +794,120 @@ mod tests {
             redirect_uri: "http://evil.localhost:7341/x".into(),
             code_challenge: pkce::challenge(&"a".repeat(43)),
             state: String::new(),
+            scope: String::new(),
+            nonce: None,
+        };
+        let c = auth.challenge(100);
+        let ans = a.get(&b64::decode(&c).unwrap(), KERNEL, "fileos.localhost");
+        auth.authorize(
+            &req,
+            &a.id,
+            &ans.client_data,
+            &ans.auth_data,
+            &ans.signature,
+            &c,
+            100,
+        )
+        .unwrap_err();
+    }
+
+    #[test]
+    fn openid_connect_gives_id_tokens() {
+        let (mut auth, mut a, browser) = (auth(), Authenticator::new(), Key::new());
+        let node = SecretKey::from_seed(&[9; 32]).public();
+        register(&mut auth, &mut a);
+        let callback = format!("{APP}/callback");
+
+        // With no openid scope: no ID token, as before.
+        let (code, verifier) = sign_in(&mut auth, &mut a);
+        let p = browser.proof("POST", TOKEN_URL, 100, "o1", None);
+        let t = auth
+            .token_from_code(&code, &verifier, APP, &callback, &p, TOKEN_URL, 100)
+            .unwrap();
+        assert_eq!((t.id_token, t.scope), (None, None));
+
+        // With it: an ID token for the app, with the nonce.
+        let (code, verifier) = sign_in_with(&mut auth, &mut a, "openid profile", Some("n-0S6"));
+        let p = browser.proof("POST", TOKEN_URL, 110, "o2", None);
+        let t = auth
+            .token_from_code(&code, &verifier, APP, &callback, &p, TOKEN_URL, 110)
+            .unwrap();
+        assert_eq!(t.scope.as_deref(), Some("openid"));
+        let (claims, by): (serde_json::Value, _) =
+            jws::verify(t.id_token.as_deref().unwrap(), Some("JWT"), &[node]).unwrap();
+        assert_eq!(by, node);
+        assert_eq!(claims["iss"], KERNEL);
+        assert_eq!(claims["sub"], "did:fos:ming");
+        assert_eq!(claims["aud"], APP);
+        assert_eq!(claims["nonce"], "n-0S6");
+        assert_eq!(claims["iat"], 110);
+        assert_eq!(claims["exp"], 110 + ID_TTL);
+        assert_eq!(claims["auth_time"], 100);
+        // Another key did not sign it.
+        jws::verify::<serde_json::Value>(
+            t.id_token.as_deref().unwrap(),
+            None,
+            &[SecretKey::from_seed(&[8; 32]).public()],
+        )
+        .unwrap_err();
+
+        // UserInfo: the person, with the token and a proof.
+        let url = format!("{KERNEL}/userinfo");
+        let p = browser.proof("GET", &url, 120, "o3", Some(&t.access_token));
+        assert_eq!(
+            auth.userinfo(&t.access_token, &p, "GET", &url, APP, 120)
+                .unwrap(),
+            "did:fos:ming"
+        );
+
+        // A refresh gives a new ID token: the same person and time of
+        // sign-in, a new iat, and no nonce.
+        let p = browser.proof("POST", TOKEN_URL, 200, "o4", None);
+        let t2 = auth
+            .token_from_refresh(&t.refresh_token, APP, &p, TOKEN_URL, 200)
+            .unwrap();
+        let (claims, _): (serde_json::Value, _) =
+            jws::verify(t2.id_token.as_deref().unwrap(), None, &[node]).unwrap();
+        assert_eq!(claims["sub"], "did:fos:ming");
+        assert_eq!(claims["iat"], 200);
+        assert_eq!(claims["auth_time"], 100);
+        assert!(claims.get("nonce").is_none());
+    }
+
+    #[test]
+    fn userinfo_needs_the_openid_scope() {
+        let (mut auth, mut a, browser) = (auth(), Authenticator::new(), Key::new());
+        register(&mut auth, &mut a);
+        let (code, verifier) = sign_in(&mut auth, &mut a);
+        let p = browser.proof("POST", TOKEN_URL, 100, "u1", None);
+        let t = auth
+            .token_from_code(
+                &code,
+                &verifier,
+                APP,
+                &format!("{APP}/callback"),
+                &p,
+                TOKEN_URL,
+                100,
+            )
+            .unwrap();
+        let url = format!("{KERNEL}/userinfo");
+        let p = browser.proof("GET", &url, 101, "u2", Some(&t.access_token));
+        auth.userinfo(&t.access_token, &p, "GET", &url, APP, 101)
+            .unwrap_err();
+    }
+
+    #[test]
+    fn a_long_nonce_is_not_taken() {
+        let (mut auth, mut a) = (auth(), Authenticator::new());
+        register(&mut auth, &mut a);
+        let req = Authorize {
+            client_id: APP.into(),
+            redirect_uri: format!("{APP}/callback"),
+            code_challenge: pkce::challenge(&"a".repeat(43)),
+            state: String::new(),
+            scope: "openid".into(),
+            nonce: Some("n".repeat(MAX_NONCE + 1)),
         };
         let c = auth.challenge(100);
         let ans = a.get(&b64::decode(&c).unwrap(), KERNEL, "fileos.localhost");

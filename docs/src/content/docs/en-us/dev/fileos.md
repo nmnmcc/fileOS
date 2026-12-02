@@ -290,6 +290,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
 | Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |
 | Signed URLs (URI Signing, RFC 9246)                               | Yes                                          |
+| The kernel as an OpenID Provider (ID tokens, Discovery, JWKS)     | Yes (`EdDSA` only)                           |
 
 ## Costs and open questions
 

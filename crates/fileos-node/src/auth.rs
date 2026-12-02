@@ -138,6 +138,12 @@ fn link_name(app: &str, id: &str) -> Result<String, Error> {
 }
 
 impl Node {
+    /// The keys of the nodes of the person: the keys that sign ID tokens
+    /// and signed URLs, for the JWK Set of the kernel.
+    pub fn person_keys(&self) -> Vec<fileos_core::PublicKey> {
+        self.inner().person_nodes()
+    }
+
     /// Makes a signed URL (RFC 9246) for `method` on `url`, an absolute URL
     /// of an app, signed by this node for the person. It lasts
     /// `expires_in` seconds from `now`, at most [`LINK_MAX_TTL`].
