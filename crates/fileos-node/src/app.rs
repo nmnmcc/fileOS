@@ -7,13 +7,15 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_runtime::{AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind};
+use fileos_runtime::{
+    AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Meta, Stat,
+};
 use fileos_space::work::{self, Job, Kind as EventKind};
 use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
 
 use super::{
     APPDATA, AccessRequest, Changed, Inner, Node, READ, REQUESTS, Shared, VIEWS, ViewMount, clean,
-    grant_text, lock, parse_grant, parse_permissions,
+    grant_text, lock, newest_version, parse_grant, parse_permissions,
 };
 
 /// Packs the `.app` folder `dir` into the bytes of an `.app` file: a zip
@@ -402,6 +404,7 @@ impl Node {
             bundle.manifest().id.clone(),
             bundle.manifest().receives.clone(),
         );
+        self.add_named_watches(&bundle.manifest().id, &id, &bundle.manifest().watch);
         if self
             .shared
             .scheduling
@@ -580,6 +583,9 @@ fn pump(node: &Node) {
         // Each app hears of the change at the paths of its own view, as a
         // job with an ID that every node works out, and the list of nodes
         // that may handle it.
+        // Named watches that the change may touch: they compare the files
+        // with their positions, so they need only to be woken.
+        let mut named = BTreeSet::new();
         let jobs: Vec<Vec<Job>> = {
             let inner = lock(&shared.inner);
             let (space, name) = inner.resolve(&path);
@@ -594,11 +600,16 @@ fn pump(node: &Node) {
             apps.iter()
                 .map(|a| {
                     let id = app_id(&a.manifest().id);
-                    let paths: Vec<String> = inner
-                        .view_paths(&a.manifest().id, space, &name)
-                        .into_iter()
-                        .filter(|p| a.wants(p, kind))
-                        .collect();
+                    let all = inner.view_paths(&a.manifest().id, space, &name);
+                    if !kernel {
+                        for p in &all {
+                            for n in a.named_watches(p) {
+                                named.insert((a.manifest().id.clone(), n));
+                            }
+                        }
+                    }
+                    let paths: Vec<String> =
+                        all.into_iter().filter(|p| a.wants(p, kind)).collect();
                     if paths.is_empty() || kernel {
                         return Vec::new();
                     }
@@ -622,6 +633,10 @@ fn pump(node: &Node) {
                     node.run_change(app, &job);
                 }
             }
+        }
+        drop(apps);
+        for key in named {
+            super::watch::trigger(&node.shared, key);
         }
     }
 }
@@ -689,7 +704,7 @@ impl Inner {
     }
 
     /// The private data space of an app, if it has one.
-    fn app_data(&self, app: &str) -> Option<Hash> {
+    pub(super) fn app_data(&self, app: &str) -> Option<Hash> {
         let at = format!("{APPDATA}{app}");
         self.mounts()
             .into_iter()
@@ -698,7 +713,7 @@ impl Inner {
     }
 
     /// The mounts in the view of an app.
-    fn views(&self, app: &str) -> Vec<ViewMount> {
+    pub(super) fn views(&self, app: &str) -> Vec<ViewMount> {
         let prefix = format!("{VIEWS}{app}/");
         let Some(home) = self.node.space(self.home) else {
             return Vec::new();
@@ -732,7 +747,7 @@ impl Inner {
 
     /// The space and the name in it of a path in the view of an app. A path
     /// under no mount is in the app's private data space.
-    fn resolve_app(&self, app: &str, path: &str) -> Result<(Hash, String), FsError> {
+    pub(super) fn resolve_app(&self, app: &str, path: &str) -> Result<(Hash, String), FsError> {
         let path = clean(path);
         let best = self
             .views(app)
@@ -754,32 +769,79 @@ impl Inner {
         Ok((data, path))
     }
 
+    /// What is at a path in the view of an app.
+    fn stat_app(&self, app: &str, path: &str) -> Result<Stat, FsError> {
+        let here = clean(path);
+        let views = self.views(app);
+        // The root, and the names above mounts, are directories of the view.
+        if here.is_empty()
+            || views
+                .iter()
+                .any(|v| v.name.starts_with(&format!("{here}/")))
+        {
+            return Ok(Stat::Directory);
+        }
+        let key = self.app_key(app).public();
+        let (space, name) = self.resolve_app(app, path)?;
+        let s = self.node.space(space).ok_or(FsError::NotFound)?;
+        if let Some(file) = s.find(&name).into_iter().next() {
+            if !Self::may(s, key, Permission::FilesRead, &name)
+                && !Self::may(s, key, Permission::FilesList, &name)
+            {
+                return Err(FsError::Denied(format!("{key} may not see {name}")));
+            }
+            let v = newest_version(&file).ok_or(FsError::NotFound)?;
+            return Ok(Stat::File(Meta {
+                size: v.content.map_or(0, |c| c.size),
+                version: grant_text(v.id),
+                author: v.author.to_string(),
+                time: v.time,
+            }));
+        }
+        let prefix = if name.is_empty() {
+            String::new()
+        } else {
+            format!("{name}/")
+        };
+        if views.iter().any(|v| v.name == here) {
+            return Ok(Stat::Directory);
+        }
+        let under = s
+            .files()
+            .iter()
+            .any(|f| !f.deleted() && f.versions.iter().any(|v| v.name.starts_with(&prefix)));
+        if !under {
+            return Err(FsError::NotFound);
+        }
+        self.list_in(key, space, &name)?;
+        Ok(Stat::Directory)
+    }
+
+    /// Says if an app may write a file at a path in its view.
+    fn check_write_app(&self, app: &str, path: &str) -> Result<(), FsError> {
+        let key = self.app_key(app).public();
+        let (space, name) = self.resolve_app(app, path)?;
+        let s = self
+            .node
+            .space(space)
+            .ok_or_else(|| FsError::Unavailable(format!("the space of {path} is not here yet")))?;
+        let permission = if s.find(&name).is_empty() {
+            Permission::FilesCreate
+        } else {
+            Permission::FilesChange
+        };
+        if Self::may(s, key, permission, &name) {
+            Ok(())
+        } else {
+            Err(FsError::Denied(format!(
+                "{key} may not write {path} (it needs {permission:?})"
+            )))
+        }
+    }
+
     /// The paths in the view of an app where a name of a space is seen.
     pub(super) fn view_paths(&self, app: &str, space: Hash, name: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for v in self.views(app) {
-            if v.space != space {
-                continue;
-            }
-            let rest = if v.prefix.is_empty() {
-                Some(name)
-            } else if name == v.prefix {
-                Some("")
-            } else {
-                name.strip_prefix(&format!("{}/", v.prefix))
-            };
-            if let Some(rest) = rest {
-                out.push(if rest.is_empty() {
-                    format!("/{}", v.name)
-                } else {
-                    format!("/{}/{rest}", v.name)
-                });
-            }
-        }
-        if self.app_data(app) == Some(space) {
-            out.push(format!("/{name}"));
-        }
-        out
+        super::watch::paths_in(&self.views(app), self.app_data(app), space, name)
     }
 
     /// Gives the key of `app` permissions on a node path, and mounts it in
@@ -918,6 +980,43 @@ impl AppHost for Host {
             names.sort();
             names.dedup();
             Ok(names)
+        })
+        .unwrap_or_else(Host::stopped)
+    }
+
+    fn stat(&self, app: &str, path: &str) -> Result<Stat, FsError> {
+        self.with(|inner, _| inner.stat_app(app, path))
+            .unwrap_or_else(Host::stopped)
+    }
+
+    fn check_write(&self, app: &str, path: &str) -> Result<(), FsError> {
+        self.with(|inner, _| inner.check_write_app(app, path))
+            .unwrap_or_else(Host::stopped)
+    }
+
+    fn rename(&self, app: &str, from: &str, to: &str) -> Result<(), FsError> {
+        self.with(|inner, changed| {
+            let key = inner.app_key(app);
+            let (old_space, old_name) = inner.resolve_app(app, from)?;
+            let (space, name) = inner.resolve_app(app, to)?;
+            let bytes = inner.read_in(key.public(), old_space, &old_name)?;
+            if old_space != space {
+                // Another space: a copy, then the old name goes.
+                inner.put_name(Some(&key), space, &name, &bytes, changed)?;
+                return Ok(inner.delete_name(Some(&key), old_space, &old_name, changed)?);
+            }
+            if old_name == name {
+                return Ok(());
+            }
+            // A file at the new name is replaced.
+            let there = inner
+                .node
+                .space(space)
+                .is_some_and(|s| !s.find(&name).is_empty());
+            if there {
+                inner.delete_name(Some(&key), space, &name, changed)?;
+            }
+            Ok(inner.rename_name(Some(&key), space, &old_name, &name, &bytes, changed)?)
         })
         .unwrap_or_else(Host::stopped)
     }

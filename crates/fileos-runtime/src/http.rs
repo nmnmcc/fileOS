@@ -30,6 +30,9 @@ mod imports {
             "wasi:http": wasmtime_wasi_http::p2::bindings::http,
             "wasi:io": wasmtime_wasi::p2::bindings::io,
             "wasi:clocks": wasmtime_wasi::p2::bindings::clocks,
+            "wasi:cli": wasmtime_wasi::p2::bindings::cli,
+            "wasi:random": wasmtime_wasi::p2::bindings::random,
+            "wasi:filesystem": crate::bindings::app::wasi::filesystem,
         },
     });
 }
@@ -41,7 +44,9 @@ fn add_host(linker: &mut Linker<AppCtx>) -> Result<(), Error> {
     fs::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
     kv::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
     log::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    access::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)
+    access::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
+    // Files are sync calls: they wait for the host with `block_in_place`.
+    crate::add_wasi_to_linker(linker)
 }
 
 impl AppCtx {

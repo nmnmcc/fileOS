@@ -1,0 +1,967 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `wasi:filesystem` for apps, on the kernel's files.
+//!
+//! An app gets one preopened directory, `/`: the root of its view. Paths
+//! under it are the same as the paths of `fileos:app/fs`, so
+//! `std::fs::read("/photos/a.jpg")` and `fs::read("/photos/a.jpg")` read the
+//! same file. Every call goes to the [`AppHost`], which checks it against the
+//! grants of the app's key.
+//!
+//! - A directory is a prefix of names, as in the kernel. An empty directory
+//!   is not kept: making one only says yes.
+//! - An open file keeps its bytes here. A write changes them here, and the
+//!   file gets its new version, as one write to the kernel, when the app
+//!   syncs it or when the last handle to it goes away. Others see the old
+//!   version until then, as with the `createWritable` of the browser's File
+//!   System Access API.
+//! - There are no links, and times are set by the kernel.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use bytes::Bytes;
+use wasmtime::component::Resource;
+use wasmtime_wasi::p2::pipe::MemoryInputPipe;
+use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, OutputStream, Pollable, StreamResult};
+
+use crate::bindings::app::wasi::clocks::wall_clock::Datetime;
+use crate::bindings::app::wasi::filesystem::{preopens, types};
+use crate::{APP_MEMORY, AppCtx, AppHost, FsError, Hash, Host, Meta, Stat};
+use types::{
+    Advice, DescriptorFlags, DescriptorStat, DescriptorType, DirectoryEntry, ErrorCode, Filesize,
+    MetadataHashValue, NewTimestamp, OpenFlags, PathFlags,
+};
+
+/// The largest file that an app may make through `wasi:filesystem`: the
+/// memory of one app instance.
+const MAX_FILE: u64 = APP_MEMORY as u64;
+
+/// What a `wasi:filesystem` descriptor is.
+pub enum Descriptor {
+    /// A directory, by its path in the view, such as `/photos`.
+    Directory(String),
+    /// An open file.
+    File {
+        file: Arc<OpenFile>,
+        read: bool,
+        write: bool,
+    },
+}
+
+/// The names in a directory, for `read-directory`.
+pub struct Entries(VecDeque<DirectoryEntry>);
+
+/// A file that an app has open. The last handle to go away writes it, if it
+/// changed.
+pub struct OpenFile {
+    path: String,
+    app: String,
+    host: Host,
+    state: Mutex<FileState>,
+}
+
+#[derive(Default)]
+struct FileState {
+    /// The bytes, once they are needed.
+    data: Option<Vec<u8>>,
+    /// True when the bytes changed after the last write to the kernel.
+    dirty: bool,
+}
+
+/// Runs a call to the host, which may wait for the disk or for the node's
+/// lock. On a Tokio runtime with many threads, other work goes on in the
+/// meantime.
+fn blocking<T>(call: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(call)
+        }
+        _ => call(),
+    }
+}
+
+fn code(error: FsError) -> ErrorCode {
+    match error {
+        FsError::Denied(_) => ErrorCode::Access,
+        FsError::NotFound => ErrorCode::NoEntry,
+        FsError::Invalid(_) => ErrorCode::Invalid,
+        FsError::Unavailable(_) => ErrorCode::Io,
+    }
+}
+
+impl OpenFile {
+    fn host(&self) -> &dyn AppHost {
+        self.host.0.as_ref()
+    }
+
+    fn state(&self) -> MutexGuard<'_, FileState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `f` on the bytes of the file. They are read from the kernel the
+    /// first time.
+    fn with<T>(&self, f: impl FnOnce(&mut Vec<u8>, &mut bool) -> T) -> Result<T, ErrorCode> {
+        let mut state = self.state();
+        if state.data.is_none() {
+            let bytes = match blocking(|| self.host().read(&self.app, &self.path)) {
+                Ok(bytes) => bytes,
+                Err(FsError::NotFound) => Vec::new(),
+                Err(e) => return Err(code(e)),
+            };
+            state.data = Some(bytes);
+        }
+        let FileState { data, dirty } = &mut *state;
+        Ok(f(data.get_or_insert_with(Vec::new), dirty))
+    }
+
+    /// Writes the file to the kernel, if it changed.
+    fn flush(&self) -> Result<(), FsError> {
+        let mut state = self.state();
+        if !state.dirty {
+            return Ok(());
+        }
+        let data = state.data.clone().unwrap_or_default();
+        blocking(|| self.host().write(&self.app, &self.path, data))?;
+        state.dirty = false;
+        Ok(())
+    }
+
+    /// Puts `bytes` at `offset`, with zeros before them when the file is
+    /// shorter.
+    fn put(&self, offset: u64, bytes: &[u8]) -> Result<(), ErrorCode> {
+        let end = offset
+            .checked_add(bytes.len() as u64)
+            .filter(|end| *end <= MAX_FILE)
+            .ok_or(ErrorCode::FileTooLarge)?;
+        self.with(|data, dirty| {
+            let (offset, end) = (offset as usize, end as usize);
+            if data.len() < end {
+                data.resize(end, 0);
+            }
+            data[offset..end].copy_from_slice(bytes);
+            *dirty = true;
+        })
+    }
+}
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if let Err(e) = self.flush() {
+            let message = format!("{} was not written: {e}", self.path);
+            blocking(|| self.host().log(&self.app, &message));
+        }
+    }
+}
+
+/// A stream that writes into an open file.
+struct Writer {
+    file: Arc<OpenFile>,
+    /// Where the next bytes go; `None` for the end of the file.
+    at: Option<u64>,
+}
+
+impl OutputStream for Writer {
+    fn write(&mut self, bytes: Bytes) -> StreamResult<()> {
+        let at = match self.at {
+            Some(at) => at,
+            None => self
+                .file
+                .with(|data, _| data.len() as u64)
+                .map_err(failed)?,
+        };
+        self.file.put(at, &bytes).map_err(failed)?;
+        if let Some(next) = &mut self.at {
+            *next = at + bytes.len() as u64;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> StreamResult<()> {
+        Ok(())
+    }
+
+    fn check_write(&mut self) -> StreamResult<usize> {
+        Ok(64 * 1024)
+    }
+}
+
+impl Pollable for Writer {
+    fn ready<'a, 'b>(&'a mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'b>>
+    where
+        'a: 'b,
+        Self: 'b,
+    {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+fn failed(code: ErrorCode) -> wasmtime_wasi::p2::StreamError {
+    wasmtime_wasi::p2::StreamError::LastOperationFailed(wasmtime::Error::msg(format!("{code:?}")))
+}
+
+/// The path of `path`, relative to the directory `base`, in the view. A
+/// path may not start with `/` or go above `base`, as WASI says.
+fn join(base: &str, path: &str) -> Result<String, ErrorCode> {
+    if path.starts_with('/') {
+        return Err(ErrorCode::NotPermitted);
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop().ok_or(ErrorCode::NotPermitted)?;
+            }
+            name => parts.push(name),
+        }
+    }
+    let base = base.trim_end_matches('/');
+    Ok(if parts.is_empty() {
+        if base.is_empty() {
+            "/".into()
+        } else {
+            base.into()
+        }
+    } else {
+        format!("{base}/{}", parts.join("/"))
+    })
+}
+
+fn time(ms: u64) -> Datetime {
+    Datetime {
+        seconds: ms / 1000,
+        nanoseconds: u32::try_from(ms % 1000).unwrap_or(0) * 1_000_000,
+    }
+}
+
+fn stat_of(stat: &Stat) -> DescriptorStat {
+    match stat {
+        Stat::Directory => DescriptorStat {
+            type_: DescriptorType::Directory,
+            link_count: 1,
+            size: 0,
+            data_access_timestamp: None,
+            data_modification_timestamp: None,
+            status_change_timestamp: None,
+        },
+        Stat::File(meta) => DescriptorStat {
+            type_: DescriptorType::RegularFile,
+            link_count: 1,
+            size: meta.size,
+            data_access_timestamp: None,
+            data_modification_timestamp: (meta.time > 0).then(|| time(meta.time)),
+            status_change_timestamp: (meta.time > 0).then(|| time(meta.time)),
+        },
+    }
+}
+
+fn hash_of(path: &str) -> MetadataHashValue {
+    let hash = Hash::of(path.as_bytes()).0;
+    let (lower, upper) = hash.split_at(8);
+    MetadataHashValue {
+        lower: u64::from_le_bytes(lower.try_into().unwrap_or_default()),
+        upper: u64::from_le_bytes(upper[..8].try_into().unwrap_or_default()),
+    }
+}
+
+impl AppCtx {
+    fn stat_path(&self, path: &str) -> Result<Stat, ErrorCode> {
+        blocking(|| self.host.0.stat(&self.app, path)).map_err(code)
+    }
+
+    fn descriptor(&self, d: &Resource<Descriptor>) -> Result<&Descriptor, ErrorCode> {
+        self.table.get(d).map_err(|_e| ErrorCode::BadDescriptor)
+    }
+
+    fn dir(&self, d: &Resource<Descriptor>) -> Result<String, ErrorCode> {
+        match self.descriptor(d)? {
+            Descriptor::Directory(path) => Ok(path.clone()),
+            Descriptor::File { .. } => Err(ErrorCode::NotDirectory),
+        }
+    }
+
+    fn file(&self, d: &Resource<Descriptor>, writing: bool) -> Result<Arc<OpenFile>, ErrorCode> {
+        match self.descriptor(d)? {
+            Descriptor::File { file, read, write } => {
+                if (writing && !write) || (!writing && !read) {
+                    Err(ErrorCode::BadDescriptor)
+                } else {
+                    Ok(Arc::clone(file))
+                }
+            }
+            Descriptor::Directory(_) => Err(ErrorCode::IsDirectory),
+        }
+    }
+
+    fn path_of(&self, d: &Resource<Descriptor>) -> Result<String, ErrorCode> {
+        Ok(match self.descriptor(d)? {
+            Descriptor::Directory(path) => path.clone(),
+            Descriptor::File { file, .. } => file.path.clone(),
+        })
+    }
+}
+
+impl types::Host for AppCtx {
+    fn filesystem_error_code(
+        &mut self,
+        _err: Resource<wasmtime_wasi::p2::bindings::io::error::Error>,
+    ) -> Option<ErrorCode> {
+        None
+    }
+}
+
+impl types::HostDescriptor for AppCtx {
+    fn read_via_stream(
+        &mut self,
+        self_: Resource<Descriptor>,
+        offset: Filesize,
+    ) -> Result<Resource<DynInputStream>, ErrorCode> {
+        let file = self.file(&self_, false)?;
+        let bytes = file.with(|data, _| {
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(data.len());
+            Bytes::copy_from_slice(&data[start..])
+        })?;
+        let stream: DynInputStream = Box::new(MemoryInputPipe::new(bytes));
+        self.table.push(stream).map_err(|_e| ErrorCode::Io)
+    }
+
+    fn write_via_stream(
+        &mut self,
+        self_: Resource<Descriptor>,
+        offset: Filesize,
+    ) -> Result<Resource<DynOutputStream>, ErrorCode> {
+        let file = self.file(&self_, true)?;
+        let stream: DynOutputStream = Box::new(Writer {
+            file,
+            at: Some(offset),
+        });
+        self.table.push(stream).map_err(|_e| ErrorCode::Io)
+    }
+
+    fn append_via_stream(
+        &mut self,
+        self_: Resource<Descriptor>,
+    ) -> Result<Resource<DynOutputStream>, ErrorCode> {
+        let file = self.file(&self_, true)?;
+        let stream: DynOutputStream = Box::new(Writer { file, at: None });
+        self.table.push(stream).map_err(|_e| ErrorCode::Io)
+    }
+
+    fn advise(
+        &mut self,
+        self_: Resource<Descriptor>,
+        _offset: Filesize,
+        _length: Filesize,
+        _advice: Advice,
+    ) -> Result<(), ErrorCode> {
+        self.descriptor(&self_).map(drop)
+    }
+
+    fn sync_data(&mut self, self_: Resource<Descriptor>) -> Result<(), ErrorCode> {
+        self.sync(self_)
+    }
+
+    fn get_flags(&mut self, self_: Resource<Descriptor>) -> Result<DescriptorFlags, ErrorCode> {
+        Ok(match self.descriptor(&self_)? {
+            Descriptor::Directory(_) => DescriptorFlags::READ,
+            Descriptor::File { read, write, .. } => {
+                let mut flags = DescriptorFlags::empty();
+                if *read {
+                    flags |= DescriptorFlags::READ;
+                }
+                if *write {
+                    flags |= DescriptorFlags::WRITE;
+                }
+                flags
+            }
+        })
+    }
+
+    fn get_type(&mut self, self_: Resource<Descriptor>) -> Result<DescriptorType, ErrorCode> {
+        Ok(match self.descriptor(&self_)? {
+            Descriptor::Directory(_) => DescriptorType::Directory,
+            Descriptor::File { .. } => DescriptorType::RegularFile,
+        })
+    }
+
+    fn set_size(&mut self, self_: Resource<Descriptor>, size: Filesize) -> Result<(), ErrorCode> {
+        if size > MAX_FILE {
+            return Err(ErrorCode::FileTooLarge);
+        }
+        self.file(&self_, true)?.with(|data, dirty| {
+            data.resize(usize::try_from(size).unwrap_or(usize::MAX), 0);
+            *dirty = true;
+        })
+    }
+
+    fn set_times(
+        &mut self,
+        _d: Resource<Descriptor>,
+        _atime: NewTimestamp,
+        _mtime: NewTimestamp,
+    ) -> Result<(), ErrorCode> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    fn read(
+        &mut self,
+        self_: Resource<Descriptor>,
+        length: Filesize,
+        offset: Filesize,
+    ) -> Result<(Vec<u8>, bool), ErrorCode> {
+        self.file(&self_, false)?.with(|data, _| {
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(data.len());
+            let end = start
+                .saturating_add(usize::try_from(length).unwrap_or(usize::MAX))
+                .min(data.len());
+            (data[start..end].to_vec(), end == data.len())
+        })
+    }
+
+    fn write(
+        &mut self,
+        self_: Resource<Descriptor>,
+        buffer: Vec<u8>,
+        offset: Filesize,
+    ) -> Result<Filesize, ErrorCode> {
+        self.file(&self_, true)?.put(offset, &buffer)?;
+        Ok(buffer.len() as u64)
+    }
+
+    fn read_directory(
+        &mut self,
+        self_: Resource<Descriptor>,
+    ) -> Result<Resource<Entries>, ErrorCode> {
+        let dir = self.dir(&self_)?;
+        let names = blocking(|| self.host.0.list(&self.app, &dir)).map_err(code)?;
+        let mut entries = VecDeque::new();
+        for name in names {
+            let path = join(&dir, &name)?;
+            let type_ = match self.stat_path(&path) {
+                Ok(Stat::Directory) => DescriptorType::Directory,
+                Ok(Stat::File(_)) => DescriptorType::RegularFile,
+                Err(_) => DescriptorType::Unknown,
+            };
+            entries.push_back(DirectoryEntry { type_, name });
+        }
+        self.table
+            .push(Entries(entries))
+            .map_err(|_e| ErrorCode::Io)
+    }
+
+    fn sync(&mut self, self_: Resource<Descriptor>) -> Result<(), ErrorCode> {
+        match self.descriptor(&self_)? {
+            Descriptor::Directory(_) => Ok(()),
+            Descriptor::File { file, .. } => file.flush().map_err(code),
+        }
+    }
+
+    fn create_directory_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        path: String,
+    ) -> Result<(), ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        match self.stat_path(&path) {
+            Ok(_) => Err(ErrorCode::Exist),
+            // A directory is only a prefix of names: there is nothing to
+            // keep until a file is made in it.
+            Err(ErrorCode::NoEntry) => {
+                blocking(|| self.host.0.check_write(&self.app, &format!("{path}/."))).map_err(code)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn stat(&mut self, self_: Resource<Descriptor>) -> Result<DescriptorStat, ErrorCode> {
+        match self.descriptor(&self_)? {
+            Descriptor::Directory(_) => Ok(stat_of(&Stat::Directory)),
+            Descriptor::File { file, .. } => {
+                let file = Arc::clone(file);
+                // A file that changed here has its size here.
+                let changed = {
+                    let state = file.state();
+                    state
+                        .dirty
+                        .then(|| state.data.as_ref().map_or(0, |d| d.len() as u64))
+                };
+                let meta = match self.stat_path(&file.path) {
+                    Ok(Stat::File(meta)) => meta,
+                    Ok(Stat::Directory) => return Err(ErrorCode::IsDirectory),
+                    Err(ErrorCode::NoEntry) if changed.is_some() => Meta::default(),
+                    Err(e) => return Err(e),
+                };
+                let size = changed.unwrap_or(meta.size);
+                Ok(stat_of(&Stat::File(Meta { size, ..meta })))
+            }
+        }
+    }
+
+    fn stat_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        _path_flags: PathFlags,
+        path: String,
+    ) -> Result<DescriptorStat, ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        Ok(stat_of(&self.stat_path(&path)?))
+    }
+
+    fn set_times_at(
+        &mut self,
+        _d: Resource<Descriptor>,
+        _path_flags: PathFlags,
+        _path: String,
+        _atime: NewTimestamp,
+        _mtime: NewTimestamp,
+    ) -> Result<(), ErrorCode> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    fn link_at(
+        &mut self,
+        _d: Resource<Descriptor>,
+        _old_path_flags: PathFlags,
+        _old_path: String,
+        _new_descriptor: Resource<Descriptor>,
+        _new_path: String,
+    ) -> Result<(), ErrorCode> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    fn open_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        _path_flags: PathFlags,
+        path: String,
+        open_flags: OpenFlags,
+        flags: DescriptorFlags,
+    ) -> Result<Resource<Descriptor>, ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        let stat = match self.stat_path(&path) {
+            Ok(stat) => Some(stat),
+            Err(ErrorCode::NoEntry) => None,
+            Err(e) => return Err(e),
+        };
+        let write = flags.contains(DescriptorFlags::WRITE)
+            || flags.contains(DescriptorFlags::MUTATE_DIRECTORY)
+                && !open_flags.contains(OpenFlags::DIRECTORY);
+        let truncate = open_flags.contains(OpenFlags::TRUNCATE);
+        let descriptor = match stat {
+            Some(Stat::Directory) => {
+                if write || truncate {
+                    return Err(ErrorCode::IsDirectory);
+                }
+                Descriptor::Directory(path)
+            }
+            None if open_flags.contains(OpenFlags::DIRECTORY) => {
+                return Err(ErrorCode::NoEntry);
+            }
+            Some(Stat::File(_)) if open_flags.contains(OpenFlags::DIRECTORY) => {
+                return Err(ErrorCode::NotDirectory);
+            }
+            Some(Stat::File(_))
+                if open_flags.contains(OpenFlags::CREATE)
+                    && open_flags.contains(OpenFlags::EXCLUSIVE) =>
+            {
+                return Err(ErrorCode::Exist);
+            }
+            None if !open_flags.contains(OpenFlags::CREATE) => return Err(ErrorCode::NoEntry),
+            stat => {
+                let made = stat.is_none();
+                if write || made || truncate {
+                    blocking(|| self.host.0.check_write(&self.app, &path)).map_err(code)?;
+                }
+                // A new or emptied file is written when it is closed, even
+                // with no bytes in it.
+                let state = if made || truncate {
+                    FileState {
+                        data: Some(Vec::new()),
+                        dirty: true,
+                    }
+                } else {
+                    FileState::default()
+                };
+                Descriptor::File {
+                    file: Arc::new(OpenFile {
+                        path,
+                        app: self.app.clone(),
+                        host: self.host.clone(),
+                        state: Mutex::new(state),
+                    }),
+                    read: flags.contains(DescriptorFlags::READ) || !write,
+                    write: write || made || truncate,
+                }
+            }
+        };
+        self.table.push(descriptor).map_err(|_e| ErrorCode::Io)
+    }
+
+    fn readlink_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        path: String,
+    ) -> Result<String, ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        self.stat_path(&path)?;
+        // There are no links.
+        Err(ErrorCode::Invalid)
+    }
+
+    fn remove_directory_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        path: String,
+    ) -> Result<(), ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        match self.stat_path(&path)? {
+            Stat::File(_) => Err(ErrorCode::NotDirectory),
+            Stat::Directory => {
+                let names = blocking(|| self.host.0.list(&self.app, &path)).map_err(code)?;
+                if names.is_empty() {
+                    Ok(())
+                } else {
+                    Err(ErrorCode::NotEmpty)
+                }
+            }
+        }
+    }
+
+    fn rename_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        old_path: String,
+        new_descriptor: Resource<Descriptor>,
+        new_path: String,
+    ) -> Result<(), ErrorCode> {
+        let from = join(&self.dir(&self_)?, &old_path)?;
+        let to = join(&self.dir(&new_descriptor)?, &new_path)?;
+        match self.stat_path(&from)? {
+            Stat::Directory => Err(ErrorCode::Unsupported),
+            Stat::File(_) => blocking(|| self.host.0.rename(&self.app, &from, &to)).map_err(code),
+        }
+    }
+
+    fn symlink_at(
+        &mut self,
+        _d: Resource<Descriptor>,
+        _old_path: String,
+        _new_path: String,
+    ) -> Result<(), ErrorCode> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    fn unlink_file_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        path: String,
+    ) -> Result<(), ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        match self.stat_path(&path)? {
+            Stat::Directory => Err(ErrorCode::IsDirectory),
+            Stat::File(_) => blocking(|| self.host.0.delete(&self.app, &path)).map_err(code),
+        }
+    }
+
+    fn is_same_object(&mut self, self_: Resource<Descriptor>, other: Resource<Descriptor>) -> bool {
+        match (self.path_of(&self_), self.path_of(&other)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn metadata_hash(
+        &mut self,
+        self_: Resource<Descriptor>,
+    ) -> Result<MetadataHashValue, ErrorCode> {
+        Ok(hash_of(&self.path_of(&self_)?))
+    }
+
+    fn metadata_hash_at(
+        &mut self,
+        self_: Resource<Descriptor>,
+        _path_flags: PathFlags,
+        path: String,
+    ) -> Result<MetadataHashValue, ErrorCode> {
+        let path = join(&self.dir(&self_)?, &path)?;
+        self.stat_path(&path)?;
+        Ok(hash_of(&path))
+    }
+
+    fn drop(&mut self, rep: Resource<Descriptor>) -> wasmtime::Result<()> {
+        // The file is written when its last handle goes away.
+        self.table.delete(rep)?;
+        Ok(())
+    }
+}
+
+impl types::HostDirectoryEntryStream for AppCtx {
+    fn read_directory_entry(
+        &mut self,
+        self_: Resource<Entries>,
+    ) -> Result<Option<DirectoryEntry>, ErrorCode> {
+        let entries = self
+            .table
+            .get_mut(&self_)
+            .map_err(|_e| ErrorCode::BadDescriptor)?;
+        Ok(entries.0.pop_front())
+    }
+
+    fn drop(&mut self, rep: Resource<Entries>) -> wasmtime::Result<()> {
+        self.table.delete(rep)?;
+        Ok(())
+    }
+}
+
+impl preopens::Host for AppCtx {
+    fn get_directories(&mut self) -> Vec<(Resource<Descriptor>, String)> {
+        match self.table.push(Descriptor::Directory("/".into())) {
+            Ok(root) => vec![(root, "/".into())],
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use wasmtime::component::Resource;
+
+    use super::join;
+    use crate::bindings::app::wasi::filesystem::preopens::Host as _;
+    use crate::bindings::app::wasi::filesystem::types::{
+        DescriptorFlags, DescriptorType, ErrorCode, HostDescriptor, HostDirectoryEntryStream as _,
+        OpenFlags, PathFlags,
+    };
+    use crate::{AppCtx, AppHost, FsError, Host};
+
+    #[test]
+    fn paths_stay_inside_their_directory() {
+        assert_eq!(join("/", "photos/a.jpg").unwrap(), "/photos/a.jpg");
+        assert_eq!(join("/", ".").unwrap(), "/");
+        assert_eq!(join("/photos", "./2026/../a.jpg").unwrap(), "/photos/a.jpg");
+        assert_eq!(join("/photos", "").unwrap(), "/photos");
+        assert_eq!(join("/", "..").unwrap_err(), ErrorCode::NotPermitted);
+        assert_eq!(
+            join("/photos", "../x").unwrap_err(),
+            ErrorCode::NotPermitted
+        );
+        assert_eq!(
+            join("/", "/etc/passwd").unwrap_err(),
+            ErrorCode::NotPermitted
+        );
+    }
+
+    /// Files in memory. Names under `/ro/` may be read and not written.
+    #[derive(Default)]
+    struct Memory {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+        writes: Mutex<usize>,
+    }
+
+    impl AppHost for Memory {
+        fn read(&self, _: &str, path: &str) -> Result<Vec<u8>, FsError> {
+            self.files
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .ok_or(FsError::NotFound)
+        }
+        fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+            self.check_write(app, path)?;
+            *self.writes.lock().unwrap() += 1;
+            self.files.lock().unwrap().insert(path.into(), data);
+            Ok(())
+        }
+        fn append(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), FsError> {
+            unreachable!()
+        }
+        fn delete(&self, _: &str, path: &str) -> Result<(), FsError> {
+            self.files
+                .lock()
+                .unwrap()
+                .remove(path)
+                .map(drop)
+                .ok_or(FsError::NotFound)
+        }
+        fn list(&self, _: &str, path: &str) -> Result<Vec<String>, FsError> {
+            let prefix = format!("{}/", path.trim_end_matches('/'));
+            let mut names: Vec<String> = self
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|k| Some(k.strip_prefix(&prefix)?.split('/').next()?.to_string()))
+                .collect();
+            names.dedup();
+            Ok(names)
+        }
+        fn check_write(&self, _: &str, path: &str) -> Result<(), FsError> {
+            if path.starts_with("/ro/") {
+                Err(FsError::Denied("read only".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn kv_get(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn kv_set(&self, _: &str, _: &str, _: Vec<u8>) {}
+        fn kv_delete(&self, _: &str, _: &str) {}
+        fn kv_keys(&self, _: &str, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn log(&self, _: &str, _: &str) {}
+    }
+
+    fn ctx(memory: &Arc<Memory>) -> (AppCtx, u32) {
+        let host = Host(Arc::<Memory>::clone(memory));
+        let mut ctx = AppCtx::new("test", host, Arc::new(tokio::sync::Semaphore::new(1)));
+        let (root, name) = ctx.get_directories().pop().unwrap();
+        assert_eq!(name, "/");
+        (ctx, root.rep())
+    }
+
+    fn at<T: 'static>(rep: u32) -> Resource<T> {
+        Resource::new_borrow(rep)
+    }
+
+    fn open(
+        ctx: &mut AppCtx,
+        root: u32,
+        path: &str,
+        flags: OpenFlags,
+        write: bool,
+    ) -> Result<u32, ErrorCode> {
+        let mode = if write {
+            DescriptorFlags::READ | DescriptorFlags::WRITE
+        } else {
+            DescriptorFlags::READ
+        };
+        ctx.open_at(at(root), PathFlags::empty(), path.into(), flags, mode)
+            .map(|d| d.rep())
+    }
+
+    #[test]
+    fn a_file_gets_its_new_version_when_it_is_closed() {
+        let memory = Arc::new(Memory::default());
+        let (mut ctx, root) = ctx(&memory);
+
+        let file = open(&mut ctx, root, "notes/a.txt", OpenFlags::CREATE, true).unwrap();
+        ctx.write(at(file), b"hello".to_vec(), 0).unwrap();
+        ctx.write(at(file), b" world".to_vec(), 5).unwrap();
+        // Not yet in the kernel: others see the old version.
+        assert!(memory.files.lock().unwrap().is_empty());
+        let stat = ctx.stat(at(file)).unwrap();
+        assert_eq!((stat.type_, stat.size), (DescriptorType::RegularFile, 11));
+        ctx.sync(at(file)).unwrap();
+        assert_eq!(memory.files.lock().unwrap()["/notes/a.txt"], b"hello world");
+        ctx.write(at(file), b"H".to_vec(), 0).unwrap();
+        HostDescriptor::drop(&mut ctx, Resource::new_own(file)).unwrap();
+        assert_eq!(memory.files.lock().unwrap()["/notes/a.txt"], b"Hello world");
+        assert_eq!(*memory.writes.lock().unwrap(), 2);
+
+        // Read it back, at an offset.
+        let file = open(&mut ctx, root, "notes/./a.txt", OpenFlags::empty(), false).unwrap();
+        assert_eq!(ctx.read(at(file), 5, 6).unwrap(), (b"world".to_vec(), true));
+        ctx.write(at(file), b"x".to_vec(), 0).unwrap_err();
+        HostDescriptor::drop(&mut ctx, Resource::new_own(file)).unwrap();
+        assert_eq!(*memory.writes.lock().unwrap(), 2, "reading writes nothing");
+
+        // Directories are prefixes of names.
+        let notes = ctx
+            .open_at(
+                at(root),
+                PathFlags::empty(),
+                "notes".into(),
+                OpenFlags::DIRECTORY,
+                DescriptorFlags::READ,
+            )
+            .unwrap()
+            .rep();
+        let entries = ctx.read_directory(at(notes)).unwrap().rep();
+        let entry = ctx.read_directory_entry(at(entries)).unwrap().unwrap();
+        assert_eq!(
+            (entry.name.as_str(), entry.type_),
+            ("a.txt", DescriptorType::RegularFile)
+        );
+        assert!(ctx.read_directory_entry(at(entries)).unwrap().is_none());
+        assert_eq!(
+            ctx.stat_at(at(root), PathFlags::empty(), "notes".into())
+                .unwrap()
+                .type_,
+            DescriptorType::Directory
+        );
+        assert_eq!(
+            ctx.create_directory_at(at(root), "notes".into())
+                .unwrap_err(),
+            ErrorCode::Exist
+        );
+        ctx.create_directory_at(at(root), "empty".into()).unwrap();
+        assert_eq!(
+            ctx.remove_directory_at(at(root), "notes".into())
+                .unwrap_err(),
+            ErrorCode::NotEmpty
+        );
+
+        // Rename, then delete.
+        ctx.rename_at(at(notes), "a.txt".into(), at(root), "b.txt".into())
+            .unwrap();
+        assert_eq!(
+            memory.files.lock().unwrap().keys().collect::<Vec<_>>(),
+            ["/b.txt"]
+        );
+        ctx.unlink_file_at(at(root), "b.txt".into()).unwrap();
+        assert!(memory.files.lock().unwrap().is_empty());
+        assert_eq!(
+            open(&mut ctx, root, "b.txt", OpenFlags::empty(), false).unwrap_err(),
+            ErrorCode::NoEntry
+        );
+        // A path may not leave the directory.
+        assert_eq!(
+            open(&mut ctx, notes, "../b.txt", OpenFlags::CREATE, true).unwrap_err(),
+            ErrorCode::NotPermitted
+        );
+    }
+
+    #[test]
+    fn the_kernel_says_no_when_the_file_is_opened() {
+        let memory = Arc::new(Memory::default());
+        memory
+            .files
+            .lock()
+            .unwrap()
+            .insert("/ro/a.txt".into(), b"old".to_vec());
+        let (mut ctx, root) = ctx(&memory);
+        assert_eq!(
+            open(&mut ctx, root, "ro/a.txt", OpenFlags::TRUNCATE, true).unwrap_err(),
+            ErrorCode::Access
+        );
+        assert_eq!(
+            open(&mut ctx, root, "ro/new.txt", OpenFlags::CREATE, true).unwrap_err(),
+            ErrorCode::Access
+        );
+        assert_eq!(
+            open(
+                &mut ctx,
+                root,
+                "ro/a.txt",
+                OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+                true
+            )
+            .unwrap_err(),
+            ErrorCode::Exist
+        );
+        let file = open(&mut ctx, root, "ro/a.txt", OpenFlags::empty(), false).unwrap();
+        assert_eq!(ctx.read(at(file), 10, 0).unwrap(), (b"old".to_vec(), true));
+        assert_eq!(memory.files.lock().unwrap()["/ro/a.txt"], b"old");
+    }
+}

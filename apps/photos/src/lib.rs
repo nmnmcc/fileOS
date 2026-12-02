@@ -4,19 +4,25 @@
 //!
 //! It watches `/photos`. For each JPEG or PNG file that changes, it reads the
 //! size of the image from its header and keeps it in the local key-value
-//! store, under `photo:<path>`, as `<width>x<height>`. The index is on this
+//! store, under `photo:<path>`, as `<width>x<height>`. The changes in
+//! `/photos` come in batches from a named watch, with the content of each
+//! photo, from where the app last got to. The index is on this
 //! node only and can be made again at any time.
 //!
 //! At its own origin, it gives a page with the photos it found, the photos
 //! themselves, and upload into `/photos`.
+//!
+//! It reads and writes the photos with `std::fs`: the kernel gives the app's
+//! view as `wasi:filesystem`, with the same paths as `fileos:app/fs`.
 
 use std::fmt::Write as _;
 
 use fileos_app::app::exports::fileos::app::events::Guest;
 use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
-use fileos_app::app::fileos::app::{access, fs, kv, log};
+use fileos_app::app::fileos::app::{access, kv, log};
 use fileos_app::app::wasi::http::types::{IncomingRequest, ResponseOutparam};
 use fileos_app::http::{Request, Response};
+use fileos_app::watch::Kind;
 
 struct Photos;
 
@@ -32,12 +38,36 @@ impl Http for Photos {
 const ROOT: &str = "/photos";
 
 fn route(req: &Request) -> Response {
+    // The changes in /photos come in batches, with the content of each
+    // photo, so the app does not read it again.
+    if let Some(batch) = fileos_app::watch::parse(req) {
+        log::info(&format!("{} changes from the watch", batch.changes.len()));
+        for change in &batch.changes {
+            match (&change.kind, &change.content) {
+                (Kind::Deleted, _) => kv::delete(&format!("photo:{}", change.path)),
+                (_, Some(bytes)) => index_bytes(&change.path, bytes),
+                // Larger than the limit of the watch: read it.
+                (_, None) => index(&change.path),
+            }
+        }
+        return Response::text(200, format!("indexed {} changes\n", batch.changes.len()));
+    }
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
         ("GET", "/") => gallery(req),
         ("GET", "/style.css") => Response::new(200, "text/css; charset=utf-8", STYLE),
         ("GET", "/app.js") => Response::new(200, "text/javascript; charset=utf-8", SCRIPT),
         ("GET", "/photo") => photo(query),
+        ("DELETE", "/photo") => match photo_path(query) {
+            Some(path) => match std::fs::remove_file(&path) {
+                Ok(()) => Response::text(200, "deleted\n"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Response::text(404, "not found\n")
+                }
+                Err(e) => Response::text(403, format!("not deleted: {e}\n")),
+            },
+            None => Response::text(400, "only photos under /photos or /granted\n"),
+        },
         // Asks the person, through the kernel's picker, for a folder of
         // photos to show. The answer comes as a mount under /granted.
         // Offers one photo to another app that the person picks.
@@ -63,18 +93,19 @@ fn route(req: &Request) -> Response {
             reindex()
         }
         ("PUT", upload) => match upload.strip_prefix("/upload/") {
-            Some(name) if valid_name(name) => match fs::write(&format!("{ROOT}/{name}"), &req.body)
-            {
-                Ok(()) => Response::text(201, "uploaded\n"),
-                Err(e) => Response::text(500, format!("not uploaded: {e:?}\n")),
-            },
+            Some(name) if valid_name(name) => {
+                match std::fs::write(format!("{ROOT}/{name}"), &req.body) {
+                    Ok(()) => Response::text(201, "uploaded\n"),
+                    Err(e) => Response::text(500, format!("not uploaded: {e}\n")),
+                }
+            }
             _ => Response::text(
                 400,
                 "a name has letters, digits, - _ . and ends in .jpg, .jpeg or .png\n",
             ),
         },
         ("GET", _) => Response::text(404, "not found\n"),
-        _ => Response::text(405, "only GET and PUT\n"),
+        _ => Response::text(405, "only GET, PUT and DELETE\n"),
     }
 }
 
@@ -82,10 +113,11 @@ fn route(req: &Request) -> Response {
 /// a day (see the manifest).
 fn reindex() -> Response {
     let mut count = 0;
-    for name in fs::list_dir(ROOT).unwrap_or_default() {
-        let path = format!("{ROOT}/{name}");
-        index(&path);
-        count += 1;
+    for entry in std::fs::read_dir(ROOT).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            index(&format!("{ROOT}/{}", entry.file_name().to_string_lossy()));
+            count += 1;
+        }
     }
     Response::text(200, format!("indexed {count} files\n"))
 }
@@ -120,8 +152,9 @@ fn gallery(req: &Request) -> Response {
     )
 }
 
-/// The bytes of one photo, by its path under `/photos`.
-fn photo(query: &str) -> Response {
+/// The path of a photo in the query (`path=`), when it is under `/photos`
+/// or `/granted`.
+fn photo_path(query: &str) -> Option<String> {
     let path = query
         .split('&')
         .find_map(|p| p.strip_prefix("path="))
@@ -134,18 +167,23 @@ fn photo(query: &str) -> Response {
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == "..")
         });
-    if !inside {
+    inside.then_some(path)
+}
+
+/// The bytes of one photo, by its path under `/photos`.
+fn photo(query: &str) -> Response {
+    let Some(path) = photo_path(query) else {
         return Response::text(400, "only photos under /photos or /granted\n");
-    }
+    };
     let content_type = if path.to_ascii_lowercase().ends_with(".png") {
         "image/png"
     } else {
         "image/jpeg"
     };
-    match fs::read(&path) {
+    match std::fs::read(&path) {
         Ok(bytes) => Response::new(200, content_type, bytes),
-        Err(fs::Error::NotFound) => Response::text(404, "not found\n"),
-        Err(e) => Response::text(500, format!("cannot read it: {e:?}\n")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Response::text(404, "not found\n"),
+        Err(e) => Response::text(500, format!("cannot read it: {e}\n")),
     }
 }
 
@@ -234,18 +272,28 @@ fn index(path: &str) {
     if !matches!(extension.as_deref(), Some("jpg" | "jpeg" | "png")) {
         return;
     }
-    let key = format!("photo:{path}");
-    match fs::read(path) {
-        Ok(bytes) => match image_size(&bytes) {
-            Some((w, h)) => {
-                kv::set(&key, format!("{w}x{h}").as_bytes());
-                log::info(&format!("indexed {path}: {w}x{h}"));
-            }
-            None => log::info(&format!("{path} is not an image this app can read")),
-        },
+    match std::fs::read(path) {
+        Ok(bytes) => index_bytes(path, &bytes),
         // The file was deleted.
-        Err(fs::Error::NotFound) => kv::delete(&key),
-        Err(e) => log::info(&format!("cannot read {path}: {e:?}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            kv::delete(&format!("photo:{path}"));
+        }
+        Err(e) => log::info(&format!("cannot read {path}: {e}")),
+    }
+}
+
+/// Keeps the size of the photo at `path`, from its bytes, in the index.
+fn index_bytes(path: &str, bytes: &[u8]) {
+    let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if !matches!(extension.as_deref(), Some("jpg" | "jpeg" | "png")) {
+        return;
+    }
+    match image_size(bytes) {
+        Some((w, h)) => {
+            kv::set(&format!("photo:{path}"), format!("{w}x{h}").as_bytes());
+            log::info(&format!("indexed {path}: {w}x{h}"));
+        }
+        None => log::info(&format!("{path} is not an image this app can read")),
     }
 }
 

@@ -13,6 +13,7 @@
 //! spaces/<id>.log         the snapshot and later entries of each space
 //! spaces/<id>.base        the snapshot in older logs
 //! local/<app>.kv          cache files of each app, on this node only
+//! local/<app>.<name>.watch the position of a named watch of an app
 //! auth.cbor               sign-in: passkeys and refresh tokens (hashed)
 //! gateway.token           the token for the local gateway
 //! gateway.addr            the address the gateway listens on, while it runs
@@ -434,6 +435,37 @@ impl Store {
         let map: BTreeMap<&String, Bytes> =
             map.iter().map(|(k, v)| (k, Bytes(v.clone()))).collect();
         write_atomic(&self.kv_path(app), &encode(&map))
+    }
+
+    /// The position of the named watch `name` of an app on this node: the
+    /// version of each file that the app last heard of, by its path. It
+    /// grows with the number of files that the watch sees, not with time.
+    pub fn watch_load(&self, app: &str, name: &str) -> Option<BTreeMap<String, String>> {
+        fs::read(self.watch_path(app, name))
+            .ok()
+            .and_then(|bytes| decode(&bytes).ok())
+    }
+
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn watch_save(
+        &self,
+        app: &str,
+        name: &str,
+        position: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        write_atomic(&self.watch_path(app, name), &encode(position))
+    }
+
+    fn watch_path(&self, app: &str, name: &str) -> PathBuf {
+        let mut path = self.kv_path(app);
+        let safe: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        path.set_extension(format!("{safe}.watch"));
+        path
     }
 
     fn kv_path(&self, app: &str) -> PathBuf {

@@ -406,7 +406,8 @@ between the two would mean nothing. So the kernel is written again:
   the runtime use it, and the old `fileos-fs`, `fileos-sync` and engine are gone.
   Encryption is built too: keys that follow prefixes, data keys wrapped
   under them, HPKE, new epochs when access is taken back, and keys dropped
-  at checkpoints. Next: checks on writes, views and `wasi:filesystem`.
+  at checkpoints. Views and `wasi:filesystem` for apps are built too. Next:
+  checks on writes.
 
 ## Still open
 

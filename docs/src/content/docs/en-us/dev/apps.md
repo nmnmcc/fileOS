@@ -4,11 +4,10 @@ description: The interfaces, the SDK, .app files and the manifest.
 ---
 
 :::note[What comes next]
-This page is the app interface of today. Next, grants come at run time and
-apps do not see real paths (see [The model](../access/)), and apps become
-workers that wake up for `fetch`, `watch` and `schedule` events (see
-[Apps as workers](../workers/)). The interface only gets new things: apps
-made today keep working.
+This page is the app interface of today. Apps see their view, not real paths
+(see [The model](../access/)), and are workers that wake up for `fetch`,
+`watch` and `schedule` events (see [Apps as workers](../workers/)). The
+interface only gets new things: apps made today keep working.
 :::
 
 Apps are WebAssembly components. The kernel runs them with
@@ -19,18 +18,20 @@ interfaces in [`wit/fileos.wit`](https://github.com/nmnmcc/fileOS/blob/main/wit/
 
 An app is a component of the `app` world.
 
-| The core gives (imports) | What it does                                                                                         |
-| ------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `fs`                     | `read`, `write`, `append`, `delete`, `list-dir`, on node paths                                       |
-| `kv`                     | A cache on this node only, for indexes that can be made again                                        |
-| `log`                    | Messages for the node's status and log                                                               |
-| `wasi:clocks/wall-clock` | The time, for names that sort by time                                                                |
-| `access`                 | `ask`: ask the person for a file or folder, through the picker; `share`: offer a file to another app |
+| The core gives (imports)  | What it does                                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `fs`                      | `read`, `write`, `append`, `delete`, `list-dir`, on node paths                                       |
+| `kv`                      | A cache on this node only, for indexes that can be made again                                        |
+| `log`                     | Messages for the node's status and log                                                               |
+| `wasi:clocks/wall-clock`  | The time, for names that sort by time                                                                |
+| `access`                  | `ask`: ask the person for a file or folder, through the picker; `share`: offer a file to another app |
+| `wasi:filesystem`         | The app's view as standard files: one preopened directory, `/`, with the same paths as `fs`          |
+| `wasi:cli`, `wasi:random` | What the standard library needs: no arguments, no environment, standard streams that go nowhere      |
 
-| The app gives (exports)             | When the core calls it                       |
-| ----------------------------------- | -------------------------------------------- |
-| `events.on-change`                  | A path that the app watches has changed      |
-| `wasi:http/incoming-handler.handle` | An HTTP request for the app's origin came in |
+| The app gives (exports)             | When the core calls it                                                                 |
+| ----------------------------------- | -------------------------------------------------------------------------------------- |
+| `events.on-change`                  | A path that a watch with no name sees has changed                                      |
+| `wasi:http/incoming-handler.handle` | An HTTP request for the app's origin came in; a schedule; the changes of a named watch |
 
 Every call to `fs` is made with the **app's own key**, which the node makes
 from its own key. Each call into an app has limits on fuel and memory.
@@ -78,6 +79,34 @@ impl Guest for Sizes {
 fileos_app::app::export_app!(Sizes);
 ```
 
+### Files with the standard library
+
+Build the app for `wasm32-wasip2`, and the standard library of the language
+works on the app's view through `wasi:filesystem`. The kernel gives one
+preopened directory, `/`, so `std::fs::read("/photos/a.jpg")` reads the same
+file as `fs::read("/photos/a.jpg")`, and the kernel checks every call in the
+same way:
+
+```rust
+std::fs::write("/photos/cat.png", &bytes)?;      // needs files.create or files.change
+for entry in std::fs::read_dir("/photos")? { /* ... */ }
+std::fs::rename("/photos/cat.png", "/photos/best/cat.png")?; // the file keeps its ID
+std::fs::remove_file("/photos/old.png")?;
+```
+
+- **A write makes a new version when the file is closed or synced**, as the
+  `createWritable` of the browser's File System Access API does. Until then,
+  others see the old version. `File::sync_all` gives the error when the
+  kernel says no; when a file is only closed, the error goes to the log. To
+  get "no" early, the kernel also checks the permission when a file is opened
+  for writing.
+- **A directory is a prefix of names.** `create_dir` says yes and keeps
+  nothing; the directory is there once a file is in it.
+- There are no links, and the kernel sets the times. An open file is kept in
+  memory, up to the memory of one app instance (256 MiB).
+
+The photos app uses `std::fs` for its photos.
+
 ### HTTP
 
 Every app is an HTTP server for its own origin,
@@ -86,8 +115,8 @@ Every app is an HTTP server for its own origin,
 the app, with limits on fuel, memory and time (30 seconds). The kernel takes
 the `cookie`, `authorization` and `fileos-user` headers away from requests,
 puts in `fileos-user` with the DID of the person when someone is signed in, and
-takes `set-cookie` away from responses. An app has no files, sockets or
-outgoing HTTP of its own: only `fs`, `kv` and `log`.
+takes `set-cookie` away from responses. An app has no sockets or outgoing
+HTTP of its own. Its files are its view, through `fs` or `wasi:filesystem`.
 
 The SDK reads the request and writes the response for you:
 
@@ -134,10 +163,18 @@ access = "read"           # a template (read, read-write, manage) or exact
 reason = "reason.photos"  # a key in resources/locales/
 
 [[watch]]                 # the paths that on-change is called for
-path = "/photos"
+path = "/granted"
 filter = ["*.jpg", "*.png"] # optional: names to hear of
 kinds = ["made", "changed", "deleted"] # optional
 recursive = true          # optional: also paths under it (the default)
+
+[[watch]]                 # a named watch: changes come in batches to
+name = "photos"           # POST /.well-known/fileos/watch/photos
+path = "/photos"
+include = "content"       # none, meta or content
+limit = 262144            # with content: the most bytes of one file
+batch = { changes = 50, wait = "100ms" }
+since = "last"            # last (also changes missed while not running) or now
 
 [[schedule]]              # the kernel sends POST /.well-known/fileos/schedule/reindex
 name = "reindex"          # with fileos-event: schedule, once a day
@@ -164,6 +201,6 @@ When an app is installed, its files go into a new space mounted at
 
 Put the crate in `apps/`, with a `<Name>.app/` folder next to its
 `Cargo.toml`. Then run `apps` (`scripts/apps.py`). It builds every crate in
-`apps/` for `wasm32-unknown-unknown`, makes a component of it with
-`wasm-tools component new`, and puts the `.app` folder in `target/apps/`.
+`apps/` for `wasm32-wasip2` (the linker makes the component), checks it with
+`wasm-tools validate`, and puts the `.app` folder in `target/apps/`.
 `fileos app pack` makes an `.app` file of it.

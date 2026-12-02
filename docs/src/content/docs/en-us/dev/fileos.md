@@ -283,11 +283,11 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | The picker, sharing between apps                                  | Yes                                          |
 | Apps as workers: a new instance for each event                    | Yes                                          |
 | Schedules: a request from the kernel to the app                   | Yes                                          |
-| Watch options                                                     | Yes                                          |
+| Watch options: recursive, kinds, filter, include, batch, since    | Yes                                          |
 | Apps that belong to the identity, the same on every node          | Yes                                          |
 | Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-space`, tested in `fileos-sim`) |
 | Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
-| `wasi:filesystem`                                                 | No                                           |
+| `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
 | Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |
 
 ## Costs and open questions
@@ -305,5 +305,5 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 ## Next steps
 
-1. `wasi:filesystem` for apps.
-2. The result of an event and its "done" mark written as one batch.
+1. The result of an event and its "done" mark written as one batch.
+2. Files in chunks through `wasi:filesystem`, with no full copy in memory.
