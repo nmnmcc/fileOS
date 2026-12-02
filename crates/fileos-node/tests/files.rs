@@ -81,9 +81,9 @@ async fn an_app_uses_std_fs_and_the_kernel_checks_it() {
     )
     .await;
     assert_eq!((status, body), (200, png(10, 20)));
-    // std::fs::write gets "no" when it opens the file.
+    // The app gets "no" when it opens the file.
     let (status, body) = request(&node, &photos, "PUT", "/upload/cat.png", &[], png(64, 32)).await;
-    assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
     node.read("/pictures/cat.png").unwrap_err();
     let (status, _) = request(
         &node,
@@ -127,6 +127,34 @@ async fn an_app_uses_std_fs_and_the_kernel_checks_it() {
         (status, &*String::from_utf8_lossy(&body)),
         (200, "indexed 2 files\n")
     );
+
+    // std::fs::rename moves a file away, so it needs the permission to
+    // delete the old name. Without it, nothing changes: not even the file
+    // that the new name would replace.
+    node.put("/pictures/dog.png", &png(1, 1)).unwrap();
+    node.app_grant(
+        "photos",
+        "/pictures",
+        &parse_permissions("read,files.create,files.change").unwrap(),
+        Some("photos"),
+    )
+    .unwrap();
+    let rename = "/photo/rename?path=/photos/cat.png&to=/photos/dog.png";
+    let (status, body) = request(&node, &photos, "POST", rename, &[], vec![]).await;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(node.read("/pictures/cat.png").unwrap(), png(64, 32));
+    assert_eq!(node.read("/pictures/dog.png").unwrap(), png(1, 1));
+    node.app_grant(
+        "photos",
+        "/pictures",
+        &parse_permissions("read-write").unwrap(),
+        Some("photos"),
+    )
+    .unwrap();
+    let (status, body) = request(&node, &photos, "POST", rename, &[], vec![]).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    node.read("/pictures/cat.png").unwrap_err();
+    assert_eq!(node.read("/pictures/dog.png").unwrap(), png(64, 32));
 
     // std::fs::remove_file deletes it, and the app hears of it.
     let (status, _) = request(

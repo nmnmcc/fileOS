@@ -16,6 +16,7 @@
 //! view as `wasi:filesystem`, with the same paths as `fileos:app/fs`.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 
 use fileos_app::app::exports::fileos::app::events::Guest;
 use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
@@ -61,13 +62,24 @@ fn route(req: &Request) -> Response {
         ("DELETE", "/photo") => match photo_path(query) {
             Some(path) => match std::fs::remove_file(&path) {
                 Ok(()) => Response::text(200, "deleted\n"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    Response::text(404, "not found\n")
-                }
-                Err(e) => Response::text(403, format!("not deleted: {e}\n")),
+                Err(e) => failed("not deleted", &e),
             },
             None => Response::text(400, "only photos under /photos or /granted\n"),
         },
+        // Gives a photo a new name: `?path=/photos/a.jpg&to=/photos/b.jpg`.
+        ("POST", "/photo/rename") => {
+            let to = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("to="))
+                .map(|to| format!("path={to}"));
+            match (photo_path(query), to.as_deref().and_then(photo_path)) {
+                (Some(from), Some(to)) => match std::fs::rename(&from, &to) {
+                    Ok(()) => Response::text(200, "renamed\n"),
+                    Err(e) => failed("not renamed", &e),
+                },
+                _ => Response::text(400, "only photos under /photos or /granted\n"),
+            }
+        }
         // Asks the person, through the kernel's picker, for a folder of
         // photos to show. The answer comes as a mount under /granted.
         // Offers one photo to another app that the person picks.
@@ -94,9 +106,16 @@ fn route(req: &Request) -> Response {
         }
         ("PUT", upload) => match upload.strip_prefix("/upload/") {
             Some(name) if valid_name(name) => {
-                match std::fs::write(format!("{ROOT}/{name}"), &req.body) {
+                // `sync_all` gives the errors of the write, which closing
+                // the file does not.
+                let written =
+                    std::fs::File::create(format!("{ROOT}/{name}")).and_then(|mut file| {
+                        file.write_all(&req.body)?;
+                        file.sync_all()
+                    });
+                match written {
                     Ok(()) => Response::text(201, "uploaded\n"),
-                    Err(e) => Response::text(500, format!("not uploaded: {e}\n")),
+                    Err(e) => failed("not uploaded", &e),
                 }
             }
             _ => Response::text(
@@ -105,7 +124,24 @@ fn route(req: &Request) -> Response {
             ),
         },
         ("GET", _) => Response::text(404, "not found\n"),
-        _ => Response::text(405, "only GET, PUT and DELETE\n"),
+        _ => Response::text(405, "only GET, PUT, POST and DELETE\n"),
+    }
+}
+
+/// The answer when a file could not be changed.
+fn failed(what: &str, e: &std::io::Error) -> Response {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => Response::text(404, "not found\n"),
+        ErrorKind::PermissionDenied => Response::text(403, format!("{what}: {e}\n")),
+        // This node cannot write there yet (it waits for the keys of the
+        // space): try again soon.
+        ErrorKind::ResourceBusy => {
+            let mut response = Response::text(503, format!("{what}: {e}\n"));
+            response.headers.push(("retry-after".into(), b"1".to_vec()));
+            response
+        }
+        _ => Response::text(500, format!("{what}: {e}\n")),
     }
 }
 

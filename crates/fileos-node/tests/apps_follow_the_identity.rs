@@ -66,7 +66,8 @@ async fn until_page_has(node: &Node, app: &str, path: &str, text: &str) {
 
 async fn send(node: &Node, app: &str, room: &str, from: &str, text: &str) {
     // A node that just joined gets the keys of the chat space a moment
-    // after it runs the app: until then, the app cannot write.
+    // after it runs the app. Until then the app says 503 with Retry-After,
+    // and nothing else.
     for _ in 0..600 {
         let answer = node
             .http_app(app)
@@ -79,15 +80,21 @@ async fn send(node: &Node, app: &str, room: &str, from: &str, text: &str) {
             )
             .await
             .unwrap();
-        if answer.status == 500 {
+        if answer.status == 503 {
+            assert_eq!(answer.header("retry-after"), Some("1"));
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         }
-        assert_eq!(answer.status, 303);
+        assert_eq!(
+            answer.status,
+            303,
+            "{}",
+            String::from_utf8_lossy(&answer.body)
+        );
         assert_eq!(answer.header("location"), Some(&*format!("/room/{room}")));
         return;
     }
-    panic!("timed out: the message was not sent");
+    panic!("timed out: the node never got the keys of the chat space");
 }
 
 #[tokio::test(flavor = "multi_thread")]

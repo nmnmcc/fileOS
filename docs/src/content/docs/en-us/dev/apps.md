@@ -94,16 +94,27 @@ std::fs::rename("/photos/cat.png", "/photos/best/cat.png")?; // the file keeps i
 std::fs::remove_file("/photos/old.png")?;
 ```
 
-- **A write makes a new version when the file is closed or synced**, as the
-  `createWritable` of the browser's File System Access API does. Until then,
-  others see the old version. `File::sync_all` gives the error when the
-  kernel says no; when a file is only closed, the error goes to the log. To
-  get "no" early, the kernel also checks the permission when a file is opened
-  for writing.
+- **A write makes a new version when the app closes the file or syncs it**,
+  as the `createWritable` of the browser's File System Access API does. Until
+  then, others see the old version. When the instance stops first (a trap, or
+  no more fuel or time), the changes are dropped: no file is left half
+  written.
+- **Errors.** When a file is opened for writing, the kernel checks the
+  permission and that the node can write there now, so most errors come
+  early. Closing a file gives no errors (the error goes to the log), so call
+  `File::sync_all` to be sure, as the photos and chat apps do. "Permission
+  denied" is a "no" from the kernel. "Resource busy" says that the node cannot
+  write there yet, because the keys of the space are not here yet: try again
+  soon (an HTTP app can answer 503 with `Retry-After`).
+- **`rename`** keeps the file's ID. It needs the permission to delete the old
+  name, and to make the new one (and to delete a file that is there). The
+  kernel checks all of them first, so a rename that may not happen changes
+  nothing.
 - **A directory is a prefix of names.** `create_dir` says yes and keeps
   nothing; the directory is there once a file is in it.
 - There are no links, and the kernel sets the times. An open file is kept in
-  memory, up to the memory of one app instance (256 MiB).
+  memory. The open files of one instance keep at most 256 MiB, all together
+  (one handle, one copy), and an instance has at most 256 files open.
 
 The photos app uses `std::fs` for its photos.
 

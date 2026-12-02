@@ -500,7 +500,7 @@ impl From<Error> for FsError {
         } else if error.is_invalid() {
             Self::Invalid(error.to_string())
         } else {
-            Self::Unavailable("the file system could not finish the request".into())
+            Self::Unavailable(error.to_string())
         }
     }
 }
@@ -536,6 +536,16 @@ pub trait AppHost: Send + Sync {
     ///
     /// See [`FsError`].
     fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError>;
+    /// The same as [`write`](Self::write), from bytes that the caller keeps.
+    /// The default makes a copy; a host that can write from a slice gives
+    /// its own, so a large file is not kept two times.
+    ///
+    /// # Errors
+    ///
+    /// See [`FsError`].
+    fn write_bytes(&self, app: &str, path: &str, data: &[u8]) -> Result<(), FsError> {
+        self.write(app, path, data.to_vec())
+    }
     /// # Errors
     ///
     /// See [`FsError`].
@@ -648,6 +658,7 @@ struct AppCtx {
     app: String,
     host: Host,
     host_workers: Arc<tokio::sync::Semaphore>,
+    files: Arc<files::Files>,
     limits: StoreLimits,
     table: ResourceTable,
     wasi: WasiCtx,
@@ -687,6 +698,10 @@ impl AppCtx {
         Self {
             app: app.to_string(),
             host,
+            files: Arc::new(files::Files::new(
+                Arc::clone(&host_workers),
+                files::MAX_HELD,
+            )),
             host_workers,
             limits: StoreLimitsBuilder::new().memory_size(APP_MEMORY).build(),
             table: ResourceTable::new(),
@@ -700,6 +715,14 @@ impl AppCtx {
             http: WasiHttpCtx::new(),
             hooks: NoOutgoingHttp,
         }
+    }
+}
+
+impl Drop for AppCtx {
+    fn drop(&mut self) {
+        // The instance stopped: the resources of the app go next, and files
+        // that it did not close are not written.
+        self.files.stop();
     }
 }
 

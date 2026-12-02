@@ -387,6 +387,21 @@ impl Node {
         Ok((content, Some(wrapped), pieces))
     }
 
+    /// Says if [`seal`](Self::seal) can make content for a file named `name`
+    /// now: the space is here and, when it is encrypted, this node has the
+    /// key of the prefix that the name is in.
+    pub fn can_seal(&self, space: Hash, name: &str) -> bool {
+        let Some(s) = self.spaces.get(&space) else {
+            return false;
+        };
+        let Some(epoch) = s.epoch() else {
+            return true;
+        };
+        self.keyring(space)
+            .prefix(epoch, &crypto::parent(name))
+            .is_some()
+    }
+
     /// The bytes of `version` of `file`, if this node can open them and all
     /// of the content is here.
     pub fn open(

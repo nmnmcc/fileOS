@@ -12,18 +12,26 @@
 //!   is not kept: making one only says yes.
 //! - An open file keeps its bytes here. A write changes them here, and the
 //!   file gets its new version, as one write to the kernel, when the app
-//!   syncs it or when the last handle to it goes away. Others see the old
-//!   version until then, as with the `createWritable` of the browser's File
-//!   System Access API.
+//!   syncs it or closes the last handle to it. Others see the old version
+//!   until then, as with the `createWritable` of the browser's File System
+//!   Access API. When the instance stops before that (a trap, no more fuel,
+//!   or no more time), the changes are dropped: no half-written file is
+//!   kept. Errors of a write at close are only logged, as closing a file
+//!   gives no errors; an app that must know calls `sync` (`File::sync_all`).
+//! - The open files of one instance keep at most [`MAX_HELD`] bytes here,
+//!   and an instance has at most [`MAX_OPEN`] files open.
 //! - There are no links, and times are set by the kernel.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
+use tokio::sync::Semaphore;
 use wasmtime::component::Resource;
-use wasmtime_wasi::p2::pipe::MemoryInputPipe;
-use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, OutputStream, Pollable, StreamResult};
+use wasmtime_wasi::p2::{
+    DynInputStream, DynOutputStream, InputStream, OutputStream, Pollable, StreamError, StreamResult,
+};
 
 use crate::bindings::app::wasi::clocks::wall_clock::Datetime;
 use crate::bindings::app::wasi::filesystem::{preopens, types};
@@ -33,9 +41,16 @@ use types::{
     MetadataHashValue, NewTimestamp, OpenFlags, PathFlags,
 };
 
-/// The largest file that an app may make through `wasi:filesystem`: the
+/// The largest file that an app may open through `wasi:filesystem`: the
 /// memory of one app instance.
 const MAX_FILE: u64 = APP_MEMORY as u64;
+
+/// The most bytes that the open files of one app instance keep here, all
+/// together: the memory of one app instance.
+pub(crate) const MAX_HELD: u64 = APP_MEMORY as u64;
+
+/// The most files that one app instance may have open at a time.
+pub(crate) const MAX_OPEN: usize = 256;
 
 /// What a `wasi:filesystem` descriptor is.
 pub enum Descriptor {
@@ -52,12 +67,91 @@ pub enum Descriptor {
 /// The names in a directory, for `read-directory`.
 pub struct Entries(VecDeque<DirectoryEntry>);
 
-/// A file that an app has open. The last handle to go away writes it, if it
-/// changed.
+/// The open files of one app instance: the bytes they keep here, how many
+/// there are, and whether the instance is going away.
+pub(crate) struct Files {
+    /// The bytes kept, and the files open.
+    count: Mutex<(u64, usize)>,
+    limit: u64,
+    /// Set when the instance goes away: its files are not written then.
+    gone: AtomicBool,
+    /// The same limit as other calls of apps to the host.
+    workers: Arc<Semaphore>,
+}
+
+impl Files {
+    pub(crate) fn new(workers: Arc<Semaphore>, limit: u64) -> Self {
+        Self {
+            count: Mutex::new((0, 0)),
+            limit,
+            gone: AtomicBool::new(false),
+            workers,
+        }
+    }
+
+    /// The instance goes away: what its files changed is not written.
+    pub(crate) fn stop(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+
+    fn count(&self) -> MutexGuard<'_, (u64, usize)> {
+        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reserve(&self, more: u64) -> Result<(), ErrorCode> {
+        let mut count = self.count();
+        count.0 = count
+            .0
+            .checked_add(more)
+            .filter(|held| *held <= self.limit)
+            .ok_or(ErrorCode::InsufficientMemory)?;
+        Ok(())
+    }
+
+    fn release(&self, less: u64) {
+        let mut count = self.count();
+        count.0 = count.0.saturating_sub(less);
+    }
+
+    fn opened(&self) -> Result<(), ErrorCode> {
+        let mut count = self.count();
+        if count.1 >= MAX_OPEN {
+            return Err(ErrorCode::InsufficientMemory);
+        }
+        count.1 += 1;
+        Ok(())
+    }
+
+    fn closed(&self, held: u64) {
+        let mut count = self.count();
+        count.0 = count.0.saturating_sub(held);
+        count.1 = count.1.saturating_sub(1);
+    }
+
+    /// Runs a call to the host, which may wait for the disk or for the
+    /// node's lock. On a Tokio runtime with many threads, other work goes on
+    /// in the meantime, and the call waits for one of the workers of the
+    /// host, as other calls of apps do.
+    pub(crate) fn call<T>(&self, call: impl FnOnce() -> T) -> T {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| {
+                    let _worker = handle.block_on(self.workers.acquire());
+                    call()
+                })
+            }
+            _ => call(),
+        }
+    }
+}
+
+/// A file that an app has open. The last handle that the app closes writes
+/// it, if it changed.
 pub struct OpenFile {
     path: String,
     app: String,
     host: Host,
+    files: Arc<Files>,
     state: Mutex<FileState>,
 }
 
@@ -67,17 +161,38 @@ struct FileState {
     data: Option<Vec<u8>>,
     /// True when the bytes changed after the last write to the kernel.
     dirty: bool,
+    /// The bytes counted for this file in [`Files`].
+    held: u64,
 }
 
-/// Runs a call to the host, which may wait for the disk or for the node's
-/// lock. On a Tokio runtime with many threads, other work goes on in the
-/// meantime.
-fn blocking<T>(call: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(call)
+impl FileState {
+    /// Counts `bytes` for this file, if the instance may keep them.
+    fn hold(&mut self, files: &Files, bytes: u64) -> Result<(), ErrorCode> {
+        if bytes > self.held {
+            files.reserve(bytes - self.held)?;
+        } else {
+            files.release(self.held - bytes);
         }
-        _ => call(),
+        self.held = bytes;
+        Ok(())
+    }
+
+    /// Makes room for `len` bytes, counted before they are taken.
+    fn grow(&mut self, files: &Files, len: u64) -> Result<&mut Vec<u8>, ErrorCode> {
+        let data = self.data.get_or_insert_with(Vec::new);
+        let capacity = data.capacity() as u64;
+        if len > capacity {
+            // Room for more, so that many small writes do not copy the
+            // bytes each time; just the bytes needed when there is no more.
+            let more = len.max(capacity.saturating_mul(2)).min(MAX_FILE);
+            if self.hold(files, more).is_err() {
+                self.hold(files, len)?;
+            }
+            let data = self.data.get_or_insert_with(Vec::new);
+            let want = usize::try_from(self.held).unwrap_or(usize::MAX);
+            data.reserve_exact(want.saturating_sub(data.len()));
+        }
+        Ok(self.data.get_or_insert_with(Vec::new))
     }
 }
 
@@ -86,7 +201,8 @@ fn code(error: FsError) -> ErrorCode {
         FsError::Denied(_) => ErrorCode::Access,
         FsError::NotFound => ErrorCode::NoEntry,
         FsError::Invalid(_) => ErrorCode::Invalid,
-        FsError::Unavailable(_) => ErrorCode::Io,
+        // Not now: the space or its key is not on this node yet.
+        FsError::Unavailable(_) => ErrorCode::Busy,
     }
 }
 
@@ -99,30 +215,55 @@ impl OpenFile {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `f` on the bytes of the file. They are read from the kernel the
-    /// first time.
-    fn with<T>(&self, f: impl FnOnce(&mut Vec<u8>, &mut bool) -> T) -> Result<T, ErrorCode> {
+    /// Runs `f` on the state of the file, with its bytes. They are read from
+    /// the kernel the first time.
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&mut FileState, &Files) -> Result<T, ErrorCode>,
+    ) -> Result<T, ErrorCode> {
         let mut state = self.state();
         if state.data.is_none() {
-            let bytes = match blocking(|| self.host().read(&self.app, &self.path)) {
-                Ok(bytes) => bytes,
-                Err(FsError::NotFound) => Vec::new(),
+            let size = match self.files.call(|| self.host().stat(&self.app, &self.path)) {
+                Ok(Stat::File(meta)) => meta.size,
+                Ok(Stat::Directory) => return Err(ErrorCode::IsDirectory),
+                Err(FsError::NotFound) => 0,
                 Err(e) => return Err(code(e)),
             };
+            if size > MAX_FILE {
+                return Err(ErrorCode::FileTooLarge);
+            }
+            state.hold(&self.files, size)?;
+            let bytes = match self.files.call(|| self.host().read(&self.app, &self.path)) {
+                Ok(bytes) => bytes,
+                Err(FsError::NotFound) => Vec::new(),
+                Err(e) => {
+                    state.hold(&self.files, 0)?;
+                    return Err(code(e));
+                }
+            };
+            // The file may have changed after `stat`.
+            if let Err(e) = state.hold(&self.files, bytes.capacity() as u64) {
+                state.hold(&self.files, 0)?;
+                return Err(e);
+            }
             state.data = Some(bytes);
         }
-        let FileState { data, dirty } = &mut *state;
-        Ok(f(data.get_or_insert_with(Vec::new), dirty))
+        f(&mut state, &self.files)
+    }
+
+    fn len(&self) -> Result<u64, ErrorCode> {
+        self.with(|state, _| Ok(state.data.as_ref().map_or(0, |d| d.len() as u64)))
     }
 
     /// Writes the file to the kernel, if it changed.
-    fn flush(&self) -> Result<(), FsError> {
+    fn commit(&self) -> Result<(), FsError> {
         let mut state = self.state();
         if !state.dirty {
             return Ok(());
         }
-        let data = state.data.clone().unwrap_or_default();
-        blocking(|| self.host().write(&self.app, &self.path, data))?;
+        let data = state.data.as_deref().unwrap_or_default();
+        self.files
+            .call(|| self.host().write_bytes(&self.app, &self.path, data))?;
         state.dirty = false;
         Ok(())
     }
@@ -134,23 +275,84 @@ impl OpenFile {
             .checked_add(bytes.len() as u64)
             .filter(|end| *end <= MAX_FILE)
             .ok_or(ErrorCode::FileTooLarge)?;
-        self.with(|data, dirty| {
+        self.with(|state, files| {
+            let data = state.grow(files, end)?;
             let (offset, end) = (offset as usize, end as usize);
             if data.len() < end {
                 data.resize(end, 0);
             }
             data[offset..end].copy_from_slice(bytes);
-            *dirty = true;
+            state.dirty = true;
+            Ok(())
+        })
+    }
+
+    /// Makes the file `size` bytes long.
+    fn resize(&self, size: u64) -> Result<(), ErrorCode> {
+        if size > MAX_FILE {
+            return Err(ErrorCode::FileTooLarge);
+        }
+        self.with(|state, files| {
+            let data = state.grow(files, size)?;
+            data.resize(usize::try_from(size).unwrap_or(usize::MAX), 0);
+            // A file made much shorter gives its room back.
+            let shrink = data.capacity() as u64 > size.saturating_mul(2);
+            if shrink {
+                data.shrink_to_fit();
+            }
+            let capacity = data.capacity() as u64;
+            if shrink {
+                state.hold(files, capacity)?;
+            }
+            state.dirty = true;
+            Ok(())
+        })
+    }
+
+    /// Up to `length` bytes at `offset`, and whether they reach the end.
+    fn get(&self, offset: u64, length: u64) -> Result<(Vec<u8>, bool), ErrorCode> {
+        self.with(|state, _| {
+            let data = state.data.as_deref().unwrap_or_default();
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(data.len());
+            let end = start
+                .saturating_add(usize::try_from(length).unwrap_or(usize::MAX))
+                .min(data.len());
+            Ok((data[start..end].to_vec(), end == data.len()))
         })
     }
 }
 
 impl Drop for OpenFile {
     fn drop(&mut self) {
-        if let Err(e) = self.flush() {
+        // Closed by the app: written. Dropped because the instance stopped:
+        // the changes go, as the app did not finish them.
+        if !self.files.gone.load(Ordering::SeqCst)
+            && let Err(e) = self.commit()
+        {
             let message = format!("{} was not written: {e}", self.path);
-            blocking(|| self.host().log(&self.app, &message));
+            self.files.call(|| self.host().log(&self.app, &message));
         }
+        let held = self.state().held;
+        self.files.closed(held);
+    }
+}
+
+/// A stream that reads an open file, a part at a time.
+struct Reader {
+    file: Arc<OpenFile>,
+    at: u64,
+}
+
+impl InputStream for Reader {
+    fn read(&mut self, size: usize) -> StreamResult<Bytes> {
+        let (bytes, end) = self.file.get(self.at, size as u64).map_err(failed)?;
+        if bytes.is_empty() && end && size > 0 {
+            return Err(StreamError::Closed);
+        }
+        self.at += bytes.len() as u64;
+        Ok(Bytes::from(bytes))
     }
 }
 
@@ -165,10 +367,7 @@ impl OutputStream for Writer {
     fn write(&mut self, bytes: Bytes) -> StreamResult<()> {
         let at = match self.at {
             Some(at) => at,
-            None => self
-                .file
-                .with(|data, _| data.len() as u64)
-                .map_err(failed)?,
+            None => self.file.len().map_err(failed)?,
         };
         self.file.put(at, &bytes).map_err(failed)?;
         if let Some(next) = &mut self.at {
@@ -186,18 +385,27 @@ impl OutputStream for Writer {
     }
 }
 
-impl Pollable for Writer {
-    fn ready<'a, 'b>(&'a mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'b>>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(std::future::ready(()))
-    }
+/// Files are here, so their streams are always ready.
+macro_rules! always_ready {
+    ($($t:ty),*) => {$(
+        impl Pollable for $t {
+            fn ready<'a, 'b>(
+                &'a mut self,
+            ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'b>>
+            where
+                'a: 'b,
+                Self: 'b,
+            {
+                Box::pin(std::future::ready(()))
+            }
+        }
+    )*};
 }
 
-fn failed(code: ErrorCode) -> wasmtime_wasi::p2::StreamError {
-    wasmtime_wasi::p2::StreamError::LastOperationFailed(wasmtime::Error::msg(format!("{code:?}")))
+always_ready!(Reader, Writer);
+
+fn failed(code: ErrorCode) -> StreamError {
+    StreamError::LastOperationFailed(wasmtime::Error::msg(format!("{code:?}")))
 }
 
 /// The path of `path`, relative to the directory `base`, in the view. A
@@ -267,7 +475,9 @@ fn hash_of(path: &str) -> MetadataHashValue {
 
 impl AppCtx {
     fn stat_path(&self, path: &str) -> Result<Stat, ErrorCode> {
-        blocking(|| self.host.0.stat(&self.app, path)).map_err(code)
+        self.files
+            .call(|| self.host.0.stat(&self.app, path))
+            .map_err(code)
     }
 
     fn descriptor(&self, d: &Resource<Descriptor>) -> Result<&Descriptor, ErrorCode> {
@@ -318,13 +528,7 @@ impl types::HostDescriptor for AppCtx {
         offset: Filesize,
     ) -> Result<Resource<DynInputStream>, ErrorCode> {
         let file = self.file(&self_, false)?;
-        let bytes = file.with(|data, _| {
-            let start = usize::try_from(offset)
-                .unwrap_or(usize::MAX)
-                .min(data.len());
-            Bytes::copy_from_slice(&data[start..])
-        })?;
-        let stream: DynInputStream = Box::new(MemoryInputPipe::new(bytes));
+        let stream: DynInputStream = Box::new(Reader { file, at: offset });
         self.table.push(stream).map_err(|_e| ErrorCode::Io)
     }
 
@@ -388,13 +592,7 @@ impl types::HostDescriptor for AppCtx {
     }
 
     fn set_size(&mut self, self_: Resource<Descriptor>, size: Filesize) -> Result<(), ErrorCode> {
-        if size > MAX_FILE {
-            return Err(ErrorCode::FileTooLarge);
-        }
-        self.file(&self_, true)?.with(|data, dirty| {
-            data.resize(usize::try_from(size).unwrap_or(usize::MAX), 0);
-            *dirty = true;
-        })
+        self.file(&self_, true)?.resize(size)
     }
 
     fn set_times(
@@ -412,15 +610,7 @@ impl types::HostDescriptor for AppCtx {
         length: Filesize,
         offset: Filesize,
     ) -> Result<(Vec<u8>, bool), ErrorCode> {
-        self.file(&self_, false)?.with(|data, _| {
-            let start = usize::try_from(offset)
-                .unwrap_or(usize::MAX)
-                .min(data.len());
-            let end = start
-                .saturating_add(usize::try_from(length).unwrap_or(usize::MAX))
-                .min(data.len());
-            (data[start..end].to_vec(), end == data.len())
-        })
+        self.file(&self_, false)?.get(offset, length)
     }
 
     fn write(
@@ -438,7 +628,10 @@ impl types::HostDescriptor for AppCtx {
         self_: Resource<Descriptor>,
     ) -> Result<Resource<Entries>, ErrorCode> {
         let dir = self.dir(&self_)?;
-        let names = blocking(|| self.host.0.list(&self.app, &dir)).map_err(code)?;
+        let names = self
+            .files
+            .call(|| self.host.0.list(&self.app, &dir))
+            .map_err(code)?;
         let mut entries = VecDeque::new();
         for name in names {
             let path = join(&dir, &name)?;
@@ -457,7 +650,7 @@ impl types::HostDescriptor for AppCtx {
     fn sync(&mut self, self_: Resource<Descriptor>) -> Result<(), ErrorCode> {
         match self.descriptor(&self_)? {
             Descriptor::Directory(_) => Ok(()),
-            Descriptor::File { file, .. } => file.flush().map_err(code),
+            Descriptor::File { file, .. } => file.commit().map_err(code),
         }
     }
 
@@ -471,9 +664,10 @@ impl types::HostDescriptor for AppCtx {
             Ok(_) => Err(ErrorCode::Exist),
             // A directory is only a prefix of names: there is nothing to
             // keep until a file is made in it.
-            Err(ErrorCode::NoEntry) => {
-                blocking(|| self.host.0.check_write(&self.app, &format!("{path}/."))).map_err(code)
-            }
+            Err(ErrorCode::NoEntry) => self
+                .files
+                .call(|| self.host.0.check_write(&self.app, &format!("{path}/.")))
+                .map_err(code),
             Err(e) => Err(e),
         }
     }
@@ -575,7 +769,9 @@ impl types::HostDescriptor for AppCtx {
             stat => {
                 let made = stat.is_none();
                 if write || made || truncate {
-                    blocking(|| self.host.0.check_write(&self.app, &path)).map_err(code)?;
+                    self.files
+                        .call(|| self.host.0.check_write(&self.app, &path))
+                        .map_err(code)?;
                 }
                 // A new or emptied file is written when it is closed, even
                 // with no bytes in it.
@@ -583,15 +779,18 @@ impl types::HostDescriptor for AppCtx {
                     FileState {
                         data: Some(Vec::new()),
                         dirty: true,
+                        held: 0,
                     }
                 } else {
                     FileState::default()
                 };
+                self.files.opened()?;
                 Descriptor::File {
                     file: Arc::new(OpenFile {
                         path,
                         app: self.app.clone(),
                         host: self.host.clone(),
+                        files: Arc::clone(&self.files),
                         state: Mutex::new(state),
                     }),
                     read: flags.contains(DescriptorFlags::READ) || !write,
@@ -622,7 +821,10 @@ impl types::HostDescriptor for AppCtx {
         match self.stat_path(&path)? {
             Stat::File(_) => Err(ErrorCode::NotDirectory),
             Stat::Directory => {
-                let names = blocking(|| self.host.0.list(&self.app, &path)).map_err(code)?;
+                let names = self
+                    .files
+                    .call(|| self.host.0.list(&self.app, &path))
+                    .map_err(code)?;
                 if names.is_empty() {
                     Ok(())
                 } else {
@@ -643,7 +845,10 @@ impl types::HostDescriptor for AppCtx {
         let to = join(&self.dir(&new_descriptor)?, &new_path)?;
         match self.stat_path(&from)? {
             Stat::Directory => Err(ErrorCode::Unsupported),
-            Stat::File(_) => blocking(|| self.host.0.rename(&self.app, &from, &to)).map_err(code),
+            Stat::File(_) => self
+                .files
+                .call(|| self.host.0.rename(&self.app, &from, &to))
+                .map_err(code),
         }
     }
 
@@ -664,7 +869,10 @@ impl types::HostDescriptor for AppCtx {
         let path = join(&self.dir(&self_)?, &path)?;
         match self.stat_path(&path)? {
             Stat::Directory => Err(ErrorCode::IsDirectory),
-            Stat::File(_) => blocking(|| self.host.0.delete(&self.app, &path)).map_err(code),
+            Stat::File(_) => self
+                .files
+                .call(|| self.host.0.delete(&self.app, &path))
+                .map_err(code),
         }
     }
 
@@ -734,7 +942,7 @@ mod tests {
 
     use wasmtime::component::Resource;
 
-    use super::join;
+    use super::{Files, MAX_OPEN, join};
     use crate::bindings::app::wasi::filesystem::preopens::Host as _;
     use crate::bindings::app::wasi::filesystem::types::{
         DescriptorFlags, DescriptorType, ErrorCode, HostDescriptor, HostDirectoryEntryStream as _,
@@ -963,5 +1171,93 @@ mod tests {
         let file = open(&mut ctx, root, "ro/a.txt", OpenFlags::empty(), false).unwrap();
         assert_eq!(ctx.read(at(file), 10, 0).unwrap(), (b"old".to_vec(), true));
         assert_eq!(memory.files.lock().unwrap()["/ro/a.txt"], b"old");
+    }
+
+    #[test]
+    fn a_file_that_the_app_did_not_close_is_not_written() {
+        let memory = Arc::new(Memory::default());
+        memory
+            .files
+            .lock()
+            .unwrap()
+            .insert("/a.txt".into(), b"old".to_vec());
+        let (mut ctx, root) = ctx(&memory);
+        let emptied = open(&mut ctx, root, "a.txt", OpenFlags::TRUNCATE, true).unwrap();
+        let made = open(&mut ctx, root, "b.txt", OpenFlags::CREATE, true).unwrap();
+        ctx.write(at(emptied), b"half".to_vec(), 0).unwrap();
+        ctx.write(at(made), b"half".to_vec(), 0).unwrap();
+        // The instance stops (a trap, no more fuel or time) with the files
+        // open: nothing half-written is kept.
+        drop(ctx);
+        assert_eq!(*memory.writes.lock().unwrap(), 0);
+        assert_eq!(
+            memory.files.lock().unwrap().clone(),
+            BTreeMap::from([("/a.txt".to_string(), b"old".to_vec())])
+        );
+    }
+
+    #[test]
+    fn open_files_keep_a_limited_number_of_bytes() {
+        let memory = Arc::new(Memory::default());
+        memory
+            .files
+            .lock()
+            .unwrap()
+            .insert("/big".into(), vec![7; 600]);
+        let (mut ctx, root) = ctx(&memory);
+        ctx.files = Arc::new(Files::new(Arc::new(tokio::sync::Semaphore::new(1)), 1000));
+
+        // Each handle keeps its own bytes, and they are counted together.
+        let first = open(&mut ctx, root, "big", OpenFlags::empty(), false).unwrap();
+        assert_eq!(ctx.read(at(first), 1, 0).unwrap().0, [7]);
+        let second = open(&mut ctx, root, "big", OpenFlags::empty(), false).unwrap();
+        assert_eq!(
+            ctx.read(at(second), 1, 0).unwrap_err(),
+            ErrorCode::InsufficientMemory
+        );
+        let new = open(&mut ctx, root, "new", OpenFlags::CREATE, true).unwrap();
+        assert_eq!(
+            ctx.set_size(at(new), 500).unwrap_err(),
+            ErrorCode::InsufficientMemory
+        );
+        ctx.set_size(at(new), 300).unwrap();
+        // Closing a file gives its bytes back.
+        HostDescriptor::drop(&mut ctx, Resource::new_own(first)).unwrap();
+        assert_eq!(ctx.read(at(second), 1, 0).unwrap().0, [7]);
+        assert_eq!(
+            ctx.set_size(at(new), u64::MAX).unwrap_err(),
+            ErrorCode::FileTooLarge
+        );
+
+        // And there is a limit on the files open at a time.
+        let mut open_files = vec![second, new];
+        while open_files.len() < MAX_OPEN {
+            open_files.push(open(&mut ctx, root, "big", OpenFlags::empty(), false).unwrap());
+        }
+        assert_eq!(
+            open(&mut ctx, root, "big", OpenFlags::empty(), false).unwrap_err(),
+            ErrorCode::InsufficientMemory
+        );
+        HostDescriptor::drop(&mut ctx, Resource::new_own(open_files[2])).unwrap();
+        open(&mut ctx, root, "big", OpenFlags::empty(), false).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_read_as_a_stream_a_part_at_a_time() {
+        use wasmtime_wasi::p2::StreamError;
+
+        let memory = Arc::new(Memory::default());
+        memory
+            .files
+            .lock()
+            .unwrap()
+            .insert("/a.txt".into(), b"hello world".to_vec());
+        let (mut ctx, root) = ctx(&memory);
+        let file = open(&mut ctx, root, "a.txt", OpenFlags::empty(), false).unwrap();
+        let stream = ctx.read_via_stream(at(file), 6).unwrap();
+        let stream = ctx.table.get_mut(&stream).unwrap();
+        assert_eq!(&*stream.read(3).unwrap(), b"wor");
+        assert_eq!(&*stream.read(100).unwrap(), b"ld");
+        assert!(matches!(stream.read(100), Err(StreamError::Closed)));
     }
 }

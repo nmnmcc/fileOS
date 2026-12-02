@@ -509,6 +509,29 @@ fn a_reader_whose_access_is_taken_back_cannot_read_what_comes_after() {
 }
 
 #[test]
+fn a_node_knows_before_it_writes_if_it_has_the_key() {
+    let mut world = World::default();
+    let (ming, relay) = (world.add(1), world.add(2));
+    let space = world.create(ming);
+    world
+        .give(ming, space, relay, &[DataKeep, FilesCreate], all())
+        .unwrap();
+    world.put(ming, space, "a", b"x").unwrap();
+    world.connect(ming, relay);
+    world.follow(relay, space);
+    // The relay keeps the space, but it is no reader, so it gets no keys:
+    // a write there would fail, and the node can say so first.
+    assert!(world.space(relay, space).is_some());
+    assert!(world.nodes[ming].node.can_seal(space, "b"));
+    assert!(!world.nodes[relay].node.can_seal(space, "b"));
+    assert!(
+        !world.nodes[relay]
+            .node
+            .can_seal(fileos_core::Hash::of(b"x"), "b")
+    );
+}
+
+#[test]
 fn a_member_of_a_group_gets_the_keys_of_the_group() {
     let mut world = World::default();
     let (ming, mom) = (world.add(1), world.add(2));

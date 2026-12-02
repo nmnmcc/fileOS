@@ -816,26 +816,53 @@ impl Inner {
         Ok(Stat::Directory)
     }
 
-    /// Says if an app may write a file at a path in its view.
+    /// Says if an app may write a file at a path in its view, and if this
+    /// node can write it now.
     fn check_write_app(&self, app: &str, path: &str) -> Result<(), FsError> {
         let key = self.app_key(app).public();
         let (space, name) = self.resolve_app(app, path)?;
+        let permission = if self
+            .node
+            .space(space)
+            .is_some_and(|s| !s.find(&name).is_empty())
+        {
+            Permission::FilesChange
+        } else {
+            Permission::FilesCreate
+        };
+        self.check_app(key, space, &name, path, permission)
+    }
+
+    /// Says if `key` has `permission` on `name`, and, for a permission to
+    /// write, if this node can write there now: the space is here and the
+    /// node has its key.
+    fn check_app(
+        &self,
+        key: PublicKey,
+        space: Hash,
+        name: &str,
+        path: &str,
+        permission: Permission,
+    ) -> Result<(), FsError> {
         let s = self
             .node
             .space(space)
             .ok_or_else(|| FsError::Unavailable(format!("the space of {path} is not here yet")))?;
-        let permission = if s.find(&name).is_empty() {
-            Permission::FilesCreate
-        } else {
-            Permission::FilesChange
-        };
-        if Self::may(s, key, permission, &name) {
-            Ok(())
-        } else {
-            Err(FsError::Denied(format!(
-                "{key} may not write {path} (it needs {permission:?})"
-            )))
+        if !Self::may(s, key, permission, name) {
+            return Err(FsError::Denied(format!(
+                "{key} may not do this to {path} (it needs {permission:?})"
+            )));
         }
+        let writes = matches!(
+            permission,
+            Permission::FilesCreate | Permission::FilesChange
+        );
+        if writes && !self.node.can_seal(space, name) {
+            return Err(FsError::Unavailable(format!(
+                "this node has no key for {path} yet: try again soon"
+            )));
+        }
+        Ok(())
     }
 
     /// The paths in the view of an app where a name of a space is seen.
@@ -993,26 +1020,52 @@ impl AppHost for Host {
             .unwrap_or_else(Host::stopped)
     }
 
+    fn write_bytes(&self, app: &str, path: &str, data: &[u8]) -> Result<(), FsError> {
+        self.with(|inner, changed| {
+            let key = inner.app_key(app);
+            let (space, name) = inner.resolve_app(app, path)?;
+            inner
+                .put_name(Some(&key), space, &name, data, changed)
+                .map_err(FsError::from)
+        })
+        .unwrap_or_else(Host::stopped)
+    }
+
     fn rename(&self, app: &str, from: &str, to: &str) -> Result<(), FsError> {
         self.with(|inner, changed| {
             let key = inner.app_key(app);
+            let who = key.public();
             let (old_space, old_name) = inner.resolve_app(app, from)?;
             let (space, name) = inner.resolve_app(app, to)?;
-            let bytes = inner.read_in(key.public(), old_space, &old_name)?;
-            if old_space != space {
-                // Another space: a copy, then the old name goes.
-                inner.put_name(Some(&key), space, &name, &bytes, changed)?;
-                return Ok(inner.delete_name(Some(&key), old_space, &old_name, changed)?);
+            if (old_space, &old_name) == (space, &name) {
+                return inner.stat_app(app, from).map(drop);
             }
-            if old_name == name {
-                return Ok(());
-            }
-            // A file at the new name is replaced.
+            let bytes = inner.read_in(who, old_space, &old_name)?;
             let there = inner
                 .node
                 .space(space)
                 .is_some_and(|s| !s.find(&name).is_empty());
+            // Everything is checked before anything is written, so that a
+            // rename that may not happen changes nothing. The old name goes,
+            // so the app needs the permission to delete it.
+            inner.check_app(who, old_space, &old_name, from, Permission::FilesDelete)?;
+            if old_space != space {
+                // Another space: a copy, then the old name goes.
+                let permission = if there {
+                    Permission::FilesChange
+                } else {
+                    Permission::FilesCreate
+                };
+                inner.check_app(who, space, &name, to, permission)?;
+                inner.put_name(Some(&key), space, &name, &bytes, changed)?;
+                return Ok(inner.delete_name(Some(&key), old_space, &old_name, changed)?);
+            }
+            // In one space the file keeps its ID: a change of its name.
+            inner.check_app(who, space, &old_name, from, Permission::FilesChange)?;
+            inner.check_app(who, space, &name, to, Permission::FilesCreate)?;
             if there {
+                // A file at the new name is replaced.
+                inner.check_app(who, space, &name, to, Permission::FilesDelete)?;
                 inner.delete_name(Some(&key), space, &name, changed)?;
             }
             Ok(inner.rename_name(Some(&key), space, &old_name, &name, &bytes, changed)?)
