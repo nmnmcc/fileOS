@@ -13,6 +13,7 @@
 //! - [`content`]: content in chunks, cut at points the content picks.
 //! - [`Space`] gives the state that comes from its entries.
 //! - [`Node`] moves entries and content between nodes.
+//! - [`work`]: which node handles each event of an app, with fallback.
 //!
 //! This crate is portable: no threads, files, sockets or clocks.
 
@@ -21,6 +22,7 @@ pub mod crypto;
 mod entry;
 mod space;
 mod sync;
+pub mod work;
 
 #[doc(inline)]
 pub use entry::{

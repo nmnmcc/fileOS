@@ -126,7 +126,7 @@ taken back.
 An app comes as an `.app` file, such as `Photos.app`. Install one with
 `fileos app install Photos.app`. When you install it, your node gives the app only
 the access that its manifest asks for. `fileos app install` prints the address
-of the app, such as `http://photos-…localhost:7341/`; open it in a browser.
+of the app, such as `http://photos.localhost:7341/`; open it in a browser.
 The `fileos` command is for the kernel only: what an app does, you see in the
 app.
 
@@ -146,6 +146,22 @@ An app can also ask you for something, such as a folder of photos to show.
 gives it, and `fileos app refuse <id>` says no. When an app offers a file to
 another app (such as a photo to the chat app), answer with the app:
 `fileos app answer <id> chat`. That app gets that one file only.
+
+An app installed on one of your nodes runs on all of them. You can say which
+nodes do its work, for each kind of event: `fetch` (a page or request),
+`change` (a file it watches) and `schedule`. The first node in the list that
+is online does the work; when it does not, the next one does.
+
+| Command                                         | What it does                                           |
+| ----------------------------------------------- | ------------------------------------------------------ |
+| `fileos app nodes photos fetch <box>`           | Requests for photos go to the box at home              |
+| `fileos app nodes photos change <box> <laptop>` | The box handles changes, and the laptop when it is off |
+| `fileos app nodes photos change`                | Show the list                                          |
+| `fileos app nodes photos change --default`      | Use the default list again                             |
+| `fileos node always-on yes`                     | This node is always on: it comes first by default      |
+
+By default, a request is handled by the node that gets it, and changes and
+schedules by the nodes that are always on first.
 
 Two apps come with fileOS:
 

@@ -399,7 +399,7 @@ impl Inner {
     }
 
     /// The bytes of the file `name` in a space, if this node can read it.
-    fn read_name(&self, space: Hash, name: &str) -> Option<Vec<u8>> {
+    pub(super) fn read_name(&self, space: Hash, name: &str) -> Option<Vec<u8>> {
         let s = self.node.space(space)?;
         let file = s.find(name).into_iter().next()?;
         self.bytes(space, &file)

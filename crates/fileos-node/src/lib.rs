@@ -40,9 +40,15 @@ mod app;
 mod auth;
 mod identity;
 mod net;
+mod work;
 
 #[doc(inline)]
 pub use app::{Installed, app_id, pack_app};
+#[doc(inline)]
+pub use fileos_space::work::{
+    Answer as WorkAnswer, Fetch, Kind as EventKind, Route, list_text as node_list_text,
+    parse_list as parse_node_list,
+};
 #[doc(inline)]
 pub use identity::{IDENTITY_AT, Identity, parse_principal};
 #[doc(inline)]
@@ -139,6 +145,8 @@ struct Shared {
     key: PublicKey,
     /// Sign-in for people, once the gateway runs (it needs the port).
     auth: Mutex<Option<fileos_auth::Auth>>,
+    /// Which node handles each event, and requests to other nodes.
+    work: work::WorkState,
 }
 
 struct Inner {
@@ -453,6 +461,13 @@ impl Node {
         }
         inner.update_proof(&Mutex::new(VecDeque::new()))?;
         inner.rotate_if_due(&Mutex::new(VecDeque::new()))?;
+        // Apps whose next answer clears the data of the browser.
+        let clear = inner
+            .store
+            .kv_load(app::ORIGINS)
+            .into_keys()
+            .filter_map(|k| k.strip_prefix(app::CLEAR).map(str::to_string))
+            .collect();
         let node = Node {
             shared: Arc::new(Shared {
                 inner: Mutex::new(inner),
@@ -466,6 +481,7 @@ impl Node {
                 runtime: Runtime::new()?,
                 key: key.public(),
                 auth: Mutex::new(None),
+                work: work::WorkState::new(key.public(), clear),
             }),
         };
         node.start_apps();
@@ -1010,7 +1026,18 @@ impl Inner {
         let (space, name) = self.resolve(path);
         let mut names = self.list_in(who, space, &name)?;
         if space == self.home {
-            names.retain(|n| ![".mounts", ".views", ".appdata", ".requests"].contains(&n.as_str()));
+            names.retain(|n| {
+                ![
+                    ".mounts",
+                    ".views",
+                    ".appdata",
+                    ".requests",
+                    ".work",
+                    ".always-on",
+                    ".done",
+                ]
+                .contains(&n.as_str())
+            });
             let here = clean(path);
             for (at, _) in self.mounts() {
                 let rest = if here.is_empty() {

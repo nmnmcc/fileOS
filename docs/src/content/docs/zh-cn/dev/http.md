@@ -26,7 +26,7 @@ http://<plugin-id>.localhost:<端口>/    带界面的插件
 
 - **不用配置。** RFC 6761 规定 `.localhost` 下的所有名字都指向本机。Chrome、Firefox 和 Safari 都不经过 DNS，直接把 `*.localhost` 解析到本机。
 - **不用证书。** 浏览器把 `localhost` 当作安全上下文，Service Worker、WebAuthn 等 Web API 都能用。
-- **名字是 App 在身份中的名字**，在身份的每台设备上都相同，因为 App 随身份同步（见 [App 作为 Worker](../workers/)）。浏览器的存储跟着 origin 走，所以一个名字被另一个 App 再次使用时，内核会在它的第一个回应里发送 `Clear-Site-Data`。（原型目前仍在每个节点上由 App 文件夹生成 ID，例如 `photos-k3x9q2m7ab`。）
+- **名字是 App 在身份中的名字**，在身份的每台设备上都相同，因为 App 随身份同步（见 [App 作为 Worker](../workers/)）。浏览器的存储跟着 origin 走，所以一个名字被另一个 App 再次使用时，内核会在它在每个节点上的第一个回应里发送 `Clear-Site-Data`。
 
 不同端口隔不开 Cookie（RFC 6265），路径在浏览器里也隔不开任何东西。所以 App 放在主机名里，而不是端口或路径里。
 

@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_runtime::{AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind};
+use fileos_space::work::{self, Job, Kind as EventKind};
 use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
 
 use super::{
@@ -28,11 +29,18 @@ pub fn pack_app(dir: &Path) -> Result<Vec<u8>, Error> {
 
 /// The ID of an app: the host name of its origin, `<app-id>.localhost`.
 ///
-/// It is the ID in the manifest (only lowercase letters, digits and `-`)
-/// and the start of the ID of the app's space. So it does not change, and is
-/// not used again by another app, which would get the data that the browser
-/// keeps for the origin.
-pub fn app_id(manifest_id: &str, space: Hash) -> String {
+/// It is the ID in the manifest, with only lowercase letters, digits and
+/// `-`. An app has one name in an identity, so its address is the same on
+/// every device: `http://photos.localhost:7341/`. When a name is used again
+/// by a different app, the next answer on each node clears what the
+/// browser keeps for the origin (`Clear-Site-Data`).
+///
+/// Names that start with `app-` are for the kernel: `fileos` (the kernel's
+/// own name) becomes `app-fileos`, a name with no letters `app-0`, and a
+/// name that starts with `app-` gets one more `app-` in front. Two manifest
+/// IDs can still give the same app ID (`Photos` and `photos`): the second
+/// app is not installed.
+pub fn app_id(manifest_id: &str) -> String {
     let name: String = manifest_id
         .to_ascii_lowercase()
         .chars()
@@ -40,13 +48,21 @@ pub fn app_id(manifest_id: &str, space: Hash) -> String {
         .take(40)
         .collect();
     let name = name.trim_matches('-');
-    let short = &space.to_string()[..10];
     if name.is_empty() {
-        format!("app-{short}")
+        "app-0".to_string()
+    } else if name == "fileos" || name.starts_with("app-") {
+        format!("app-{name}")
     } else {
-        format!("{name}-{short}")
+        name.to_string()
     }
 }
+
+/// The node-local record of which app space had each app ID last, for
+/// `Clear-Site-Data`. It is kept with the caches of apps. A key
+/// `clear:<app>` says that the next answer of the app clears the data of
+/// the browser.
+pub(super) const ORIGINS: &str = ".origins";
+pub(super) const CLEAR: &str = "clear:";
 
 /// An app that was installed.
 #[derive(Clone, Debug)]
@@ -76,6 +92,7 @@ impl Node {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let at = format!("/apps/{name}");
+        self.check_app_id(&bundle)?;
         let app_key;
         let space;
         {
@@ -343,7 +360,7 @@ impl Node {
                 .into_iter()
                 .filter(|(at, _)| at.starts_with("apps/"))
                 .filter_map(|(_, id)| Some((inner.bundle(id)?, id)))
-                .filter(|(b, id)| !running.contains(&app_id(&b.manifest().id, *id)))
+                .filter(|(b, _)| !running.contains(&app_id(&b.manifest().id)))
                 .collect::<Vec<_>>()
         };
         for (bundle, space) in bundles {
@@ -360,16 +377,20 @@ impl Node {
         let host = RuntimeHost::new(Host {
             shared: Arc::downgrade(&self.shared),
         });
-        let id = app_id(&bundle.manifest().id, space);
+        let id = app_id(&bundle.manifest().id);
+        self.check_app_id(bundle)?;
         let http = self.shared.runtime.http_app(bundle, host.clone())?;
         let app = self.shared.runtime.app(bundle, host)?;
         // Another thread may have started it in the meantime.
         let mut running = lock(&self.shared.http);
         if running.contains_key(&id) {
+            drop(running);
+            self.check_app_id(bundle)?;
             return Ok(id);
         }
         running.insert(id.clone(), http);
         drop(running);
+        self.note_origin(&id, space);
         lock(&self.shared.apps).push(app);
         lock(&self.shared.schedules).insert(id.clone(), bundle.manifest().schedule.clone());
         let mut asks = BTreeSet::new();
@@ -391,6 +412,43 @@ impl Node {
             }
         }
         Ok(id)
+    }
+
+    /// Says no when another app, with another manifest ID, has the same
+    /// app ID, and so the same origin, on this node.
+    fn check_app_id(&self, bundle: &Bundle) -> Result<(), Error> {
+        let manifest = &bundle.manifest().id;
+        let id = app_id(manifest);
+        let apps = lock(&self.shared.apps);
+        match apps
+            .iter()
+            .find(|a| app_id(&a.manifest().id) == id && a.manifest().id != *manifest)
+        {
+            Some(other) => Err(Error::invalid(format!(
+                "the app {manifest:?} would have the address {id}.localhost, which the app {:?} has",
+                other.manifest().id
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Notes which app space has the app ID now. When it was another one,
+    /// the next answer of the app clears the data of the browser.
+    fn note_origin(&self, id: &str, space: Hash) {
+        let inner = self.inner();
+        let mut origins = inner.store.kv_load(ORIGINS);
+        let now = space.to_string().into_bytes();
+        let before = origins.insert(id.to_string(), now.clone());
+        if before.as_ref() == Some(&now) {
+            return;
+        }
+        if before.is_some() {
+            origins.insert(format!("{CLEAR}{id}"), b"1".to_vec());
+            lock(&self.shared.work.clear).insert(id.to_string());
+        }
+        if let Err(e) = inner.store.kv_save(ORIGINS, &origins) {
+            tracing::warn!("{e}");
+        }
     }
 
     /// Runs one schedule of an app now: sends `POST
@@ -420,8 +478,10 @@ impl Node {
     }
 
     /// Starts the timers of the schedules of every app. Call it once, inside
-    /// a Tokio runtime. A schedule runs first one period after the start;
-    /// times missed while the node was off are not made up, as with cron.
+    /// a Tokio runtime. A schedule runs at the end of each period, counted
+    /// from 1970, so the nodes of a person agree on the times; times missed
+    /// while the node was off are not made up, as with cron. One node of the
+    /// list for `schedule` runs each time, with fallback.
     pub fn start_schedules(&self) {
         self.shared
             .scheduling
@@ -442,18 +502,43 @@ impl Node {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let node = self.clone();
+        let node = Arc::downgrade(&self.shared);
         let (id, name) = (id.to_string(), schedule.name.clone());
         handle.spawn(async move {
-            let period = std::time::Duration::from_secs(seconds);
-            let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let period = seconds.saturating_mul(1000).max(1);
+            // The slot run last: a clock behind the timer never runs one slot
+            // two times.
+            let mut last = 0;
             loop {
-                timer.tick().await;
-                match node.run_schedule(&id, &name).await {
-                    Ok(status) if status < 400 => {}
-                    Ok(status) => tracing::warn!("schedule {name} of {id}: status {status}"),
-                    Err(e) => tracing::warn!("schedule {name} of {id}: {e}"),
+                // Time slots are counted from 1970, so every node of the
+                // person has the same slots, and the same event IDs.
+                let now = match node.upgrade() {
+                    Some(shared) => (lock(&shared.inner).clock)(),
+                    None => return,
+                };
+                let slot = work::next_slot(now, period, last);
+                last = slot;
+                let wait = (slot * period).saturating_sub(now);
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                let Some(shared) = node.upgrade() else {
+                    return;
+                };
+                let node = Node { shared };
+                let list = node.inner().event_list(&id, EventKind::Schedule);
+                let job = Job {
+                    id: work::schedule_id(&id, &name, slot),
+                    app: id.clone(),
+                    kind: EventKind::Schedule,
+                    what: name.clone(),
+                    list,
+                };
+                let seen = tokio::task::spawn_blocking({
+                    let node = node.clone();
+                    move || node.seen(job)
+                })
+                .await;
+                if let Ok(Some(job)) = seen {
+                    node.run_schedule_job(job).await;
                 }
             }
         });
@@ -462,38 +547,79 @@ impl Node {
     /// Tells the apps about changed paths, until there are no more.
     pub fn pump(&self) {
         self.start_new_apps();
-        pump(&self.shared);
+        pump(self);
     }
 }
 
-fn pump(shared: &Shared) {
+fn pump(node: &Node) {
+    let shared = &node.shared;
     loop {
-        let Some((path, kind)) = lock(&shared.changed).pop_front() else {
-            return;
-        };
         // When the apps are busy, this is a write made by an app while it was
         // told of a change: the loop that holds them takes this path next.
         let mut apps = match shared.apps.try_lock() {
             Ok(apps) => apps,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                lock(&shared.changed).push_front((path, kind));
-                return;
-            }
+            Err(std::sync::TryLockError::WouldBlock) => return,
         };
-        // Each app hears of the change at the paths of its own view.
-        let seen: Vec<Vec<String>> = {
+        // Jobs whose turn came on this node go first.
+        let job = lock(&shared.work.ready).pop_front();
+        if let Some(job) = job {
+            if let Some(app) = apps
+                .iter_mut()
+                .find(|a| app_id(&a.manifest().id) == job.app)
+            {
+                node.run_change(app, &job);
+            } else {
+                node.finish(&job, false);
+            }
+            continue;
+        }
+        let Some((path, kind)) = lock(&shared.changed).pop_front() else {
+            return;
+        };
+        // Each app hears of the change at the paths of its own view, as a
+        // job with an ID that every node works out, and the list of nodes
+        // that may handle it.
+        let jobs: Vec<Vec<Job>> = {
             let inner = lock(&shared.inner);
             let (space, name) = inner.resolve(&path);
+            // The settings and marks of the kernel are no events for apps:
+            // a done mark would make a new event, and so on without end.
+            let kernel = space == inner.home && crate::work::kernel_name(&name);
+            let heads = inner
+                .node
+                .space(space)
+                .map(|s| s.heads_of(&name))
+                .unwrap_or_default();
             apps.iter()
-                .map(|a| inner.view_paths(&a.manifest().id, space, &name))
+                .map(|a| {
+                    let id = app_id(&a.manifest().id);
+                    let paths: Vec<String> = inner
+                        .view_paths(&a.manifest().id, space, &name)
+                        .into_iter()
+                        .filter(|p| a.wants(p, kind))
+                        .collect();
+                    if paths.is_empty() || kernel {
+                        return Vec::new();
+                    }
+                    let list = inner.event_list(&id, EventKind::Change);
+                    paths
+                        .into_iter()
+                        .map(|p| Job {
+                            id: work::change_id(&id, space, &p, &heads),
+                            app: id.clone(),
+                            kind: EventKind::Change,
+                            what: p,
+                            list: list.clone(),
+                        })
+                        .collect()
+                })
                 .collect()
         };
-        for (app, paths) in apps.iter_mut().zip(seen) {
-            let paths: Vec<String> = paths.into_iter().filter(|p| app.wants(p, kind)).collect();
-            for path in &paths {
-                if let Err(e) = app.on_change(path) {
-                    tracing::warn!("app {} failed on {path}: {e}", app.manifest().id);
+        for (app, jobs) in apps.iter_mut().zip(jobs) {
+            for job in jobs {
+                if let Some(job) = node.seen(job) {
+                    node.run_change(app, &job);
                 }
             }
         }
@@ -714,7 +840,7 @@ impl Host {
         let shared = self.shared.upgrade()?;
         let out = f(&mut lock(&shared.inner), &shared.changed);
         // Apps hear of what an app wrote.
-        pump(&shared);
+        pump(&Node { shared });
         Some(out)
     }
 
@@ -902,5 +1028,21 @@ impl AppHost for Host {
             Ok(id)
         })
         .ok_or("the node stopped")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_id;
+
+    #[test]
+    fn app_ids_that_start_with_app_are_for_the_kernel() {
+        assert_eq!(app_id("photos"), "photos");
+        assert_eq!(app_id("Photos"), "photos");
+        assert_eq!(app_id("com.example.notes"), "com-example-notes");
+        assert_eq!(app_id("fileos"), "app-fileos");
+        assert_eq!(app_id("app-fileos"), "app-app-fileos");
+        assert_eq!(app_id("..."), "app-0");
+        assert_eq!(app_id("app-0"), "app-app-0");
     }
 }

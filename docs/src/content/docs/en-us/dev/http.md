@@ -40,8 +40,7 @@ http://<plugin-id>.localhost:<port>/    a plugin with an interface
   the identity, because apps sync with the identity (see
   [Apps as workers](../workers/)). The storage of the browser goes with the
   origin, so when a name is used again by a different app, the kernel sends
-  `Clear-Site-Data` on its first answer. (The prototype still makes an ID
-  from the app folder, such as `photos-k3x9q2m7ab`, on each node.)
+  `Clear-Site-Data` on its first answer on each node.
 
 Different ports do not keep cookies apart (RFC 6265), and paths do not keep
 anything apart in a browser. That is why the app is in the host name, not

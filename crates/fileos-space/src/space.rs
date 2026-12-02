@@ -1425,6 +1425,27 @@ impl Space {
             .collect()
     }
 
+    /// The IDs of the newest versions with `name`, also the ones that
+    /// delete a file, sorted. Every node with the same entries gets the same
+    /// IDs, however its entries came.
+    pub fn heads_of(&self, name: &str) -> Vec<Id> {
+        let view = self.now();
+        let mut ids: Vec<Id> = self
+            .state
+            .by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| Self::file_in(&view, id))
+            .flat_map(|f| f.versions)
+            .filter(|v| v.name == name)
+            .map(|v| v.id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Says if `who` has `permission` on `on` now.
     pub fn may(&self, who: Principal, permission: Permission, on: &Resource) -> bool {
         let view = self.now();

@@ -67,7 +67,8 @@ To share `/photos` with another node: `fileos space grant /photos <its node key>
   - [x] The chat app: rooms with one file for each message, in a space that you share
   - [x] Apps are workers: a new instance for each event and each request
   - [x] Schedules in the manifest: the kernel sends a request to the app's own handler
-  - [ ] `wasi:filesystem`, watch options, events on the nodes that people pick
+  - [ ] `wasi:filesystem`, watch options
+  - [x] Events on the nodes that people pick, with fallback; requests sent on to another node
 - [ ] **Network and keys**
   - [x] libp2p: TCP, Noise, Yamux, mDNS, relays, hole punching, AutoNAT
   - [x] Encryption: keys that follow prefixes, HPKE (RFC 9180), new keys when access is taken back, keys destroyed on delete
