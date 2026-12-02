@@ -173,3 +173,65 @@ fn a_take_back_at_the_same_time_as_a_write_undoes_the_write_on_both_ways() {
     assert_eq!(world.find(ming, space, "a"), []);
     assert_eq!(world.find(ming, space, "b"), []);
 }
+
+/// A take-back made at the same time as a checkpoint is stale, but step 1
+/// still counts it, as `work_out` does. An entry after both (made by hand:
+/// a node's own writes do not come after stale entries) gets the same state
+/// step by step as in one batch.
+#[test]
+fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
+    let (owner, ana, bo) = (
+        SecretKey::from_seed(&[1; 32]),
+        SecretKey::from_seed(&[2; 32]),
+        SecretKey::from_seed(&[3; 32]),
+    );
+    let key = |k: &SecretKey| Principal::Key(k.public());
+    let give = |to, permissions: &[Permission]| Act::Give {
+        to,
+        effect: Effect::Allow,
+        permissions: permissions.to_vec(),
+        on: all(),
+    };
+    let (mut space, genesis) = Space::create(key(&owner), &owner, 1, 7);
+    let grant = space
+        .write(
+            &owner,
+            2,
+            vec![give(key(&ana), &[DataKeep, FilesRead, FilesCreate])],
+        )
+        .unwrap();
+    let grant = Id {
+        entry: grant.hash(),
+        index: 0,
+    };
+    space
+        .write(&owner, 3, vec![give(key(&bo), &[AccessTake])])
+        .unwrap();
+    // Bo takes Ana's grant back while the owner makes a checkpoint.
+    let mut other = space.clone();
+    let take = other.write(&bo, 4, vec![Act::Take { grant }]).unwrap();
+    space.checkpoint(&owner, 5, Retention::default()).unwrap();
+    space.insert(vec![take]).unwrap();
+    assert!(space.matches_full_work_out());
+    // Ana writes after both.
+    let after = fileos_space::Entry::sign(
+        Some(space.id()),
+        0,
+        None,
+        space.heads(),
+        6,
+        &[Act::Create {
+            name: "a".into(),
+            content: Content::of(b"a"),
+            key: None,
+        }],
+        &ana,
+    );
+    space.insert(vec![after]).unwrap();
+    assert!(space.matches_full_work_out());
+    // A node that gets all the entries in one batch has the same state.
+    let mut batch = Space::from_genesis(&genesis).unwrap();
+    batch.insert(space.entries()).unwrap();
+    assert_eq!(batch.digest(), space.digest());
+    assert_eq!(batch.rejected(), space.rejected());
+}

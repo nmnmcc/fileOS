@@ -791,9 +791,19 @@ impl Space {
         state.stale.push(false);
         state.causal.push(false);
         state.valid.push(false);
+        // Step 1 counts no entry as stale, as in `work_out`: stale entries
+        // are only known after it. So a stale take-back counts there.
+        let stale = if self.state.stale.contains(&true) {
+            std::mem::replace(&mut self.state.stale, vec![false; n + 1])
+        } else {
+            Vec::new()
+        };
         let causal = self
             .check_at(&self.state, n, &self.state.causal, None)
             .is_ok();
+        if !stale.is_empty() {
+            self.state.stale = stale;
+        }
         self.state.causal[n] = causal;
         let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
         let state = &mut self.state;
