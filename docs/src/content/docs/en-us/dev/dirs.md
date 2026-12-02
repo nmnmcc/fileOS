@@ -6,8 +6,8 @@ description: The planned model. Files have IDs, a dir is a file, and every node 
 :::note[Status: built in part]
 This is the design for the next changes. The steps of the work are in
 [Order of work](#order-of-work). Step 2 is built, in `fileos-dir`: files and
-dirs with IDs, `Link` and `Unlink`, the tree rule, the trash, and grants and
-keys by ID. The node, the command line and the gateway still say "space" for
+dirs with IDs, places and references (`Link` and `Unlink`), the tree rule,
+the trash, and grants and keys by ID. The node, the command line and the gateway still say "space" for
 now: a space is a log, mounted at a path of the node, and the node walks
 paths in it from its top dir. Steps 3 to 7 (logs that split, one tree on a
 node, apps, the command line and `/by-id`) are still planned; for those
@@ -43,7 +43,7 @@ their root dir, and an app sees its own root dir.
 | Crate `fileos-space`                                            | Crate `fileos-dir`                                                  |
 | A name with `/` in it, such as `2026/cat.jpg`                   | A name of one part, `cat.jpg`, in a dir                             |
 | A directory: only a prefix of names                             | A dir: a file of kind `dir`; its content is the IDs of its children |
-| `Change` with no content (a delete)                             | `Unlink` from every dir it is in; a file in no dir is in the trash  |
+| `Change` with no content (a delete)                             | `Unlink` from its dir; a file with no place is in the trash         |
 | A rename to another directory (a new name)                      | `Unlink` + `Link` in one entry (a move), keeping the ID             |
 | `Resource::Prefix(String)` and `Resource::File(Id)`             | `Resource::Node(Id)`: a file, or a dir and everything under it      |
 | `KeyRef::Root(epoch)` and `KeyRef::Prefix(epoch, String)`       | `KeyRef::Dir(epoch, Id)`; the top dir's key is the epoch root key   |
@@ -100,11 +100,14 @@ the empty content, and a `Change` of a dir has no key.
 │       ├── cat.jpg      file   7Hq2…:0
 │       └── beach.jpg    file   7Hq2…:1
 └── Notes/               dir    Bv4c…:0
-    └── cat.jpg          file   7Hq2…:0    the same file: a link
+    └── cat.jpg          file   7Hq2…:0    the same file: a reference
 ```
 
-Here `/Photos/2026/cat.jpg` and `/Notes/cat.jpg` are one file, `7Hq2…:0`,
-in two dirs. A change to one is a change to the other.
+Here `/Photos/2026/cat.jpg` and `/Notes/cat.jpg` are one file, `7Hq2…:0`.
+Its place is `/Photos/2026`. `/Notes/cat.jpg` is a reference to it by ID, as
+a symlink is. A change to one is a change to the other. A grant on `Notes`
+gives nothing on the file: only the grants on its place, and on the file
+itself, count.
 
 ### The acts
 
@@ -124,8 +127,8 @@ pub enum Act {
         dir: Option<Id>,
     },
     /// Makes a file or a dir in the dir `dir`, which is in this log. The ID
-    /// is the place of this act. This act is also the first link of the new
-    /// file into `dir`.
+    /// is the place of this act in the log. This act is also the first
+    /// place of the new file: its parent is `dir`.
     Create {
         kind: FileKind,
         dir: Id,
@@ -147,13 +150,21 @@ pub enum Act {
         key: Option<Wrapped>,
     },
     /// Puts `child` into `dir` (a dir of this log).
+    ///
+    /// With `place`, this is where `child` is: its parent (a move, or
+    /// putting it back from the trash). Every file and dir has at most one
+    /// place, and its rights and keys follow it. Without `place`, it is a
+    /// reference by ID, like a symlink: it shows `child` in `dir`, and gives
+    /// no rights and no key.
     Link {
         dir: Id,
         child: Id,
         /// The log that holds `child`, when it is not this log.
         log: Option<Hash>,
-        /// When `child` is in this log: its key (a dir's key, or a file's
-        /// data key) wrapped under the key of `dir`. None for another log.
+        /// A place, not a reference.
+        place: bool,
+        /// For a place: the key of `child` (a dir's key, or a file's data
+        /// key) wrapped under the key of `dir`. None for a reference.
         key: Option<Wrapped>,
     },
     /// Takes `child` out of `dir`: every link of `child` into `dir` that is
@@ -174,13 +185,28 @@ valid.
 `Change` always has content. The old delete (a `Change` with no content) is
 gone, so **there is one way to remove a file: unlink it**.
 
+### Places and references
+
+**Every file and dir has at most one place**: the dir it is in, its parent.
+`Create` is its first place. A `Link` with `place: true` gives it a new place:
+that is a move, or putting it back from the trash.
+
+A `Link` with `place: false` is a **reference**: it puts the child's ID in a
+dir, as a symlink does, but by ID, not by path. A reference gives **no
+rights** and carries **no key**. To read through a reference, the reader
+needs `files.read` on the child of their own: from the dirs above its place,
+or from a grant on the child itself. A reference to a file that the reader
+may not read is listed in the dir, but cannot be opened. Later, links to
+other logs will be references too, so links in one log and links between
+logs follow one rule.
+
 ### Moves
 
-A **move** is `Unlink` from the old dir and `Link` into the new dir **in one
-entry**, so it is atomic: no node ever sees the file in both places, or in
-none. A move with a new name has a `Change` in the same entry too. When the
-user moves a dir, the kernel unlinks it from **every** dir where it has a
-live link, also links with no effect (see the tree rule), so a link that lost
+A **move** is a place `Link` into the new dir and an `Unlink` from the old
+dir **in one entry**, so it is atomic: no node ever sees the file in both
+places, or in none. A move with a new name has a `Change` in the same entry
+too. In that entry, the `Link` must `Unlink` **every** live place of the
+child, also places with no effect (see the tree rule), so a place that lost
 does not come back later.
 
 ### Dir membership is an add-wins set
@@ -188,24 +214,26 @@ does not come back later.
 The children of a dir are an **add-wins set**, kept by the kernel with no new
 dependency (no Loro):
 
-- Every `Link` act, and every `Create` act (the first link), is one element,
-  named by its act ID.
+- Every `Link` act (a place or a reference), and every `Create` act (the
+  first place), is one element, named by its act ID.
 - An `Unlink { dir, child }` takes out every link of `child` into `dir` that
   is in its causal past.
 - A `Link` at the same time as an `Unlink` (not in its past) stays. So when
   one device adds a file and another removes it at the same time, the file
   stays: nothing is lost in secret.
 
-A link is **live** when no `Unlink` has it in its past.
+A link is **live** when no `Unlink` has it in its past. An `Unlink` takes out
+places and references in the same way.
 
 ### The trash
 
-A file or dir is **in the tree** when a chain of links that take effect leads
-from the top dir of its log to it. Otherwise it is **in the trash**. A file in
-a dir that is in the trash is in the trash too, unless it is also in a dir
-that is in the tree.
+A file or dir is **in the tree** when a chain of places that take effect
+leads from the top dir of its log to it. Otherwise it is **in the trash**: it
+has no live place, or it is under a dir that is in the trash. References do
+not keep anything in the tree.
 
-Nothing is lost at once. A file can come back from the trash with a `Link`.
+Nothing is lost at once. A file can come back from the trash with a place
+`Link`.
 The time a file or dir went to the trash is the time of the newest `Unlink`
 entry of it (the summary keeps this time for each one). A file or dir under a
 dir in the trash has the trash time of that dir. At a checkpoint, what has
@@ -214,35 +242,38 @@ its versions. The top dir is never dropped.
 
 ## The tree rule
 
-**A dir has exactly one parent. A file may be in many dirs** (that is a
-link, as a Unix hard link).
+**A file or dir has one place, its parent.** A link that is not a place is a
+reference by ID, as a symlink is, and gives no rights.
 
 Writers check this when they write. But with no ordering node, two devices
 can move one dir to two places at the same time, or move A into B while
 another moves B into A. So the state uses this rule:
 
-1. Take every live link whose child is a dir of this log, **in the order of
-   their act IDs** (the hash of the entry, then the index).
-2. Keep a link only when the dir has **no parent yet**, and the link **makes
-   no cycle** with the links kept before it. (A `Create` of a dir is its
-   first link.)
-3. The other links are kept in the log but **have no effect**.
-4. A dir that has live links but none that takes effect (this needs two moves
-   at the same time that would make a loop) is placed **in the top dir of its
-   log**, so it never goes to the trash by accident. The person can move it
-   again.
+1. Take every live place of the files and dirs of this log, **in the order
+   of their act IDs** (the hash of the entry, then the index). (A `Create`
+   is the first place.)
+2. Keep a place only when the child has **no parent yet**, and the place
+   **makes no cycle** with the places kept before it.
+3. The other places are kept in the log but **have no effect**.
+4. A dir that has live places but none that takes effect (this needs two
+   moves at the same time that would make a loop) is placed **in the top dir
+   of its log**, so it never goes to the trash by accident. The person can
+   move it again.
+
+References are not part of the tree rule.
 
 The top dir of a log never has a parent in its own log. A `Link` whose child
 is the top dir of this log is not valid.
 
-The rule uses only the set of acts, never a clock, so **every node gets the
+The rule uses only the set of live places and their act IDs, never a clock,
+so it is the same after compaction, and **every node gets the
 same tree from the same causal graph**, in any order. The state made step by
 step (`extend`) and the state worked out from all entries (`work_out`) must
 agree, as today. The idea of a fixed order for moves, with moves that would
 make a cycle having no effect, comes from Kleppmann and others, "A
 highly-available move operation for replicated trees" (see
 [Projects to learn from](../prior-art/)). We use act IDs in place of their
-timestamps, and keep each link in the set in place of undo and redo.
+timestamps, and keep each place in the set in place of undo and redo.
 
 Links to other logs (`log: Some(..)`) are not part of the tree rule: each log
 has its own tree. A walk of paths does not follow a link to another log into
@@ -257,10 +288,11 @@ same time is valid, if it was valid where the dir was when it was written.
 
 These writes are not valid:
 
-- A `Link` of a dir that does not, in the same entry, `Unlink` every live
-  link of that dir (a dir has one parent), and an entry with two `Link`s of
-  one dir.
-- A `Link` of a dir that makes a cycle in the tree of its causal past.
+- A place `Link` that does not, in the same entry, `Unlink` every live place
+  of the child (a file or dir has one place).
+- An entry with two place `Link`s of one child.
+- A reference `Link` with a key.
+- A place `Link` of a dir that makes a cycle in the tree of its causal past.
 - A `Link` whose child is the top dir of the log.
 - A `Create` or `Change` of a dir with content that is not empty, or a
   `Change` of a dir with a key.
@@ -268,11 +300,16 @@ These writes are not valid:
 
 ### Finding files
 
-`Log` has no list of files by name. It has `children(dir)`; `parent(dir)`;
-`dirs_of(id)`, the dirs a file is in; `paths(id)`, every path of a file;
+`Log` has no list of files by name. It has `children(dir)`, the files and
+dirs placed in a dir and those it has references to; `parent(id)`;
+`linked_in(id)`, every dir where it has a live place; `refs_in(dir)`, the
+references in a dir; `paths(id)`, the path of a file through its places;
 `walk()`, every path in the tree; `trash()`; and `lookup(path)`, which walks
-a path from the top dir. Two dirs in one dir can have the same name, after
-two creates at the same time, so `lookup` follows every dir with that name.
+a path from the top dir. `paths` and `walk` follow places only, not
+references; `lookup` follows names through children, so through references
+too. Two dirs in one dir can have the same name, after two creates at the
+same time, so `lookup` follows every dir with that name. The display rule
+for names that repeat is for references too.
 The name of a file with more than one head version is the name of its first
 head, until the display rule is built.
 
@@ -287,27 +324,14 @@ pub enum Resource {
 }
 ```
 
-- A grant on a **dir** covers the dir and everything under it, through links
-  that take effect, **in the tree of the same log**. It does not follow links
-  to other logs: those have their own grants.
-- A grant on a **file** covers only that file, in every dir it is in.
-- A file in many dirs has one **home dir**. A grant on a dir covers a file
-  fully only when the dir is the file's home dir or above it. Through the
-  other dirs of the file, a grant on a dir gives only `files.read`. Reading
-  is the same as making a copy, so this gives nothing more; and a person who
-  may only read a file cannot link it into a dir of their own and get the
-  right to change it, or give that right to others.
-- The home dir is chosen as the parent of a dir is: from the live links of
-  the file that can be a home, the first one. A link can be a home when it
-  is the `Create` of the file, or when its entry also takes the file out of
-  its home dir at that point (a move). A `Link` that only puts the file in
-  one more dir is never its home while such a link is live. First means: no
-  other such link is in its causal past; then the lowest act ID. When no link
-  that can be a home is live (the file was taken out of its home), the first
-  live link is the home dir. Checkpoints keep which links can be a home
-  (`Summary.full_links`).
-- A giver of `files.read` needs `access.give` only as far as reading
-  reaches, so a grant on a dir can give reading of files linked into it.
+- **Grants follow places only.** A grant on a **dir** covers the dir and
+  everything placed under it, through places that take effect, **in the
+  tree of the same log**. It does not follow references, and it does not
+  follow links to other logs: those have their own grants.
+- A grant on a **file** covers only that file, wherever it is.
+- **A reference gives nothing.** A person who may only read a file can put a
+  reference to it in a dir of their own, but gets no right on the file from
+  it, and so cannot give any.
 - A `Give` on a node that is not in this log is not valid.
 - The old bug where the prefix `2026` also matched `2026x/…` goes away,
   because grants no longer match text.
@@ -317,20 +341,23 @@ Permissions for the acts of files:
 | Act                              | Needs                                                                                          |
 | -------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `Create { dir }`                 | `files.create` on `dir`                                                                        |
-| `Link { dir, child }`            | `files.create` on `dir`, and `files.read` on `child`                                           |
+| `Link { place: true }` (a move)  | `files.create` on the new dir, and `files.change` on the child                                 |
+| `Link { place: false }`          | `files.create` on the dir, and `files.read` on the child                                       |
 | `Unlink { dir }`                 | `files.delete` on `dir`                                                                        |
 | `Change { file }` (a rename too) | `files.change` on the file                                                                     |
 | A move                           | `files.delete` on the old dir, `files.create` on the new dir, and `files.change` on what moves |
 | Listing a dir                    | `files.list` on the dir                                                                        |
 | Reading a file                   | `files.read` on the file, and a key for it                                                     |
 
-`Link` needs `files.read` on the child, so that a link cannot be used to
-get access to a file that the writer cannot read. And a `Link` does not
-change the home dir of a file, so it gives the writer no more than reading. A move (a `Link` of a dir, or a `Link` of a file in an entry that takes the
-file out of its home dir) also needs `files.change` on what moves, checked
-in its causal past: a move changes what everyone sees through the other
-links, as a rename does, and delete is not change. The node still lets
-`files.read` stand in for `files.list` when it lists a dir.
+A reference needs `files.read` on the child, so that no one can make a
+reference to a file that they cannot read. A move needs `files.change` on
+what moves, as a rename does: a move changes where the file is, and so who
+may use it. Delete is not change. These are checked in the causal past of
+the entry. So a move split over two entries (a reference and then an
+`Unlink`, or the other way) gives nothing: the reference gives no rights,
+and the file goes to the trash. For a child in the trash, only grants on the
+child itself (and the owner) count, because it is under no dir. The node
+still lets `files.read` stand in for `files.list` when it lists a dir.
 
 Strong removal, deny wins, giving on only the same or smaller, and taking
 back what was given on: no change. The permission `space.checkpoint` is
@@ -342,9 +369,8 @@ of the "Keep" group. `data.checkpoint` is needed on the top dir of the log.
 - In every epoch, **each dir has its own random key**. It is wrapped under the
   key of its parent dir: a chain of wrapped keys, not keys made from names.
 - The key of the **top dir** of a log is the **epoch root key**.
-- A file's **data key** is wrapped under the key of a dir that it is in. A
-  file in two dirs has its data key wrapped under each of them (the `key` of
-  each `Link`).
+- A file's **data key** is wrapped only under the key of its parent dir (and
+  sealed as `KeyRef::File` for direct grants). References carry no key.
 - **Holding a dir's key opens everything below it**: the keys of its child
   dirs, and the data keys of its files.
 - **Moving a dir** in its log wraps only that dir's key again, under its new
@@ -372,23 +398,19 @@ pub struct Wrapped {
 The AAD of a wrapped key is `("fileOS wrapped key", epoch, dir)`. In a new
 epoch, every dir gets a new key, from the top dir down (dirs in the trash go
 under the top dir), and `Keys { rewrap }` wraps again the keys of dirs (under
-their parent) and the data keys of files (under each dir they are in).
+their parent) and the data keys of files (under their parent).
 
-- Moving or linking a file wraps its data key under the new dir (the `key`
-  of the `Link`).
-- When a `Change` gives a file that is in many dirs a new data key, the
-  `Change` wraps it under one dir, and a `Keys { epoch: None, rewrap }` act in
-  the same entry wraps it under the others. A rewrap with no epoch wraps a
-  key only under a dir that the file or dir is in at that point, and needs
+- Moving a file wraps its data key under the new dir (the `key` of the place
+  `Link`).
+- **A key counts only under the dir a file or dir is in now**: a wrap under
+  its parent (the top dir for one in the trash with no parent). Keyrings
+  follow only these wraps. A move made at the same time as a new epoch can
+  leave the key of a file or dir in the new epoch only under the dir it
+  left. `Log::wrap_gaps` lists such keys, and a node that holds both keys
+  and may change the file or dir wraps them again under the dir they are in
+  now, with `Keys { epoch: None, rewrap }`. A rewrap with no epoch wraps a
+  key only under the dir that the file or dir is in at that point, and needs
   `files.change` on it.
-- **A key counts only under the dirs a file or dir is in now**: for a dir,
-  a wrap under its parent; for a file, a wrap under each dir it is in (the
-  top dir for one in the trash with no dir). Keyrings follow only these
-  wraps. A move made at the same time as a new epoch can leave the key of a
-  dir in the new epoch only under the dir it left. `Log::wrap_gaps` lists
-  such keys, and a node that holds both keys and may change the file or dir
-  wraps them again under the dir they are in now, with
-  `Keys { epoch: None, rewrap }`.
 - When a dir has no key under its parent in the newest epoch (for example,
   it was made by a writer who had no key, and no node could wrap it again),
   the node starts a new epoch.
@@ -463,9 +485,9 @@ pub struct Adopted {
     pub kind: FileKind,
     /// The head versions, with their names, content and authors.
     pub heads: Vec<Head>,
-    /// The dirs among `nodes` that it is in (links that took effect for a
-    /// dir; live links for a file). Each one counts as a link made by this
-    /// act. Empty for the adopted node itself.
+    /// The dir among `nodes` that it is placed in (its place that takes
+    /// effect). It counts as a place made by this act. Empty for the
+    /// adopted node itself.
     pub dirs: Vec<Id>,
     /// Its key wrapped under the key of each dir in `dirs`, in the new
     /// epoch. For a split, the adopted node's key is the new epoch root key.
@@ -655,19 +677,19 @@ the names of principals.
 - A grant to the owner's apps does not split the dir (see [Which dirs have
   their own log](#which-dirs-have-their-own-log)).
 - **Watches are on dir IDs.** A change to a file fires the watches on every
-  dir above it, through every link of the file, and through links from other
-  logs (such as `granted/Photos` in the app's log, to the person's dir).
+  dir above it, through its place and through references to it, also from
+  other logs (such as `granted/Photos` in the app's log, to the person's dir).
 - **`wasi:filesystem`** becomes a real file system:
 
-| Call                   | Planned                                                              |
-| ---------------------- | -------------------------------------------------------------------- |
-| `create-directory-at`  | `Create { kind: Dir }`                                               |
-| `remove-directory-at`  | `Unlink` of an empty dir (`not-empty` when it is not)                |
-| `unlink-file-at`       | `Unlink` of a file                                                   |
-| `rename-at`            | A move (files and dirs), or a `Change` of the name in the same dir   |
-| `link-at`              | A `Link` of a file into another dir; for a dir it is `not-permitted` |
-| `metadata-hash`        | From the file's ID, so it is the same for every link of the file     |
-| `link-count` in `stat` | The number of dirs in its log that the file is in                    |
+| Call                   | Planned                                                            |
+| ---------------------- | ------------------------------------------------------------------ |
+| `create-directory-at`  | `Create { kind: Dir }`                                             |
+| `remove-directory-at`  | `Unlink` of an empty dir (`not-empty` when it is not)              |
+| `unlink-file-at`       | `Unlink` of a file                                                 |
+| `rename-at`            | A move (files and dirs), or a `Change` of the name in the same dir |
+| `link-at`              | A reference to a file in a dir; for a dir it is `not-permitted`    |
+| `metadata-hash`        | From the file's ID, so it is the same through every reference      |
+| `link-count` in `stat` | 1: a file has one place, and references are not counted            |
 
 A rename into a dir of another log does `Moved` and `Adopt`. The WIT does not
 change.
@@ -681,10 +703,10 @@ fileos fs ls [<path>]                    the entries of a dir, with the display 
 fileos fs cat <path>
 fileos fs put <path> [<file>]
 fileos fs append <path> <text>
-fileos fs rm <path>                      unlink (to the trash when it was the last link)
+fileos fs rm <path>                      unlink (a place goes to the trash; a reference just goes)
 fileos fs mkdir <path>
 fileos fs mv <from> <to>                 a move; between logs, Moved and Adopt
-fileos fs ln <dir> <path>                put a dir (or a file) into the dir at <path>
+fileos fs ln <dir> <path>                put a reference to a dir (or a file) into the dir at <path>
 fileos fs share <path> <who> read|write|manage
 fileos fs shares <path>                  the grants that cover <path>
 fileos fs unshare <path> <who|grant id>
@@ -738,15 +760,18 @@ Each step is one pull request. `main` is green after each one.
 1. **This page.**
 2. **`fileos-dir`** (done): rename the crate `fileos-space` to
    `fileos-dir`, and `Space` to `Log`. Dirs, `FileKind`, `Create { dir }`,
-   `Link`, `Unlink`, the tree rule, the trash, `children()`. The `Summary`,
-   snapshots and the digest include kinds and membership (the digest counts
-   links with both ends in the tree). Grants and keys by ID in the same step,
+   `Link` (places and references), `Unlink`, the tree rule, the trash,
+   `children()`. The `Summary` (`links` for live places, `refs` for live
+   references), snapshots and the digest include kinds and membership (the
+   digest counts links with both ends in the tree, and says if each is a
+   place). Grants and keys by ID in the same step,
    so that no code is written for prefixes on a tree only to be taken out
    again: `Resource::Node`, `KeyRef::Dir`, `Wrapped.dir`, a key for each dir,
    `files.list` checked, `data.checkpoint`. The node keeps working with
    paths: it walks a path in a log, and makes the dirs that are not there. A
-   remove is an `Unlink`; a rename to another dir is a `Change` with an
-   `Unlink` and a `Link` in the same entry; the home names `.mounts/…` and
+   remove is an `Unlink`; a rename to another dir is a `Change` with a place
+   `Link` and an `Unlink` of every live place in the same entry (the node
+   makes no references yet); the home names `.mounts/…` and
    `.views/…` are dirs inside each other. Simulation tests: concurrent moves,
    cycles, add-wins, grants and keys after moves, and the state made step by
    step against the state worked out from all entries.

@@ -222,9 +222,10 @@ few large servers.
   time, with no cycles and with one parent for each node. Moves are taken in
   one fixed order, and a move that would make a cycle has no effect. This is
   where our tree rule comes from (see [Files and dirs](../dirs/#the-tree-rule)).
-  _We differ:_ we order links by act ID, not by timestamps, and we keep each
-  link in an add-wins set in place of undo and redo; only dirs have one
-  parent, and files may be in many dirs.
+  _We differ:_ we order places by act ID, not by timestamps, and we keep each
+  place in an add-wins set in place of undo and redo. Files have one place,
+  as dirs do; any other link is a reference by ID, which is not part of the
+  tree and gives no rights.
 
 ## File systems and namespaces
 
@@ -243,8 +244,10 @@ few large servers.
   a file is an inode with a number; a dir is a list of names that point to
   inodes; a hard link is a second name for one inode, and `rename` moves a
   name with no copy. `st_nlink` counts the names. _We differ:_ the name is
-  kept on the file, not on the link, so a file has one name in every dir
-  that it is in; and hard links to dirs are not allowed, as on Unix.
+  kept on the file, not on the link, so a file has one name wherever it is
+  shown; and a file has one place, as a dir does. Our other links are
+  references by ID, closer to symlinks than to hard links, and they give no
+  rights.
 - **udev's [`/dev/disk/by-*`](https://wiki.archlinux.org/title/Persistent_block_device_naming)**:
   the same disk is found by ID, by UUID, by label and by path, through links
   that a program makes from rules. The kernel gives devices, and user space

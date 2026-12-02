@@ -57,16 +57,18 @@ top of them. The plan for this tree is in [Files and dirs](../dirs/).
   is a walk from the top dir of the space, one part at a time.
 - A **move** is an `Unlink` from the old dir and a `Link` into the new dir, in
   one entry. The file keeps its ID, and no data is copied.
-- **A dir has one parent; a file can be in many dirs** (as a hard link). A
-  file or dir with no live link is in the trash.
+- **A file or dir has one place: its parent dir.** Any other link is a
+  reference by ID, as a symlink is: it gives no rights and carries no key. A
+  file or dir with no live place is in the trash.
 - Names are case-sensitive. They are not empty, not `.` or `..`, have no `/`
   or NUL in them, and are at most 255 bytes. (NFC form is not checked yet.)
 
 Moves at the same time are the hard part of a tree: two moves can make a cycle
 (A into B while B goes into A), or put one dir in two places. Every node uses
-one fixed rule for this: the live links of dirs are taken in the order of
-their act IDs, and a link takes effect only when the dir has no parent yet and
-the link makes no cycle. A dir whose links all lose goes into the top dir. The
+one fixed rule for this: the live places of files and dirs are taken in the
+order of their act IDs, and a place takes effect only when the child has no
+parent yet and the place makes no cycle. A dir whose places all lose goes
+into the top dir. The
 rule uses no clock, so every node gets the same tree. A write and a grant are
 checked against the tree **in their causal past**, so a move made later does
 not make an old write not valid.
@@ -242,7 +244,7 @@ versions. The default:
 - the last 30 days: one version each day;
 - older: one version each week, with a limit.
 
-It is a policy for each space. A file or dir with no live link is in the
+It is a policy for each space. A file or dir with no live place is in the
 trash. The time it went there is the time of the latest `Unlink` of it, or of
 a dir above it. At a checkpoint, what has been in the trash longer than the
 retention (`deleted_days`) is dropped. The top dir is never dropped.
@@ -317,8 +319,8 @@ give the keys of that part only. So keys follow the tree of dirs, in the way
 of Cryptree (Grolimund and others) and Tahoe-LAFS:
 
 1. **Each chunk is encrypted with a random data key.** A file's data key is
-   kept encrypted with the key of each dir that the file is in (key
-   wrapping). A file in two dirs has its data key wrapped twice.
+   kept encrypted with the key of its parent dir (key wrapping). References
+   carry no key.
 2. **In each epoch, every dir has its own random key**, wrapped under the key
    of its parent dir. The key of the top dir is the root key of the epoch.
    Whoever has the key of `2026/` in space `S1` can open the keys of
@@ -327,16 +329,16 @@ of Cryptree (Grolimund and others) and Tahoe-LAFS:
    `2026/`, gets the key of `2026/`; an app with a grant on one file gets the
    data key of that file only.
 4. **A move wraps one key again.** Moving a dir wraps only its own key under
-   its new parent's key, whatever its size. Moving or linking a file wraps its
-   data key under the new dir. When a file that is in many dirs gets a new
-   data key, the wraps under the other dirs go in a `Keys` act with no epoch
-   (this needs `files.change` on the file). When a dir has no key in the
+   its new parent's key, whatever its size. Moving a file wraps its data key
+   under the new dir. When a move at the same time as a new epoch leaves a
+   key only under the dir it left, a node wraps it again under the dir it is
+   in now, in a `Keys` act with no epoch (this needs `files.change` on it). When a dir has no key in the
    newest epoch, the node starts a new epoch.
 5. **When a device loses access** (a take-back, a device taken away from an
    identity, a new signing key, a member taken out of a group), the space
    gets a new **epoch**: every dir gets a new random key, from the top dir
    down (dirs in the trash go under the top dir), and the data key of each
-   file is wrapped again under the dirs it is in (the data is not encrypted
+   file is wrapped again under its parent dir (the data is not encrypted
    again). A new version of a file gets a new data key. The new keys go to
    everyone who still has a read grant: this is post-compromise security.
    Today the whole space changes epoch; changing only the part that the

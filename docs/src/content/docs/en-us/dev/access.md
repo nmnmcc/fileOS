@@ -67,8 +67,9 @@ a git repository, an S3 bucket, a Syncthing folder.
   ID is the hash of its first entry, so it proves itself.
 - Inside, a space is a **tree of dirs**, from its top dir. A dir is a file of
   kind dir, with an ID, and its children are the files and dirs linked into
-  it. A file's name is one part, with no `/` in it. A dir has one parent; a
-  file can be in many dirs. The node and the command line still use paths
+  it. A file's name is one part, with no `/` in it. A file or dir has one
+  place, its parent; any other link is a reference by ID that gives no
+  rights. The node and the command line still use paths
   such as `2026/cat.jpg` in a space: the node walks them from the top dir.
   The plan for this tree is in [Files and dirs](../dirs/).
 - The log of a space is made of the signed logs of every writer, in a causal
@@ -198,8 +199,8 @@ invitation is taken.
 | A person   | Contacts: the people and groups they know                                                    |
 | An app     | `/`: its private data; `/granted/<handle>/`: what it was given                               |
 
-**A file can be at many paths**, in many views and in many dirs, while it
-has one ID. The same file can be `/photos/2026/cat.jpg` for Ming,
+**A file can be at many paths**, in many views and through references,
+while it has one ID. The same file can be `/photos/2026/cat.jpg` for Ming,
 `/from-ming/2026/cat.jpg` for Mom and `/granted/7Hq2/cat.jpg` for an app.
 
 ### What an app sees

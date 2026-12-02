@@ -88,8 +88,9 @@ Its ID is the hash of its first entry, so it proves itself.
   time, also offline, and every node with the same entries gets the same
   state, in any order.
 - Inside, a space is a **tree of dirs**, from its top dir. A dir is a file
-  of kind dir; its children are the files and dirs linked into it. A dir has
-  one parent, and a file can be in many dirs. When two moves at the same time
+  of kind dir; its children are the files and dirs linked into it. A file or
+  dir has one place, its parent. Any other link is a reference by ID, like a
+  symlink, and gives no rights. When two moves at the same time
   would make a cycle, every node settles them with the same fixed rule. The
   node and the command line still use paths in a space, walked from the top
   dir.
