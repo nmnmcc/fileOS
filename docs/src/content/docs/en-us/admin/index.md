@@ -69,6 +69,25 @@ When a node is always on, such as a VPS or a box at home, say so:
 `fileos node always-on yes`. Then, by default, it does the work of the apps
 of the person (changes to files and schedules) before the other nodes.
 
+## Be a rendezvous node
+
+A rendezvous node keeps small, encrypted address records, so that people
+find the nodes of an identity. By default a node does this only for its own
+identity and for nodes it trusts. A node with a public address can do it
+for everyone:
+
+```sh
+fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
+  --rendezvous-records 1000000
+```
+
+It keeps records in memory only (about 2 KiB each, more for identities with
+a long DID log), with limits for each name and each IP address. People add
+it to their identity with `fileos identity add-rendezvous <address>`. Give
+them the address with `/p2p/<peer ID>` at the end (the `listen` lines of
+`fileos node status` have it), so that no other node can answer in its place.
+`--rendezvous off` turns it off.
+
 ## The data directory
 
 ```text

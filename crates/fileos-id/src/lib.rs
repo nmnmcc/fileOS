@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 pub mod address;
 pub mod name;
 pub mod recovery;
+pub mod rendezvous;
 
 /// The version of the node certificate format.
 pub const VERSION: u64 = 1;

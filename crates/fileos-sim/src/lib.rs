@@ -8,4 +8,6 @@
 //! Enable the `test-util` feature to use the simulated nodes in another crate.
 
 #[cfg(any(test, feature = "test-util"))]
+pub mod rendezvous;
+#[cfg(any(test, feature = "test-util"))]
 pub mod world;

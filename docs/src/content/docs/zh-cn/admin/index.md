@@ -55,6 +55,17 @@ fileos node connect /ip4/192.0.2.10/tcp/4001/p2p/12D3KooW…
 
 如果一个节点常在线，比如 VPS 或家里的盒子，告诉它：`fileos node always-on yes`。这样默认情况下，它会先于其他节点处理用户的 App 的工作（文件变更和定时任务）。
 
+## 担任会合节点
+
+会合节点保存小的、加密的地址记录，让人们能找到一个身份的节点。默认情况下，节点只为自己的身份和它信任的节点做这件事。有公网地址的节点可以为所有人做：
+
+```sh
+fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
+  --rendezvous-records 1000000
+```
+
+记录只保存在内存中（每条约 2 KiB，DID 日志长的身份更多），每个名字和每个 IP 地址都有限额。人们用 `fileos identity add-rendezvous <地址>` 把它加到自己的身份里。给他们的地址末尾要带 `/p2p/<peer ID>`（`fileos node status` 的 `listen` 行里有它），这样别的节点无法冒充它应答。`--rendezvous off` 关闭这个功能。
+
 ## 数据目录
 
 ```text

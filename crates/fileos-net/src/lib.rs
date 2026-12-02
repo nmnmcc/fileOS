@@ -15,11 +15,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
+use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse};
 use fileos_space::Msg;
 use fileos_space::work;
 use libp2p::futures::StreamExt as _;
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;
+use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, autonat, dcutr, identify, identity, mdns, noise,
@@ -41,6 +43,10 @@ const WORK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_MESSAGE: u64 = 64 << 20;
 /// Keep queues short because a sync message can hold many entries.
 const QUEUE_CAPACITY: usize = 8;
+/// The largest rendezvous request: one record.
+const MAX_RENDEZVOUS_REQUEST: u64 = 8 << 10;
+/// The largest rendezvous answer: the records under one name.
+const MAX_RENDEZVOUS_RESPONSE: u64 = 256 << 10;
 
 /// How the network starts.
 #[derive(Clone, Debug, Default)]
@@ -79,6 +85,30 @@ pub enum Event {
         id: u64,
         answer: Result<Box<work::Answer>, String>,
     },
+    /// A rendezvous request from a peer. Answer it with
+    /// [`Command::RendezvousAnswer`] and the same `id`.
+    RendezvousRequest {
+        from: PublicKey,
+        /// The address the request came from, for the limits of the store.
+        addr: Option<Address>,
+        id: u64,
+        request: Box<RvRequest>,
+    },
+    /// The answer to [`Command::Rendezvous`] with this `tag`: `None` when it
+    /// failed.
+    RendezvousResponse {
+        tag: u64,
+        response: Option<Box<RvResponse>>,
+    },
+}
+
+/// Whom a rendezvous request goes to.
+#[derive(Clone, Debug)]
+pub enum To {
+    Node(PublicKey),
+    /// An address. With `/p2p/<peer>` at its end, the request goes to that
+    /// peer there; without, to whatever node answers there.
+    Addr(Address),
 }
 
 /// What the node asks the network to do.
@@ -101,6 +131,18 @@ pub enum Command {
         id: u64,
         answer: Box<work::Answer>,
     },
+    /// Sends a rendezvous request. The answer comes as
+    /// [`Event::RendezvousResponse`] with the same `tag`.
+    Rendezvous {
+        to: To,
+        tag: u64,
+        request: Box<RvRequest>,
+    },
+    /// Answers the rendezvous request `id`.
+    RendezvousAnswer {
+        id: u64,
+        response: Box<RvResponse>,
+    },
 }
 
 /// An address on the network.
@@ -114,6 +156,17 @@ impl std::str::FromStr for Address {
         text.parse::<Multiaddr>()
             .map(Self)
             .map_err(|e| Error::invalid(format!("not a multiaddr: {e}")))
+    }
+}
+
+impl Address {
+    /// The IP address that the address starts with, if it does.
+    pub fn ip(&self) -> Option<std::net::IpAddr> {
+        match self.0.iter().next()? {
+            libp2p::multiaddr::Protocol::Ip4(ip) => Some(ip.into()),
+            libp2p::multiaddr::Protocol::Ip6(ip) => Some(ip.into()),
+            _ => None,
+        }
     }
 }
 
@@ -171,6 +224,10 @@ mod behaviour {
         pub autonat: autonat::Behaviour,
         pub sync: request_response::cbor::Behaviour<Msg, bool>,
         pub work: request_response::cbor::Behaviour<work::Request, work::Answer>,
+        pub rendezvous: request_response::cbor::Behaviour<
+            fileos_id::rendezvous::Request,
+            fileos_id::rendezvous::Response,
+        >,
     }
 }
 
@@ -231,6 +288,16 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
                 [(StreamProtocol::new(WORK_PROTOCOL), ProtocolSupport::Full)],
                 request_response::Config::default().with_request_timeout(WORK_TIMEOUT),
             );
+            let rendezvous = request_response::cbor::Behaviour::with_codec(
+                request_response::cbor::codec::Codec::default()
+                    .set_request_size_maximum(MAX_RENDEZVOUS_REQUEST)
+                    .set_response_size_maximum(MAX_RENDEZVOUS_RESPONSE),
+                [(
+                    StreamProtocol::new(fileos_id::rendezvous::PROTOCOL),
+                    ProtocolSupport::Full,
+                )],
+                request_response::Config::default().with_request_timeout(Duration::from_secs(20)),
+            );
             let mdns = if mdns_on {
                 mdns::tokio::Behaviour::new(mdns::Config::default(), me).ok()
             } else {
@@ -248,6 +315,7 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
                 autonat: autonat::Behaviour::new(me, autonat::Config::default()),
                 sync,
                 work,
+                rendezvous,
             }
         })
         .map_err(|e| net_error(&e))?
@@ -271,6 +339,74 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
     Ok((Commands(cmd_tx), Events(event_rx)))
 }
 
+/// Rendezvous requests on their way.
+#[derive(Default)]
+struct Rendezvous {
+    /// Requests sent, by libp2p ID: their tags.
+    out: HashMap<request_response::OutboundRequestId, u64>,
+    /// Requests to send once a dial to an address with no peer ID connects,
+    /// by the ID of the connection.
+    dialing: HashMap<libp2p::swarm::ConnectionId, (u64, RvRequest)>,
+    /// Requests from peers, by our ID: where the answer goes.
+    answers: HashMap<u64, request_response::ResponseChannel<RvResponse>>,
+    /// The address at the other end of each connection.
+    remote: HashMap<libp2p::swarm::ConnectionId, Multiaddr>,
+    next: u64,
+}
+
+/// An address with `/dns/…`, `/dns4/…` or `/dns6/…` first, as IP addresses
+/// from the resolver of the machine.
+async fn resolve(addr: Multiaddr) -> Vec<Multiaddr> {
+    use libp2p::multiaddr::Protocol;
+    let mut parts = addr.iter();
+    let (host, want) = match parts.next() {
+        Some(Protocol::Dns(h)) => (h.to_string(), None),
+        Some(Protocol::Dns4(h)) => (h.to_string(), Some(true)),
+        Some(Protocol::Dns6(h)) => (h.to_string(), Some(false)),
+        _ => return vec![addr],
+    };
+    let rest: Vec<Protocol<'_>> = parts.collect();
+    let port = rest
+        .iter()
+        .find_map(|p| match p {
+            Protocol::Tcp(port) => Some(*port),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let Ok(ips) = tokio::net::lookup_host((host.as_str(), port)).await else {
+        return Vec::new();
+    };
+    ips.filter(|ip| want.is_none_or(|v4| ip.is_ipv4() == v4))
+        .map(|ip| {
+            let mut out = Multiaddr::empty();
+            out.push(match ip.ip() {
+                std::net::IpAddr::V4(a) => Protocol::Ip4(a),
+                std::net::IpAddr::V6(a) => Protocol::Ip6(a),
+            });
+            for p in &rest {
+                out.push(p.clone());
+            }
+            out
+        })
+        .collect()
+}
+
+fn is_dns(addr: &Multiaddr) -> bool {
+    use libp2p::multiaddr::Protocol;
+    matches!(
+        addr.iter().next(),
+        Some(Protocol::Dns(_) | Protocol::Dns4(_) | Protocol::Dns6(_))
+    )
+}
+
+/// The peer ID at the end of an address, if there is one.
+fn peer_of(addr: &Multiaddr) -> Option<PeerId> {
+    match addr.iter().last()? {
+        libp2p::multiaddr::Protocol::P2p(peer) => Some(peer),
+        _ => None,
+    }
+}
+
 async fn run(
     mut swarm: Swarm<Behaviour>,
     mut commands: mpsc::Receiver<Command>,
@@ -278,8 +414,22 @@ async fn run(
 ) {
     let mut requests = HashMap::new();
     let mut work = Work::default();
+    let mut rv = Rendezvous::default();
+    // Rendezvous requests to /dns/ addresses, once the names are looked up.
+    let (resolved_tx, mut resolved) = mpsc::channel::<(u64, Box<RvRequest>, Option<Multiaddr>)>(64);
     loop {
         tokio::select! {
+            Some((tag, request, addr)) = resolved.recv() => {
+                let failed = match addr {
+                    Some(addr) => send_rendezvous(&mut swarm, &mut rv, To::Addr(Address(addr)), tag, *request),
+                    None => Some(Event::RendezvousResponse { tag, response: None }),
+                };
+                if let Some(failed) = failed
+                    && events.send(failed).await.is_err()
+                {
+                    return;
+                }
+            }
             command = commands.recv() => match command {
                 None => return,
                 Some(Command::Send { to, msg }) => {
@@ -316,9 +466,28 @@ async fn run(
                         tracing::warn!(name: "network.dial.failed", address = %text, error = %e, "could not dial node");
                     }
                 }
+                Some(Command::Rendezvous { to: To::Addr(addr), tag, request }) if is_dns(&addr.0) => {
+                    let back = resolved_tx.clone();
+                    tokio::spawn(async move {
+                        let addr = resolve(addr.0).await.into_iter().next();
+                        let _ = back.send((tag, request, addr)).await;
+                    });
+                }
+                Some(Command::Rendezvous { to, tag, request }) => {
+                    if let Some(failed) = send_rendezvous(&mut swarm, &mut rv, to, tag, *request)
+                        && events.send(failed).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                Some(Command::RendezvousAnswer { id, response }) => {
+                    if let Some(channel) = rv.answers.remove(&id) {
+                        let _ = swarm.behaviour_mut().rendezvous.send_response(channel, *response);
+                    }
+                }
             },
             event = swarm.select_next_some() => {
-                if let Some(event) = handle(&mut swarm, event, &mut requests, &mut work)
+                if let Some(event) = handle(&mut swarm, event, &mut requests, &mut work, &mut rv)
                     && events.send(event).await.is_err()
                 {
                     return;
@@ -342,14 +511,129 @@ struct Work {
 /// time. More are answered at once with a failure.
 const MAX_WORK_IN: usize = 64;
 
+/// Sends a rendezvous request, or dials first. Gives an event when it
+/// failed at once.
+fn send_rendezvous(
+    swarm: &mut Swarm<Behaviour>,
+    rv: &mut Rendezvous,
+    to: To,
+    tag: u64,
+    request: RvRequest,
+) -> Option<Event> {
+    let failed = Event::RendezvousResponse {
+        tag,
+        response: None,
+    };
+    match to {
+        To::Node(key) => {
+            let peer = peer_for(key)?;
+            let id = swarm
+                .behaviour_mut()
+                .rendezvous
+                .send_request(&peer, request);
+            rv.out.insert(id, tag);
+        }
+        To::Addr(addr) => {
+            if let Some(peer) = peer_of(&addr.0) {
+                swarm.add_peer_address(peer, addr.0);
+                let id = swarm
+                    .behaviour_mut()
+                    .rendezvous
+                    .send_request(&peer, request);
+                rv.out.insert(id, tag);
+            } else {
+                let opts = DialOpts::unknown_peer_id().address(addr.0).build();
+                let connection = opts.connection_id();
+                if swarm.dial(opts).is_err() {
+                    return Some(failed);
+                }
+                rv.dialing.insert(connection, (tag, request));
+            }
+        }
+    }
+    None
+}
+
 /// Handles a swarm event and gives any event for the node.
 fn handle(
     swarm: &mut Swarm<Behaviour>,
     event: SwarmEvent<BehaviourEvent>,
     requests: &mut HashMap<request_response::OutboundRequestId, Hash>,
     work: &mut Work,
+    rv: &mut Rendezvous,
 ) -> Option<Event> {
+    // A dial for a rendezvous request ended.
+    match &event {
+        SwarmEvent::ConnectionEstablished {
+            peer_id,
+            connection_id,
+            endpoint,
+            ..
+        } => {
+            rv.remote
+                .insert(*connection_id, endpoint.get_remote_address().clone());
+            if let Some((tag, request)) = rv.dialing.remove(connection_id) {
+                let id = swarm
+                    .behaviour_mut()
+                    .rendezvous
+                    .send_request(peer_id, request);
+                rv.out.insert(id, tag);
+            }
+        }
+        SwarmEvent::ConnectionClosed { connection_id, .. } => {
+            rv.remote.remove(connection_id);
+        }
+        SwarmEvent::OutgoingConnectionError { connection_id, .. } => {
+            if let Some((tag, _)) = rv.dialing.remove(connection_id) {
+                return Some(Event::RendezvousResponse {
+                    tag,
+                    response: None,
+                });
+            }
+        }
+        _ => {}
+    }
     let event = match event {
+        SwarmEvent::Behaviour(BehaviourEvent::Rendezvous(request_response::Event::Message {
+            peer,
+            connection_id,
+            message:
+                request_response::Message::Request {
+                    request, channel, ..
+                },
+        })) => {
+            let from = node_key(&peer)?;
+            rv.next += 1;
+            rv.answers.insert(rv.next, channel);
+            // Answers that never come must not pile up.
+            if rv.answers.len() > 1024 {
+                rv.answers.retain(|_, c| c.is_open());
+            }
+            Event::RendezvousRequest {
+                from,
+                addr: rv.remote.get(&connection_id).cloned().map(Address),
+                id: rv.next,
+                request: Box::new(request),
+            }
+        }
+        SwarmEvent::Behaviour(BehaviourEvent::Rendezvous(request_response::Event::Message {
+            message:
+                request_response::Message::Response {
+                    request_id,
+                    response,
+                },
+            ..
+        })) => Event::RendezvousResponse {
+            tag: rv.out.remove(&request_id)?,
+            response: Some(Box::new(response)),
+        },
+        SwarmEvent::Behaviour(BehaviourEvent::Rendezvous(
+            request_response::Event::OutboundFailure { request_id, .. },
+        )) => Event::RendezvousResponse {
+            tag: rv.out.remove(&request_id)?,
+            response: None,
+        },
+
         SwarmEvent::NewListenAddr { address, .. } => Event::Listening(address.to_string()),
         SwarmEvent::ConnectionEstablished {
             peer_id,

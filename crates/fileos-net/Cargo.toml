@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 fileos-core.workspace = true
 fileos-space.workspace = true
+fileos-id.workspace = true
 libp2p.workspace = true
 tokio.workspace = true
 tracing.workspace = true

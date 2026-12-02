@@ -59,7 +59,14 @@ async fn an_identity_has_its_nodes() {
     assert_eq!(id.nodes, [laptop.key()]);
     let link: Link = id.link.unwrap().parse().unwrap();
     assert_eq!(link.did, did);
-    assert_eq!(link.hints, laptop.status().listening);
+    // The hints are the addresses of the node, then the rendezvous list.
+    let mut hints = laptop.status().listening;
+    hints.extend(
+        fileos_node::PROJECT_RENDEZVOUS
+            .iter()
+            .map(|a| (*a).to_string()),
+    );
+    assert_eq!(link.hints, hints);
     laptop.identity_new().unwrap_err();
 
     // The laptop adds the VPS, and the VPS joins.

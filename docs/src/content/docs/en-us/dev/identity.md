@@ -4,9 +4,11 @@ description: How a person has one identity, and how anyone who knows it finds al
 ---
 
 :::note[Status: design, partly built]
-`did:fileos`, the identity space, node certificates, identity links, more
-keys, domain names and address records are built (steps 1 to 3 of the
-[plan](#plan)). The rest is not built yet.
+Steps 1 to 4 of the [plan](#plan) are built: `did:fileos`, the identity
+space, node certificates, identity links, more keys, domain names, address
+records and rendezvous. The project does not run a rendezvous node yet
+(step 5), so the default rendezvous list is empty. Relay addresses in
+address records are not built yet.
 :::
 
 ## The goal
@@ -291,8 +293,10 @@ for the nodes that its owner trusts.
 
 ### The rendezvous service of the project
 
-The project also runs a rendezvous node, on one small server with a relay
-that has limits. One small server is enough for a very large number of
+The project will also run a rendezvous node, on one small server with a
+relay that has limits. It does not run one yet (step 5): until it does, the
+default list (`PROJECT_RENDEZVOUS`) is empty. Its address will have
+`/p2p/<peer ID>` at the end, so that no other node can answer in its place. One small server is enough for a very large number of
 identities: a million identities is about 1 GB of memory, and the signatures
 of their records take about a tenth of one CPU core.
 
@@ -300,7 +304,7 @@ It is not special:
 
 - It runs the normal `fileos`, with the same code and protocol as any other
   rendezvous node. Its address is not in the kernel.
-- It is a default in the policy. A new identity has
+- It is a default in the policy. A new identity will have
   it in its rendezvous list. `fileos identity` shows it, and one command takes it away.
 - The nodes of the owner come first. When an identity has a node with a public
   address, that node comes first in the list and in the hints of its link.
@@ -322,20 +326,36 @@ key  = BLAKE3 derive_key("fileos rendezvous key v1",  DID || p)
 - The record is kept under `name`. The name is new every day, and it cannot
   be followed back to the DID.
 - The record is encrypted with `key`, with XChaCha20-Poly1305. Inside it are
-  the node certificate (signed by the signing key) and the address record
-  (signed by `N`).
+  the node certificate (signed by the signing key), the address record
+  (signed by `N`), and the line of the DID log, so that a reader can check
+  the certificate before it uses the record.
 - Anyone who knows the DID can make `name` and `key` and find the record.
   Anyone who does not know the DID cannot.
 
 On the rendezvous node, each node `N` has its own place under a name. Only
-`N` can change its place, because the record is signed by `N`. Someone may
-put records of no value under a name, but only someone who knows the DID knows
-the name, the limits keep this small, and readers throw away records that do
-not check.
+`N` can change its place, because the record is signed by `N`.
+
+Anyone who knows the DID can also put records under its name, with node
+keys of their own. The rendezvous node cannot tell them from good ones,
+because it does not know the DID. So:
+
+- A reader uses a record only when its certificate is signed by the signing
+  key that the DID log has now. The log is what the reader knows, and the
+  lines in the records. A look that gets only records that do not check
+  goes on to ask the next group. So a false record cannot send a reader to
+  another address.
+- When a name is full, the oldest record under it goes. The nodes of the
+  identity send their records again every hour, so they get back in.
+- Each IP address (for IPv6, each /64) may send 10 records a minute and
+  have 64 records in the store.
+
+A rendezvous node and a reader that does not know the identity cannot see
+that a node was revoked: the node itself sees that when it connects (with
+`Iam`).
 
 In the last two hours of a period, nodes also send their records for the next
-period. When people look, they try the period of now and then the one before
-it, in case clocks are not the same.
+period. When people look, they try the period of now, and in its first two
+hours also the one before it, in case clocks are not the same.
 
 ### Why not the key blinding of Tor
 
@@ -378,6 +398,11 @@ shared rendezvous node or friend, we cannot find the nodes. In practice
 people get an identity from a link, a QR code or a friend, so there are
 always hints.
 
+`fileos identity find <DID, link or domain>` does a look and connects to the
+nodes it finds. It checks the certificate in each record with the DID log
+before it dials, and a found node shows again that it is a node of the
+identity (with `Iam`) when it connects.
+
 ## The protocol
 
 A libp2p request-response protocol, `/fileos/rendezvous/1`, with CBOR messages:
@@ -387,6 +412,64 @@ A libp2p request-response protocol, `/fileos/rendezvous/1`, with CBOR messages:
 
 The logic (records, checks, limits, what a rendezvous node keeps, the steps of
 a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
+
+## How it is built
+
+- **Records.** `fileos_id::rendezvous`. A record has the name, the node `N`,
+  `seq` and the end time in the clear, the sealed certificate, address
+  record and line of the DID log, and the signature of `N` over all of them.
+  The nonce comes from the key and what is sealed. A record ends when its
+  address record ends, or two hours after the end of its own period. It is
+  at most 16 KiB, room for a log of about 25 operations. A rendezvous node
+  takes no record that ends more than 29 hours after the time now.
+- **Sending.** A node of an identity sends its records for this period (and
+  in the last two hours, for the next one) to every node in the rendezvous
+  list and to the connected nodes of its identity, and keeps them in its own
+  store. It sends again when its address record changes, at a new period,
+  and every hour.
+- **The rendezvous list** is the file `/rendezvous` in the identity space,
+  one multiaddr on each line. With no file, the list is the project's
+  rendezvous nodes (`PROJECT_RENDEZVOUS` in `fileos-node`), which is empty
+  until the project runs one. Every address in it must have a peer ID (a
+  test checks this). `fileos identity add-rendezvous <addr> [--first]` and
+  `fileos identity remove-rendezvous <addr>` change the list; removing a
+  project's node writes a list without it. `fileos identity` shows the list
+  (`meet`), and the link of a node has its addresses and then the list as
+  hints. An address with `/dns/…` is looked up with the resolver of the
+  machine; an address with no `/p2p/…` goes to whatever node answers there.
+- **Whom a node helps** is a policy (`--rendezvous` of `fileos node run`):
+  `owner` by default (the nodes of its identity, and the nodes and people
+  with a grant in a space on the node), `everyone`, or `off`. Anyone may ask
+  `Find`.
+- **Limits** (`Limits`, a policy): 10 000 records by default
+  (`--rendezvous-records`); 16 places for each name, where the oldest goes
+  when a new one comes; 10 writes a minute and 64 records for each IP
+  address (for IPv6, each /64); 16 KiB for each record; and records end.
+  The store is in memory only, and so is the count of writes (at most 1024
+  addresses, or one for each record the store may have).
+- **Tests** in `fileos-sim` (`rendezvous`): a look finds every node; a name
+  shows nothing of the DID; the order of a look; records over the end of a
+  period; every limit; records that do not check; a name full of false
+  records, where the real record still gets in and is the only one found;
+  a look that does not end on false records; a node of the identity that
+  answers for all of its nodes, and that has nothing after a restart until
+  they send again. `fileos-node/tests/rendezvous.rs` does a look over
+  libp2p.
+
+### Running a rendezvous node
+
+Any node with a public address can be a rendezvous node for many people,
+with no other program:
+
+```sh
+fileos node init
+fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
+  --rendezvous-records 1000000
+```
+
+A million records is about 1 GB of memory (more when identities have long
+DID logs). To make it the default for everyone, the project puts its
+address, with its peer ID, in `PROJECT_RENDEZVOUS` (step 5).
 
 ## Plan
 
@@ -399,6 +482,6 @@ a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
 3. **Address records:** nodes sign their addresses, and the nodes of one
    identity send them to each other. Built.
 4. **Rendezvous:** names and encryption by period, the rendezvous store with
-   its limits, the order of a look, and the project's rendezvous node as a
-   default. Tests in `fileos-sim`.
+   its limits, the order of a look, and a default list for the project's
+   rendezvous node (empty until step 5). Tests in `fileos-sim`. Built.
 5. **The project's rendezvous node:** put it on a server.

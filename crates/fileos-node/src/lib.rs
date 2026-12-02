@@ -41,10 +41,12 @@ mod auth;
 mod identity;
 mod names;
 mod net;
+mod rendezvous;
 mod work;
 
 #[doc(inline)]
 pub use app::{Installed, app_id, pack_app};
+pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
 pub use fileos_space::work::{
     Answer as WorkAnswer, Fetch, Kind as EventKind, Route, list_text as node_list_text,
@@ -56,6 +58,10 @@ pub use identity::{IDENTITY_AT, Identity, NameCheck, parse_key, parse_principal}
 pub use names::NameLookup;
 #[doc(inline)]
 pub use net::NetConfig;
+#[doc(inline)]
+pub use rendezvous::{
+    Finding, FoundNode, Help, PROJECT_RENDEZVOUS, RENDEZVOUS_FILE, RendezvousConfig,
+};
 
 /// The prefix of the files in the home space that say what is mounted where.
 const MOUNTS: &str = ".mounts/";
@@ -181,6 +187,18 @@ struct Inner {
     signing_key: Option<SecretKey>,
     /// The addresses this node last signed, and when.
     addresses_sent: Option<(Vec<String>, u64)>,
+    /// The address record this node last signed.
+    own_record: Option<fileos_id::address::AddressRecord>,
+    /// The records this node keeps as a rendezvous node, in memory only.
+    rendezvous: fileos_id::rendezvous::Store,
+    rendezvous_config: RendezvousConfig,
+    /// The looks for identities on their way, by tag.
+    looks: BTreeMap<u64, fileos_id::rendezvous::Look>,
+    /// The last tag of a rendezvous request.
+    rendezvous_tag: u64,
+    /// What this node last sent to rendezvous nodes: the number of its
+    /// address record, the periods, and when.
+    rendezvous_sent: Option<(u64, Vec<u64>, u64)>,
     /// The identity space that is mounted, and the one the identity moved
     /// to from it with a new signing key, while the mount is not changed yet.
     identity_moved: Option<(Hash, Hash)>,
@@ -461,6 +479,12 @@ impl Node {
             signing_key,
             identity_moved: None,
             addresses_sent: None,
+            own_record: None,
+            rendezvous: fileos_id::rendezvous::Store::default(),
+            rendezvous_config: RendezvousConfig::default(),
+            looks: BTreeMap::new(),
+            rendezvous_tag: 0,
+            rendezvous_sent: None,
         };
         // Follow the mounted spaces that are not here yet.
         for (_, id) in inner.mounts() {
