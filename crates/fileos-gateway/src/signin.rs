@@ -13,9 +13,12 @@
 //! | `POST /token`                  | Codes and refresh tokens for tokens (with `DPoP`)   |
 //! | `POST /revoke`                 | Takes back a sign-in (RFC 7009)                     |
 //! | `GET /signin.js`               | The script of the two pages                         |
+//! | `POST /links`                  | A signed URL for the app (with `DPoP`)              |
+//! | `POST /links/revoke`           | Takes back a signed URL of the app (with `DPoP`)    |
 //!
-//! `/token` and `/revoke` take requests from the origins of the apps on
-//! this node only (CORS). The pages and their requests are same-origin.
+//! `/token`, `/revoke` and `/links` take requests from the origins of the
+//! apps on this node only (CORS). The pages and their requests are
+//! same-origin.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,12 +43,21 @@ pub fn is_sign_in(path: &str) -> bool {
             | "/token"
             | "/revoke"
             | "/signin.js"
+            | "/links"
+            | "/links/revoke"
     )
 }
 
 /// The paths that apps call from their own origins.
 pub fn is_cross_origin(path: &str) -> bool {
-    matches!(path, "/token" | "/revoke")
+    matches!(path, "/token" | "/revoke" | "/links" | "/links/revoke")
+}
+
+/// The ID of the app with this origin, if it is an app on this node.
+fn app_of_origin(node: &Node, origin: &str, kernel_host: &str) -> Option<String> {
+    node.http_apps()
+        .into_iter()
+        .find(|id| app_origin(id, kernel_host) == origin)
 }
 
 pub fn now() -> u64 {
@@ -252,6 +264,7 @@ pub struct Request<'a> {
     pub host: &'a str,
     pub origin: Option<&'a str>,
     pub dpop: Option<&'a str>,
+    pub authorization: Option<&'a str>,
     pub body: Vec<u8>,
 }
 
@@ -275,7 +288,7 @@ pub fn handle(node: &Node, req: &Request<'_>) -> Reply {
         h.insert("vary", HeaderValue::from_static("origin"));
         h.insert(
             "access-control-allow-headers",
-            HeaderValue::from_static("content-type, dpop"),
+            HeaderValue::from_static("authorization, content-type, dpop"),
         );
         h.insert(
             "access-control-allow-methods",
@@ -375,7 +388,10 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                 &serde_json::json!({ "redirect": redirect }),
             ))
         }
-        (&Method::OPTIONS, "/token" | "/revoke") => Ok(reply(StatusCode::NO_CONTENT, "")),
+        (&Method::OPTIONS, "/token" | "/revoke" | "/links" | "/links/revoke") => {
+            Ok(reply(StatusCode::NO_CONTENT, ""))
+        }
+        (&Method::POST, "/links" | "/links/revoke") => links(node, req, now),
         (&Method::POST, "/token") => {
             let form = form(&req.body);
             let client_id = field(&form, "client_id");
@@ -433,6 +449,76 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
         }
         _ => Ok(reply(StatusCode::METHOD_NOT_ALLOWED, "")),
     }
+}
+
+/// `POST /links` and `POST /links/revoke`: an app, signed in for the person
+/// with a `DPoP` token, makes a signed URL on its own origin, or takes one
+/// back.
+fn links(node: &Node, req: &Request<'_>, now: u64) -> Result<Reply, Error> {
+    let Some(origin) = req.origin else {
+        return Ok(oauth_error(
+            "invalid_client",
+            &Error::invalid("no origin".into()),
+        ));
+    };
+    let Some(app) = app_of_origin(node, origin, req.host) else {
+        return Ok(oauth_error(
+            "invalid_client",
+            &Error::invalid("not an app of this node".into()),
+        ));
+    };
+    let url = format!("http://{}{}", req.host, req.path);
+    let checked = req
+        .authorization
+        .and_then(|a| a.strip_prefix("DPoP "))
+        .ok_or_else(|| Error::invalid("a DPoP token is needed".into()))
+        .and_then(|token| {
+            node.sign_in(|a| {
+                a.check(
+                    token,
+                    req.dpop.unwrap_or_default(),
+                    "POST",
+                    &url,
+                    origin,
+                    now,
+                )
+            })
+        });
+    if let Err(e) = checked {
+        tracing::info!("links: {e}");
+        let mut answer = reply(StatusCode::UNAUTHORIZED, "the sign-in is not good\n");
+        answer.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("DPoP error=\"invalid_token\", algs=\"ES256 EdDSA\""),
+        );
+        return Ok(answer);
+    }
+    let form = form(&req.body);
+    if req.path == "/links/revoke" {
+        node.revoke_link(&app, field(&form, "id"))?;
+        return Ok(reply(StatusCode::OK, ""));
+    }
+    let path = field(&form, "path");
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err(Error::invalid(
+            "`path` must be a path, such as /a.jpg".into(),
+        ));
+    }
+    let method = match field(&form, "method") {
+        "" => "GET",
+        m => m,
+    };
+    let expires_in = match field(&form, "expires_in") {
+        "" => fileos_node::LINK_TTL,
+        n => n
+            .parse()
+            .map_err(|_e| Error::invalid("`expires_in` is a number of seconds".into()))?,
+    };
+    let (url, link) = node.sign_link(&format!("{origin}{path}"), method, now, expires_in)?;
+    Ok(json(
+        StatusCode::OK,
+        &serde_json::json!({ "url": url, "id": link.id, "expires_at": link.exp }),
+    ))
 }
 
 /// Checks the sign-in of a request to an app. Gives back the person, or

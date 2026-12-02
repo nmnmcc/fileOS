@@ -69,3 +69,100 @@ impl Node {
         result
     }
 }
+
+/// Where the signed URLs that were taken back are, in the home space:
+/// `.links/<app>/<id>`, so that every node of the person says no to them.
+pub(super) const LINKS: &str = ".links/";
+
+/// The longest time a signed URL may last, in seconds (a policy, with a
+/// default). A mark that takes one back is kept this long, then deleted:
+/// by then the link has ended anyway.
+pub const LINK_MAX_TTL: u64 = 30 * 24 * 60 * 60;
+
+/// How long a signed URL lasts when the app does not say (a policy, with a
+/// default).
+pub const LINK_TTL: u64 = 60 * 60;
+
+fn link_name(app: &str, id: &str) -> Result<String, Error> {
+    let good = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !good(app) || !good(id) {
+        return Err(Error::invalid("not an app ID and a link ID".into()));
+    }
+    Ok(format!("{LINKS}{app}/{id}"))
+}
+
+impl Node {
+    /// Makes a signed URL (RFC 9246) for `method` on `url`, an absolute URL
+    /// of an app, signed by this node for the person. It lasts
+    /// `expires_in` seconds from `now`, at most [`LINK_MAX_TTL`].
+    ///
+    /// # Errors
+    ///
+    /// When the URL is not good, or `expires_in` is 0 or too long.
+    pub fn sign_link(
+        &self,
+        url: &str,
+        method: &str,
+        now: u64,
+        expires_in: u64,
+    ) -> Result<(String, fileos_auth::link::Link), Error> {
+        if expires_in == 0 || expires_in > LINK_MAX_TTL {
+            return Err(Error::invalid(format!(
+                "a signed URL lasts from 1 second to {LINK_MAX_TTL} seconds"
+            )));
+        }
+        let inner = self.inner();
+        let person = self.person_locked(&inner);
+        fileos_auth::link::issue(&inner.key, &person, url, method, now, now + expires_in)
+    }
+
+    /// Checks a request for `method` on `url` (the full URL, with its
+    /// signing package) to the app `app`. A link signed by any node of the
+    /// person is good, if it was not taken back. Gives back the person and
+    /// the link.
+    ///
+    /// # Errors
+    ///
+    /// When the link is not good, has ended, or was taken back.
+    pub fn check_link(
+        &self,
+        app: &str,
+        url: &str,
+        method: &str,
+        now: u64,
+    ) -> Result<(String, fileos_auth::link::Link), Error> {
+        let inner = self.inner();
+        let person = self.person_locked(&inner);
+        let link = fileos_auth::link::check(url, method, &person, &inner.person_nodes(), now)?;
+        let name = link_name(app, &link.id)?;
+        let taken_back = inner
+            .node
+            .space(inner.home)
+            .is_some_and(|s| !s.find(&name).is_empty());
+        if taken_back {
+            return Err(Error::invalid("the signed URL was taken back".into()));
+        }
+        Ok((person, link))
+    }
+
+    /// Takes back a signed URL of the app `app`, on every node of the
+    /// person, as soon as the home space syncs.
+    ///
+    /// # Errors
+    ///
+    /// When the IDs are not good, or the mark cannot be written.
+    pub fn revoke_link(&self, app: &str, id: &str) -> Result<(), Error> {
+        let name = link_name(app, id)?;
+        let mut inner = self.inner();
+        let home = inner.home;
+        let result = inner.put_name(None, home, &name, b"taken back\n", &self.shared.changed);
+        drop(inner);
+        self.pump();
+        result
+    }
+}

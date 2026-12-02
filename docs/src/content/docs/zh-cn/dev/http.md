@@ -4,7 +4,7 @@ description: App 和插件怎样通过 HTTP 提供服务，每个都有自己的
 ---
 
 :::note[状态：部分已实现]
-网关、App 作为 HTTP 服务器，以及登录（[计划](#计划)的第 1 到 3 步）已经实现，但签名 URL 和 OpenID Connect 还没有。其余部分还没有实现。
+网关、App 作为 HTTP 服务器、登录和签名 URL（[计划](#计划)的第 1 到 3 步）已经实现，但 OpenID Connect 还没有。其余部分还没有实现。
 :::
 
 ## 目标
@@ -60,6 +60,29 @@ http://<plugin-id>.localhost:<端口>/    带界面的插件
 - **发给 App 的请求**带上 `Authorization: DPoP <token>` 和针对这个方法与 URL 的 `DPoP` 证明（`ES256` 或 `EdDSA`）时，App 会收到 `FileOS-User: <DID>`。给别的 App 的令牌、用别的密钥签的证明、或用过的证明，都得到 `401`。
 - 节点把 passkey 和刷新令牌的哈希保存在 `auth.cbor` 中，过期的会被丢弃。
 
+### 签名 URL
+
+我们使用 URI Signing（RFC 9246），也就是 CDN 签名 URL 的标准，而不是自己设计一种格式。签名 URL 就是原来的 URL 再加一个查询参数 `URISigningPackage`，它的值是一个 JWT：
+
+```
+http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERTQSIs…
+```
+
+- **用节点密钥签名**，算法是 `EdDSA`（Ed25519，RFC 8037）。头里的 `kid` 是节点密钥，`iss` 是这个人（DID）。这个人的任何一个节点都能验证另一个节点签的链接：签名的密钥必须是身份里当前某个节点的密钥。所以请求被转给另一个节点时，链接在本地节点上也能用；节点从身份中移除后，它签的链接也就失效了。
+- **绑定 origin、路径和查询**：`cdniuc` 是 `hash:sha-256;…`，即去掉签名包后的 URL 的哈希（使用规范形式：scheme 和主机名小写，去掉 80 端口，`%XX` 大写）。
+- **绑定方法**：`fileos_method`，并写在 `cdnicrit` 中，这样不认识它的验证方会拒绝。`GET` 的链接也可用于 `HEAD`。
+- **结束时间**（`exp`，不留余量），最长为签发后 30 天；App 不指定时为 1 小时。这些都是有默认值的策略。
+- **没有 `jti`**：RFC 9246 规定 JWT ID 只能用一次，而 `<img>` 可能多次加载同一个 URL。带有网关不支持的声明（`jti`、`sub`、`aud`、`cdniip`、`regex:` 容器，或 `cdnicrit` 中不认识的名字）的 JWT 一律拒绝。
+- **可以撤销**：链接的 ID 是其 JWT 的 SHA-256 的前 16 个字节。撤销时，内核在主空间写入 `.links/<app>/<id>`，主空间同步之后，每个节点都会拒绝它。这些标记 30 天后删除，那时它们指向的链接都已过期。
+
+App 的用法：
+
+- 从 App 的 origin（CORS）向内核 origin 发 **`POST /links`**，带上 `Authorization: DPoP <token>` 和 `DPoP` 证明，和 App 自己的请求一样。表单中有 `path`（App origin 上的路径，含查询）、`method`（不填就是 `GET`）和 `expires_in`（秒）。回应是 JSON：`url`、`id` 和 `expires_at`。App 只能为自己的 origin 获取链接。
+- 用同样的方式发 **`POST /links/revoke`**，带上 `id`。App 只能撤销自己的链接。
+- 带着有效签名 URL、没有 `Authorization` 的请求到达 App 时，会带上 `FileOS-User: <DID>` 和 `FileOS-Link: <id>`，URL 保持原样（含签名包），和 RFC 9246 的要求一致。无效、过期或已撤销的链接得到 `403`。
+
+还没有实现的：这个参数以外的路径参数、签名令牌的续期（`cdniets`、`cdnistt`），以及让 App 在节点上的代码（WebAssembly 组件）自己签发链接的方法：目前由 App 的页面来申请。
+
 ## 网关做什么
 
 - 只在本机（127.0.0.1 和 ::1）监听，使用一个用户可以修改的固定端口。其他设备通过 libp2p 连接，而不是通过这个端口。
@@ -105,7 +128,7 @@ HTTP API 遵循 RFC 9110：用 `ETag` 和 `If-Match` 处理版本，用 `Range` 
 
 1. **网关：** 固定端口，只在本机，只接受已知的主机名，安全的默认头。
 2. **App 成为 HTTP 服务器：** 运行时支持 `wasi:http`，按主机名转发请求。
-3. **登录：** `/authorize`、`/token` 和 `/revoke`，passkey，DPoP 和 `FileOS-User` 头（已实现）；签名 URL 和 OpenID Connect（还没有）。
+3. **登录：** `/authorize`、`/token` 和 `/revoke`，passkey，DPoP 和 `FileOS-User` 头，以及签名 URL（已实现）；OpenID Connect（还没有）。
 4. **把网页界面打包进 `fileos`**，以及把用户转到本机节点的项目网页。
 5. **为没有节点的设备提供共享域名。**
 6. **浏览器里的节点。**

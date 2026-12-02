@@ -4,9 +4,9 @@ description: How apps and plugins give their services over HTTP, each with an or
 ---
 
 :::note[Status: built in part]
-The gateway, apps as HTTP servers, and sign-in (steps 1 to 3 of the
-[plan](#plan)) are built, but not signed URLs or OpenID Connect. The rest is
-not built yet.
+The gateway, apps as HTTP servers, sign-in and signed URLs (steps 1 to 3 of
+the [plan](#plan)) are built, but not OpenID Connect. The rest is not built
+yet.
 :::
 
 ## The goal
@@ -111,6 +111,59 @@ for them.
 - The node keeps the passkeys and the hashes of refresh tokens in
   `auth.cbor`; what has ended is dropped.
 
+### Signed URLs
+
+We use URI Signing (RFC 9246), the standard for signed URLs of CDNs, and do
+not make a format of our own. A signed URL is the URL with one more query
+parameter, `URISigningPackage`, whose value is a JWT:
+
+```
+http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERTQSIs…
+```
+
+- **Signed by a node key**, with `EdDSA` (Ed25519, RFC 8037). The `kid` in
+  the header is the node key. `iss` is the person (the DID). Any node of the
+  person checks a link that another node of the person signed: the key must
+  be the key of a node of the identity now. So a link works through the
+  local node when the request is sent on to another node, and the links of
+  a node that is taken away from the identity stop working.
+- **Bound to the origin, the path and the query**: `cdniuc` is
+  `hash:sha-256;…`, the hash of the URL with no package (in normal form:
+  small letters in the scheme and host, no port 80, `%XX` in capitals).
+- **Bound to the method**: `fileos_method`, named in `cdnicrit`, so that a
+  checker that does not know it says no. A link for `GET` is good for `HEAD`
+  too.
+- **An end time** (`exp`, with no leeway), at most 30 days after it is made;
+  1 hour when the app does not say. These are policies, with defaults.
+- **No `jti`**: RFC 9246 says a JWT ID is good only once, and an `<img>` may
+  load a URL many times. A JWT with a claim that the gateway does not do
+  (`jti`, `sub`, `aud`, `cdniip`, a `regex:` container, an unknown name in
+  `cdnicrit`) is not taken.
+- **Revocable**: the ID of a link is the first 16 bytes of the SHA-256 of its
+  JWT. To take one back, the kernel writes `.links/<app>/<id>` in the home
+  space, so every node says no once the home space syncs. The marks are
+  deleted after 30 days, when every link they name has ended.
+
+How an app uses them:
+
+- **`POST /links`** at the kernel's origin, from the app's origin (CORS),
+  with `Authorization: DPoP <token>` and a `DPoP` proof, as for the app's
+  own requests. The form has `path` (a path on the app's origin, with its
+  query), `method` (`GET` if not given) and `expires_in` (in seconds). The
+  answer is JSON: `url`, `id` and `expires_at`. An app gets links only for
+  its own origin.
+- **`POST /links/revoke`**, in the same way, with `id`. An app takes back
+  only its own links.
+- A request with a good signed URL and no `Authorization` reaches the app
+  with `FileOS-User: <DID>` and `FileOS-Link: <id>`, and the URL as it came
+  (with the package), as RFC 9246 says. A link that is not good, has ended
+  or was taken back gets `403`.
+
+Not built yet: path parameters other than this one, renewal of signed
+tokens (`cdniets`, `cdnistt`), and a way for the app's own code on the node
+(the WebAssembly component) to make links: today the app's page asks for
+them.
+
 ## What the gateway does
 
 - It listens on this machine only (127.0.0.1 and ::1), on a fixed port that
@@ -184,7 +237,7 @@ over WebSocket through a relay. It is a way in, not the home of your data:
 2. **Apps as HTTP servers:** `wasi:http` in the runtime, and requests sent by
    host name.
 3. **Sign-in:** `/authorize`, `/token` and `/revoke`, passkeys, DPoP and the
-   `FileOS-User` header (built); signed URLs and OpenID Connect (not yet).
+   `FileOS-User` header, and signed URLs (built); OpenID Connect (not yet).
 4. **The web interface in `fileos`**, and the web page of the project that sends
    people to their local node.
 5. **The shared domain** for devices with no node.
