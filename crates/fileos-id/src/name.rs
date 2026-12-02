@@ -151,17 +151,21 @@ pub mod dns {
         }
     }
 
-    /// The texts of the TXT records in the answer to the query with the ID
-    /// `id`. Each record is its strings put together. A name that is not
-    /// there gives no records.
+    /// The texts of the TXT records in the answer to `query` (made by
+    /// [`query`]). Each record is its strings put together. A name that is
+    /// not there gives no records.
+    ///
+    /// The answer must have the ID and the question of the query. An
+    /// answer that is cut short (the TC flag, because it is too long for
+    /// UDP) is an error: there is no second try over TCP.
     ///
     /// # Errors
     ///
-    /// When the answer is broken, is not for this query, or is an error of
-    /// the server.
-    pub fn txt_answer(id: u16, bytes: &[u8]) -> Result<Vec<String>, Error> {
+    /// When the answer is broken, is not for this query, is cut short, or
+    /// is an error of the server.
+    pub fn txt_answer(query: &[u8], bytes: &[u8]) -> Result<Vec<String>, Error> {
         let bad = || Error::invalid("a broken DNS answer".into());
-        if u16_at(bytes, 0) != Some(id) {
+        if query.len() < 12 || bytes.get(..2) != query.get(..2) {
             return Err(bad());
         }
         let flags = u16_at(bytes, 2).ok_or_else(bad)?;
@@ -181,12 +185,17 @@ pub mod dns {
                 )));
             }
         }
-        let questions = u16_at(bytes, 4).ok_or_else(bad)?;
         let answers = u16_at(bytes, 6).ok_or_else(bad)?;
-        let mut at = 12;
-        for _ in 0..questions {
-            at = skip_name(bytes, at).ok_or_else(bad)? + 4;
+        // The question comes back as it was asked (servers may change the
+        // case of letters).
+        let question = &query[12..];
+        let asked = bytes.get(12..12 + question.len()).ok_or_else(bad)?;
+        if u16_at(bytes, 4) != Some(1) || !asked.eq_ignore_ascii_case(question) {
+            return Err(Error::invalid(
+                "the DNS answer is not for the question asked".into(),
+            ));
         }
+        let mut at = 12 + question.len();
         let mut out = Vec::new();
         for _ in 0..answers {
             at = skip_name(bytes, at).ok_or_else(bad)?;
@@ -261,16 +270,26 @@ mod tests {
         a.extend_from_slice(one.as_bytes());
         a.push(two.len() as u8);
         a.extend_from_slice(two.as_bytes());
-        assert_eq!(dns::txt_answer(0x1234, &a).unwrap(), ["did=did:fileos:abc"]);
-        dns::txt_answer(0x9999, &a).unwrap_err();
-        dns::txt_answer(0x1234, &a[..a.len() - 2]).unwrap_err();
+        assert_eq!(dns::txt_answer(&q, &a).unwrap(), ["did=did:fileos:abc"]);
+        let other = dns::query(0x9999, "_fileos.alice.example").unwrap();
+        dns::txt_answer(&other, &a).unwrap_err();
+        dns::txt_answer(&q, &a[..a.len() - 2]).unwrap_err();
+        // An answer to another question, with the same ID.
+        let mallory = dns::query(0x1234, "_fileos.mallory.example").unwrap();
+        let err = dns::txt_answer(&mallory, &a).unwrap_err();
+        assert!(err.to_string().contains("not for the question"), "{err}");
+        // The case of letters may change.
+        let mut upper = a.clone();
+        upper[14] = b'F';
+        assert_eq!(dns::txt_answer(&q, &upper).unwrap().len(), 1);
+        // An answer that is cut short.
+        let mut cut = a.clone();
+        cut[2] |= 0x02;
+        dns::txt_answer(&q, &cut).unwrap_err();
         // NXDOMAIN.
-        let mut none = q;
+        let mut none = q.clone();
         none[2] = 0x81;
         none[3] = 0x83;
-        assert_eq!(
-            dns::txt_answer(0x1234, &none).unwrap(),
-            Vec::<String>::new()
-        );
+        assert_eq!(dns::txt_answer(&q, &none).unwrap(), Vec::<String>::new());
     }
 }

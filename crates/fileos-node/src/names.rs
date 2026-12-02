@@ -60,7 +60,7 @@ pub fn txt(name_: &str) -> Result<Vec<String>, Error> {
                 let n = socket.recv(&mut buf)?;
                 // Answers to other questions are not for us.
                 if n >= 2 && buf[..2] == id.to_be_bytes() {
-                    return name::dns::txt_answer(id, &buf[..n]);
+                    return name::dns::txt_answer(&query, &buf[..n]);
                 }
             }
         };
@@ -154,8 +154,12 @@ fn body(answer: &[u8], max: usize) -> Option<Vec<u8>> {
                 break;
             }
             let start = line_end + 2;
-            out.extend_from_slice(rest.get(start..start + size)?);
-            rest = rest.get(start + size + 2..)?;
+            let end = start.checked_add(size)?;
+            out.extend_from_slice(rest.get(start..end)?);
+            if out.len() > max {
+                return None;
+            }
+            rest = rest.get(end.checked_add(2)?..)?;
         }
         out
     } else {
@@ -224,6 +228,9 @@ mod tests {
         assert_eq!(body(chunked, 10).unwrap(), b"abc");
         assert_eq!(body(b"HTTP/1.1 404 Not Found\r\n\r\nno", 10), None);
         assert_eq!(body(plain, 2), None);
+        // A chunk size that would go past the end of memory.
+        let huge = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(body(huge, 10), None);
     }
 
     #[test]
