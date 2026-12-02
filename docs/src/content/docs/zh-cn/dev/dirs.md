@@ -460,10 +460,9 @@ fileos fs unshare <path> <who|grant id>
 每一步是一个拉取请求。每一步之后 `main` 都是绿的。
 
 1. **本页。**
-2. **`fileos-dir`**：把 crate `fileos-space` 改名为 `fileos-dir`。目录、`FileKind`、`Create { in }`、`Link`、`Unlink`、树规则、回收站、`children()`。`Summary` 和摘要包含目录成员。模拟测试：同时移动、环、添加优先，以及逐步构建的状态与从全部条目推出的状态对比。
-3. **按 ID 的授权和密钥**：`Resource::Node`、`KeyRef::Dir`、`Wrapped.dir`、每个目录一个密钥、检查 `files.list`、`data.checkpoint`。
-4. **拆分和日志之间的移动**：`Genesis { dir }`、`Adopt`、`Moved`，以及[与拆分同时发生的情况](#与拆分同时发生的情况)中的模拟测试。
-5. **节点**：一棵根树、`/system`、用链接代替挂载、用链接加入身份。
-6. **App 和 `files.rs`**：App 根目录、`granted/<name>`、按目录 ID 的监视、`wasi:filesystem` 中真正的目录。
-7. **命令行和网关。**
-8. **`/by-id` 和显示规则**，文档中不再有“空间”。
+2. **`fileos-dir`**：把 crate `fileos-space` 改名为 `fileos-dir`。目录、`FileKind`、`Create { in }`、`Link`、`Unlink`、树规则、回收站、`children()`。`Summary` 和摘要包含目录成员。按 ID 的授权和密钥也在这一步完成，这样就不用先为树上的前缀写一段代码、之后再删掉：`Resource::Node`、`KeyRef::Dir`、`Wrapped.dir`、每个目录一个密钥、检查 `files.list`、`data.checkpoint`。节点仍然用路径工作：它在日志里沿路径一层层走，缺少的目录就建出来。模拟测试：同时移动、环、添加优先、移动之后的授权和密钥，以及逐步构建的状态与从全部条目推出的状态对比。
+3. **拆分和日志之间的移动**：`Genesis { dir }`、`Adopt`、`Moved`，以及[与拆分同时发生的情况](#与拆分同时发生的情况)中的模拟测试。
+4. **节点**：一棵根树、`/system`、用链接代替挂载、用链接加入身份。
+5. **App 和 `files.rs`**：App 根目录、`granted/<name>`、按目录 ID 的监视、`wasi:filesystem` 中真正的目录。
+6. **命令行和网关。**
+7. **`/by-id` 和显示规则**，文档中不再有“空间”。

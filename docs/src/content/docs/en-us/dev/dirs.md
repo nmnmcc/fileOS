@@ -654,17 +654,20 @@ Each step is one pull request. `main` is green after each one.
 1. **This page.**
 2. **`fileos-dir`**: rename the crate `fileos-space` to `fileos-dir`. Dirs,
    `FileKind`, `Create { in }`, `Link`, `Unlink`, the tree rule, the trash,
-   `children()`. The `Summary` and the digest include membership.
-   Simulation tests: concurrent moves, cycles, add-wins, and the state made
-   step by step against the state worked out from all entries.
-3. **Grants and keys by ID**: `Resource::Node`, `KeyRef::Dir`, `Wrapped.dir`,
-   a key for each dir, `files.list` checked, `data.checkpoint`.
-4. **Split and moves between logs**: `Genesis { dir }`, `Adopt`, `Moved`, and
+   `children()`. The `Summary` and the digest include membership. Grants and
+   keys by ID in the same step, so that no code is written for prefixes on a
+   tree only to be taken out again: `Resource::Node`, `KeyRef::Dir`,
+   `Wrapped.dir`, a key for each dir, `files.list` checked, `data.checkpoint`.
+   The node keeps working with paths: it walks a path in a log, and makes
+   the dirs that are not there. Simulation tests: concurrent moves, cycles,
+   add-wins, grants and keys after moves, and the state made step by step
+   against the state worked out from all entries.
+3. **Split and moves between logs**: `Genesis { dir }`, `Adopt`, `Moved`, and
    the simulation tests in [At the same time as a
    split](#at-the-same-time-as-a-split).
-5. **The node**: one root tree, `/system`, links in place of mounts, joining
+4. **The node**: one root tree, `/system`, links in place of mounts, joining
    an identity with links.
-6. **Apps and `files.rs`**: app root dirs, `granted/<name>`, watches on dir
+5. **Apps and `files.rs`**: app root dirs, `granted/<name>`, watches on dir
    IDs, real dirs in `wasi:filesystem`.
-7. **The command line and the gateway.**
-8. **`/by-id` and the display rule**, and no "space" left in the docs.
+6. **The command line and the gateway.**
+7. **`/by-id` and the display rule**, and no "space" left in the docs.
