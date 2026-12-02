@@ -79,21 +79,6 @@ async fn named_watches_send_batches_from_the_last_position() {
     .await;
     batches(&node);
 
-    // Five photos in a short time come in one call: the watch waits 100 ms
-    // for more changes.
-    for i in 0..5 {
-        node.put(&format!("/pictures/{i}.png"), &png(i + 1, 1))
-            .unwrap();
-    }
-    until("the five photos are indexed", || {
-        node.kv("photos").contains_key("photo:/photos/4.png")
-    })
-    .await;
-    assert_eq!(
-        batches(&node),
-        ["[photos] 5 changes from the watch"],
-        "one call"
-    );
     // A photo larger than the limit of the watch (256 KiB) comes with no
     // content; the app reads it.
     let mut big = png(300, 200);
@@ -107,27 +92,38 @@ async fn named_watches_send_batches_from_the_last_position() {
     })
     .await;
 
-    // The node stops. When it starts again, nothing comes again: the
-    // position was kept.
+    // The node stops. When it starts again, outside of Tokio, the watches
+    // do not run until `start_watches`.
     drop(node);
     let node = open(dir.path());
-    // A change made before the watches start is not lost: it comes once
-    // they start.
+    // Changes made before the watches start are not lost, and many changes
+    // come in one call. Changes made before the stop do not come again: the
+    // position was kept.
     let other = node.clone();
     std::thread::spawn(move || {
-        other.delete("/pictures/0.png").unwrap();
+        other.delete("/pictures/old.png").unwrap();
+        for i in 0..5 {
+            other
+                .put(&format!("/pictures/{i}.png"), &png(i + 1, 1))
+                .unwrap();
+        }
+        // Two versions of one file come as one change.
+        other.put("/pictures/new.png", &png(1, 1)).unwrap();
         other.put("/pictures/new.png", &png(7, 7)).unwrap();
     })
     .join()
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(node.kv("photos").contains_key("photo:/photos/0.png"));
+    assert!(node.kv("photos").contains_key("photo:/photos/old.png"));
+    assert!(!node.kv("photos").contains_key("photo:/photos/new.png"));
     batches(&node);
     node.start_watches();
     until("the missed changes come", || {
         let kv = node.kv("photos");
-        !kv.contains_key("photo:/photos/0.png") && kv.contains_key("photo:/photos/new.png")
+        !kv.contains_key("photo:/photos/old.png")
+            && kv.get("photo:/photos/new.png").map(Vec::as_slice) == Some(b"7x7")
+            && kv.contains_key("photo:/photos/4.png")
     })
     .await;
-    assert_eq!(batches(&node), ["[photos] 2 changes from the watch"]);
+    assert_eq!(batches(&node), ["[photos] 7 changes from the watch"]);
 }
