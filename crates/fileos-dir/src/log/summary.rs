@@ -14,12 +14,11 @@ use super::{FileKind, Given, Id, Principal, Sealed, Version, Wrapped};
 pub struct Summary {
     /// Every file and dir that is kept, with its kind and newest versions.
     pub files: Vec<(Id, FileKind, Vec<Version>)>,
-    /// Every live link: (the act that made it, the dir, the child). Links
-    /// with no effect by the tree rule are here too.
+    /// Every live place: (the act that made it, the dir, the child).
+    /// Places with no effect by the tree rule are here too.
     pub links: Vec<(Id, Id, Id)>,
-    /// The live links of files that can be the home dir of the file (see
-    /// the docs page "Files and dirs"), by the ID of the act that made them.
-    pub full_links: Vec<Id>,
+    /// Every live reference: (the act that made it, the dir, the child).
+    pub refs: Vec<(Id, Id, Id)>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

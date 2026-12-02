@@ -597,7 +597,7 @@ impl Node {
                 }
                 todo = later;
             }
-            // The data key of each file, under each dir it is in.
+            // The data key of each file, under its parent.
             let files = s
                 .files()
                 .into_iter()

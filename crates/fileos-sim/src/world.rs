@@ -333,7 +333,7 @@ impl World {
         Ok(dir)
     }
 
-    /// Moves `child` from every dir it is in on the node into `to`, in one
+    /// Moves `child` from every place it has on the node into `to`, in one
     /// entry.
     ///
     /// # Errors
@@ -350,26 +350,27 @@ impl World {
             dir: to,
             child,
             log: None,
+            place: true,
             key,
         });
         self.write(node, space, acts)
     }
 
-    /// The dirs where `child` has a live link on the node, also links of a
-    /// dir with no effect.
+    /// The dirs where `child` has a live place on the node, also places
+    /// with no effect.
     fn in_dirs(&self, node: usize, space: Hash, child: Id) -> Vec<Id> {
         self.log(node, space)
             .map(|s| s.linked_in(child))
             .unwrap_or_default()
     }
 
-    /// Puts `child` into `dir` too.
+    /// Puts a reference to `child` into `dir`: it shows there, and gives
+    /// no rights and no key.
     ///
     /// # Errors
     ///
     /// When the node may not.
     pub fn link(&mut self, node: usize, space: Hash, child: Id, dir: Id) -> Result<Id, Error> {
-        let key = self.nodes[node].node.link_key(space, child, dir)?;
         self.write(
             node,
             space,
@@ -377,7 +378,8 @@ impl World {
                 dir,
                 child,
                 log: None,
-                key,
+                place: false,
+                key: None,
             }],
         )
     }
@@ -393,7 +395,7 @@ impl World {
 
     /// Changes a file: a new version after the newest ones here, with the
     /// name `name` (one part) in the same dirs. With no bytes, takes the
-    /// file out of every dir it is in (to the trash).
+    /// file out of its dir (to the trash).
     ///
     /// # Errors
     ///

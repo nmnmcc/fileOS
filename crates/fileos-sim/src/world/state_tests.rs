@@ -67,6 +67,8 @@ fn history(seed: u64, steps: usize) {
     let mut grants: Vec<Id> = Vec::new();
     let mut files: Vec<(Id, String)> = Vec::new();
     let mut dirs: Vec<Id> = vec![World::top(space)];
+    // Every entry any node had, to make a copy that is never compacted.
+    let mut seen: BTreeMap<Hash, fileos_dir::Entry> = BTreeMap::new();
     let permissions = [
         DataKeep,
         FilesRead,
@@ -179,6 +181,11 @@ fn history(seed: u64, steps: usize) {
             _ => world.wait(random.next() % 60_000),
         }
         check(&world, space, seed, step);
+        for &n in &nodes {
+            if let Some(s) = world.log(n, space) {
+                seen.extend(s.entries().into_iter().map(|e| (e.hash(), e)));
+            }
+        }
     }
     // Everyone online again. The state on every node is still the full one,
     // and every node that may still read has the same state as the owner.
@@ -214,6 +221,37 @@ fn history(seed: u64, steps: usize) {
                 owner_space.digest(),
                 "seed {seed}: node {n} does not agree with the owner"
             );
+        }
+    }
+    // A node that compacted has the same places and rights as a copy made
+    // from every entry, whenever it has the same state.
+    let genesis = seen
+        .values()
+        .find(|e| e.header.log.is_none())
+        .expect("the genesis")
+        .clone();
+    let mut full = Log::from_genesis(&genesis).unwrap();
+    full.insert(seen.into_values().filter(|e| *e != genesis).collect())
+        .unwrap();
+    let ids: Vec<Id> = full.files().into_iter().map(|f| f.id).collect();
+    for &n in &nodes {
+        let Some(s) = world.log(n, space) else {
+            continue;
+        };
+        if s.base().is_none() || s.digest() != full.digest() {
+            continue;
+        }
+        for &id in &ids {
+            assert_eq!(s.parent(id), full.parent(id), "seed {seed}: node {n}, {id}");
+            for &who in &nodes {
+                for p in [FilesRead, FilesChange, AccessGive] {
+                    assert_eq!(
+                        s.may(world.who(who), p, &Resource::Node(id)),
+                        full.may(world.who(who), p, &Resource::Node(id)),
+                        "seed {seed}: node {n}, {p} of node {who} on {id}"
+                    );
+                }
+            }
         }
     }
 }

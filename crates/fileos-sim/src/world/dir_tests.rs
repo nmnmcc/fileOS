@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Dirs across nodes: moves at the same time, moves that would make a loop,
-//! a link at the same time as an unlink, grants on dirs after moves, and the
+//! a place at the same time as an unlink, references, grants on dirs after moves, and the
 //! keys of dirs after moves and new epochs.
 
 use fileos_dir::Permission::{DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead};
@@ -78,17 +78,18 @@ fn two_moves_that_would_make_a_loop_do_not() {
 }
 
 #[test]
-fn a_link_at_the_same_time_as_an_unlink_wins() {
+fn a_place_at_the_same_time_as_an_unlink_wins() {
     let (mut world, ming, mom, space, _) = family();
     let a = world.mkdir(ming, space, "a").unwrap();
     let f = world.put(ming, space, "a/f", b"f").unwrap();
     world.disconnect(ming, mom);
     world.unlink(mom, space, f, a).unwrap();
-    world.link(ming, space, f, a).unwrap();
+    // Ming puts it in a again (a move from a to a).
+    world.mv(ming, space, f, a).unwrap();
     world.connect(ming, mom);
     agree(&world, &[ming, mom], space);
     let s = world.log(mom, space).unwrap();
-    assert_eq!(s.dirs_of(f), [a], "the link that Mom did not see stays");
+    assert_eq!(s.dirs_of(f), [a], "the place that Mom did not see stays");
     // An unlink that saw the link takes the file out.
     world.unlink(mom, space, f, a).unwrap();
     let s = world.log(ming, space).unwrap();
@@ -337,4 +338,40 @@ fn a_move_out_of_a_shared_dir_at_the_same_time_as_a_new_epoch_gets_new_keys() {
     assert_eq!(world.read_id(mom, space, g), [b"g".to_vec()]);
     assert_eq!(world.read_id(ann, space, g).len(), 0);
     agree(&world, &[ming, mom, ann], space);
+}
+
+#[test]
+fn a_reference_to_a_file_the_reader_may_not_read_lists_but_does_not_open() {
+    let mut world = World::default();
+    let (ming, bob) = (world.add(1), world.add(2));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let shared = world.mkdir(ming, space, "shared").unwrap();
+    let private = world.put(ming, space, "private/secret", b"secret").unwrap();
+    let open = world.put(ming, space, "private/open", b"open").unwrap();
+    world
+        .give(ming, space, bob, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, bob, &[FilesRead], Resource::Node(shared))
+        .unwrap();
+    world
+        .give(ming, space, bob, &[FilesRead], Resource::Node(open))
+        .unwrap();
+    world.connect(ming, bob);
+    world.follow(bob, space);
+    // References in the shared dir: they list there, and give no rights.
+    world.link(ming, space, private, shared).unwrap();
+    world.link(ming, space, open, shared).unwrap();
+    let s = world.log(bob, space).unwrap();
+    let names: Vec<String> = s
+        .children(shared)
+        .iter()
+        .map(|f| f.name().to_string())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(!s.may_read(world.who(bob), private));
+    assert_eq!(world.read_id(bob, space, private).len(), 0);
+    // A file he may read opens, by its own grant and key.
+    assert_eq!(world.read_id(bob, space, open), [b"open".to_vec()]);
 }

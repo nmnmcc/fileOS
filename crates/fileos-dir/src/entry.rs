@@ -296,14 +296,23 @@ pub enum Act {
         key: Option<Wrapped>,
     },
     /// Puts `child` into the dir `dir` of this log.
+    ///
+    /// With `place`, this is where `child` is: its parent (a move, or
+    /// putting it back from the trash). Every file and dir has at most one
+    /// place, and its rights and keys follow it. Without `place`, it is a
+    /// reference by ID, like a symlink: it shows `child` in `dir`, and
+    /// gives no rights and no key.
     Link {
         dir: Id,
         child: Id,
         /// The log that holds `child`, when it is not this log. Only `None`
         /// is valid for now.
         log: Option<Hash>,
-        /// The key of `child` (the key of a dir, or the data key of a file)
-        /// wrapped under the key of `dir`, when the log is encrypted.
+        /// A place, not a reference.
+        place: bool,
+        /// For a place: the key of `child` (the key of a dir, or the data
+        /// key of a file) wrapped under the key of `dir`, when the log is
+        /// encrypted. `None` for a reference.
         key: Option<Wrapped>,
     },
     /// Takes `child` out of `dir`: every link of `child` into `dir` that is
@@ -334,9 +343,9 @@ pub enum Act {
     /// Keys. With `epoch`, starts a new epoch with that ID (random); only
     /// the owner, or a principal with `data.checkpoint` on the top dir, may.
     /// `sealed` sends keys to devices. `rewrap` wraps keys again: with a new
-    /// epoch, the key of each dir under its parent and the data key of each
-    /// file under each dir it is in; with no new epoch, only data keys of
-    /// files, under more of the dirs they are in.
+    /// epoch, the key of each file and dir under its parent; with no new
+    /// epoch, a key under the dir its file or dir is in now (after a move at
+    /// the same time as a new epoch).
     Keys {
         epoch: Option<Hash>,
         sealed: Vec<Sealed>,

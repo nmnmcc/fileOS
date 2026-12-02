@@ -1107,16 +1107,13 @@ impl Inner {
             for (hash, bytes) in pieces {
                 self.store.put_piece(hash, &bytes)?;
             }
-            let mut wraps = wraps.into_iter();
-            let mut acts = vec![Act::Change {
+            vec![Act::Change {
                 file: file.id,
                 parents: file.versions.iter().map(|v| v.id).collect(),
                 name: last,
                 content,
-                key: wraps.next(),
-            }];
-            more_wraps(&mut acts, file.id, wraps);
-            acts
+                key: wraps.into_iter().next(),
+            }]
         } else {
             let dir = self.mkdir_p(author, space, dir_path, changed)?;
             let (content, wraps, pieces) = self.node.seal(space, &[dir], None, data)?;
@@ -1194,18 +1191,9 @@ impl Inner {
             .next()
             .ok_or_else(|| Error::not_found(format!("{from:?} is not there")))?;
         let old = s.dir_of_path(file.id, from);
-        // A dir is in one dir only: a move takes it out of every dir it has
-        // a live link in (after moves at the same time there can be two).
-        let out_of: Vec<Id> = match old {
-            Some(_) if file.is_dir() => s.linked_in(file.id),
-            Some(old) => vec![old],
-            None => Vec::new(),
-        };
-        let others: Vec<Id> = s
-            .dirs_of(file.id)
-            .into_iter()
-            .filter(|d| Some(*d) != old)
-            .collect();
+        // A file or dir has one place: a move takes it out of every place it
+        // has (after moves at the same time there can be two).
+        let out_of: Vec<Id> = s.linked_in(file.id);
         let (to_dir, last) = space::split(to);
         let last = last.to_string();
         let new = self.mkdir_p(author, space, to_dir, changed)?;
@@ -1223,13 +1211,10 @@ impl Inner {
                     dir: new,
                     child: file.id,
                     log: None,
+                    place: true,
                     key,
                 });
-                // The new content is wrapped under the new dir first (in the
-                // change), then under the other dirs it is still in.
-                let mut dirs = vec![new];
-                dirs.extend(others.into_iter().filter(|d| *d != new));
-                dirs
+                vec![new]
             }
             _ => self
                 .node
@@ -1252,7 +1237,6 @@ impl Inner {
                 key: wraps.next(),
             },
         );
-        more_wraps(&mut acts, file.id, wraps);
         self.write(author, space, acts, changed).map(drop)
     }
 
@@ -1788,23 +1772,6 @@ fn on_text(s: Space<'_>, on: &Resource) -> String {
             None => format!("{id} (not in the tree)"),
         },
         Resource::Group(id) => format!("group {id}"),
-    }
-}
-
-/// Wraps of the data key of `file` under more dirs it is in, in a `Keys`
-/// act after `acts`.
-fn more_wraps(
-    acts: &mut Vec<Act>,
-    file: Id,
-    wraps: impl Iterator<Item = fileos_dir::crypto::Wrapped>,
-) {
-    let rewrap: Vec<_> = wraps.map(|w| (file, w)).collect();
-    if !rewrap.is_empty() {
-        acts.push(Act::Keys {
-            epoch: None,
-            sealed: Vec::new(),
-            rewrap,
-        });
     }
 }
 

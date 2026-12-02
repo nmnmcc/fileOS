@@ -34,11 +34,13 @@
 //!
 //! **The tree.** Every log has one top dir, made by its first entry. The
 //! children of a dir are an add-wins set of links: an `Unlink` takes out
-//! only the links in its causal past. A dir has one parent: the live links
-//! of dirs are taken in the order of their act IDs, and a link takes effect
-//! only when the dir has no parent yet and the link makes no cycle (see
-//! [`tree`]). A file may be in many dirs. A file or dir that no chain of
-//! links leads to from the top dir is in the trash.
+//! only the links in its causal past. Every file and dir has one place (its
+//! parent): the live places are taken in the order of their act IDs, and a
+//! place takes effect only when its child has no parent yet and it makes no
+//! cycle (see [`tree`]). Rights and keys follow places only. A link that is
+//! not a place is a reference by ID, like a symlink, and gives nothing. A
+//! file or dir that no chain of places leads to from the top dir is in the
+//! trash.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -165,13 +167,15 @@ struct Ver {
 }
 
 /// A link of `child` into `dir`, made by the act `id`, with the place of its
-/// entry in causal order. A `Create` is the first link of what it makes.
+/// entry in causal order. A `Create` is the first place of what it makes.
 #[derive(Clone, Debug)]
 struct Lnk {
     at: usize,
     id: Id,
     dir: Id,
     child: Id,
+    /// A place (the parent of `child`), not a reference.
+    place: bool,
 }
 
 /// A grant, with the place of its entry in causal order.
@@ -199,8 +203,8 @@ struct State {
     by_child: BTreeMap<Id, Vec<usize>>,
     /// Places in `links`, by dir.
     by_dir: BTreeMap<Id, Vec<usize>>,
-    /// Places in `links` whose child is a dir.
-    dir_links: Vec<usize>,
+    /// Places in `links` that are places (not references).
+    places: Vec<usize>,
     /// (place of the entry, dir, child)
     unlinks: Vec<(usize, Id, Id)>,
     /// Places in `unlinks`, by (dir, child).
@@ -208,8 +212,6 @@ struct State {
     /// From the base: for each file and dir that was taken out of a dir,
     /// the time of the latest entry that did it.
     unlinked: BTreeMap<Id, u64>,
-    /// From the base: the links of files that can be their home dir.
-    full_links: BTreeSet<Id>,
     gives: Vec<Giv>,
     /// (place of the entry, the grant taken back)
     takes: Vec<(usize, Id)>,
@@ -730,14 +732,14 @@ impl Log {
                 }
             }
             for (id, dir, child) in &base.snapshot.summary.links {
-                add_link(&mut state, BASE, *id, *dir, *child);
+                add_link(&mut state, BASE, *id, *dir, *child, true);
+            }
+            for (id, dir, child) in &base.snapshot.summary.refs {
+                add_link(&mut state, BASE, *id, *dir, *child, false);
             }
             state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
-            state
-                .full_links
-                .extend(base.snapshot.summary.full_links.iter().copied());
             for (id, owner) in &base.snapshot.summary.groups {
                 state.groups.push((BASE, *id, *owner));
             }
@@ -1307,9 +1309,8 @@ impl Log {
             .map(|(_, _, w)| w)
     }
 
-    /// The dirs whose keys the key of a file or dir is wrapped under now:
-    /// for a dir, its parent; for a file, each dir it is in; the top dir for
-    /// one in the trash with no dir.
+    /// The dir whose key the key of a file or dir is wrapped under now: its
+    /// parent, or the top dir for one in the trash with no parent.
     pub fn key_dirs(&self, id: Id) -> Vec<Id> {
         self.now().key_dirs(id)
     }
@@ -1457,8 +1458,8 @@ impl Log {
     }
 
     /// The data keys that may open `version` of `file`, with `ring`: from
-    /// its own wrap, from other wraps of the file (under other dirs, and
-    /// under newer epochs), and from a key of the file that was given. The
+    /// its own wrap, from other wraps of the file under its dir now (from a
+    /// move, and in newer epochs), and from a key of the file that was given. The
     /// caller tries them in order.
     pub fn data_keys(&self, ring: &Keyring, file: Id, version: &Version) -> Vec<Key> {
         let mut keys = Vec::new();
@@ -1777,23 +1778,26 @@ impl Log {
             .collect()
     }
 
-    /// The parent of a dir, by the tree rule.
-    pub fn parent(&self, dir: Id) -> Option<Id> {
-        self.now().tree().parent(dir)
+    /// The parent of a file or dir, by the tree rule.
+    pub fn parent(&self, id: Id) -> Option<Id> {
+        self.now().parent(id)
     }
 
-    /// The dirs that a file or dir is in: for a dir, its parent; for a
-    /// file, every dir it has a live link into.
+    /// The dir that a file or dir is in (its parent), if any.
     pub fn dirs_of(&self, id: Id) -> Vec<Id> {
         self.now().dirs_of(id)
     }
 
-    /// Every dir where a file or dir has a live link, also links of a dir
-    /// that have no effect by the tree rule. A move takes it out of all of
-    /// them.
+    /// Every dir where a file or dir has a live place, also places that
+    /// have no effect by the tree rule. A move takes it out of all of them.
     pub fn linked_in(&self, id: Id) -> Vec<Id> {
-        let dirs: BTreeSet<Id> = self.now().links_of(id).map(|l| l.dir).collect();
+        let dirs: BTreeSet<Id> = self.now().places_of(id).map(|l| l.dir).collect();
         dirs.into_iter().collect()
+    }
+
+    /// The files and dirs with a live reference in `dir`.
+    pub fn refs_in(&self, dir: Id) -> Vec<Id> {
+        self.now().refs_in(dir)
     }
 
     /// Every dir in the tree, each after its parent, from the top dir.
@@ -1830,8 +1834,8 @@ impl Log {
             .collect()
     }
 
-    /// The paths of a file or dir from the top dir, with no `/` at the start
-    /// (`""` for the top dir). A file in many dirs has many paths; a file in
+    /// The path of a file or dir from the top dir, with no `/` at the start
+    /// (`""` for the top dir), through its places (not references). One in
     /// the trash has none.
     pub fn paths(&self, id: Id) -> Vec<String> {
         let view = self.now();
@@ -1866,14 +1870,16 @@ impl Log {
         }
     }
 
-    /// Every file and dir in the tree but the top dir, with each of its
-    /// paths, in the order of the paths.
+    /// Every file and dir in the tree but the top dir, with its path, in
+    /// the order of the paths. References are not followed.
     pub fn walk(&self) -> Vec<(String, File)> {
         let view = self.now();
+        let tree = view.tree();
         let mut out = Vec::new();
         let mut todo = vec![(String::new(), self.top())];
         while let Some((path, dir)) = todo.pop() {
-            for child in view.children(dir) {
+            let placed = tree.child_dirs(dir).iter().chain(tree.child_files(dir));
+            for &child in placed {
                 let Some(file) = Self::file_in(&view, child) else {
                     continue;
                 };
@@ -2009,12 +2015,12 @@ impl Log {
                 )
             })
             .collect();
-        let mut links: Vec<(Id, Id, Id)> = self
+        let mut links: Vec<(Id, Id, Id, bool)> = self
             .state
             .links
             .iter()
             .filter(|l| view.live(l) && view.in_tree(l.dir) && view.in_tree(l.child))
-            .map(|l| (l.id, l.dir, l.child))
+            .map(|l| (l.id, l.dir, l.child, l.place))
             .collect();
         links.sort();
         links.dedup();
@@ -2065,13 +2071,19 @@ impl Keyring {
 }
 
 /// Puts a link into `state`.
-fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id) {
+fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: bool) {
     let i = state.links.len();
-    state.links.push(Lnk { at, id, dir, child });
+    state.links.push(Lnk {
+        at,
+        id,
+        dir,
+        child,
+        place,
+    });
     state.by_child.entry(child).or_default().push(i);
     state.by_dir.entry(dir).or_default().push(i);
-    if state.kinds.get(&child).map(|k| k.1) == Some(FileKind::Dir) {
-        state.dir_links.push(i);
+    if place {
+        state.places.push(i);
     }
 }
 
@@ -2094,7 +2106,7 @@ fn record(state: &mut State, at: usize, k: &Known) {
             }
             Act::Create { kind, dir, key, .. } => {
                 state.kinds.insert(id, (at, *kind));
-                add_link(state, at, id, *dir, id);
+                add_link(state, at, id, *dir, id, true);
                 if let Some(w) = key {
                     state.wraps.push((at, id, w.clone()));
                 }
@@ -2105,9 +2117,13 @@ fn record(state: &mut State, at: usize, k: &Known) {
                 }
             }
             Act::Link {
-                dir, child, key, ..
+                dir,
+                child,
+                key,
+                place,
+                ..
             } => {
-                add_link(state, at, id, *dir, *child);
+                add_link(state, at, id, *dir, *child, *place);
                 if let Some(w) = key {
                     state.wraps.push((at, *child, w.clone()));
                 }

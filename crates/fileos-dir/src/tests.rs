@@ -71,22 +71,27 @@ fn put(log: &mut Log, by: &SecretKey, dir: Id, name: &str) -> Id {
 
 /// A move of `child` from `from` to `to`, in one entry.
 fn mv(from: Id, child: Id, to: Id) -> Vec<Act> {
-    vec![
-        Act::Unlink { dir: from, child },
-        Act::Link {
-            dir: to,
-            child,
-            log: None,
-            key: None,
-        },
-    ]
+    vec![Act::Unlink { dir: from, child }, place(to, child)]
 }
 
+/// A place of `child` in `dir`.
+fn place(dir: Id, child: Id) -> Act {
+    Act::Link {
+        dir,
+        child,
+        log: None,
+        place: true,
+        key: None,
+    }
+}
+
+/// A reference to `child` in `dir`.
 fn link(dir: Id, child: Id) -> Act {
     Act::Link {
         dir,
         child,
         log: None,
+        place: false,
         key: None,
     }
 }
@@ -174,8 +179,8 @@ fn bad_entries_are_not_taken() {
     )
     .unwrap_err();
     // The top dir goes into no dir, and a link names a dir.
-    log.write(&ming, 0, vec![link(top, top)]).unwrap_err();
-    log.write(&ming, 0, vec![link(a, top)]).unwrap_err();
+    log.write(&ming, 0, vec![place(top, top)]).unwrap_err();
+    log.write(&ming, 0, vec![place(a, top)]).unwrap_err();
     // Not built yet: links to other logs, and logs that take over a dir.
     log.write(
         &ming,
@@ -184,6 +189,7 @@ fn bad_entries_are_not_taken() {
             dir: top,
             child: a,
             log: Some(Hash([1; 32])),
+            place: false,
             key: None,
         }],
     )
@@ -254,65 +260,14 @@ fn a_grant_on_a_dir_is_not_a_grant_on_a_dir_whose_name_starts_the_same() {
 }
 
 #[test]
-fn a_file_in_two_dirs_is_covered_by_a_grant_on_either() {
-    let (ming, mom) = (key(1), key(2));
-    let (mut log, _) = Log::create(who(&ming), &ming, 0, 1);
-    let top = log.top();
-    let photos = mkdir(&mut log, &ming, top, "Photos");
-    let notes = mkdir(&mut log, &ming, top, "Notes");
-    let cat = put(&mut log, &ming, photos, "cat.jpg");
-    log.write(&ming, 0, vec![link(notes, cat)]).unwrap();
-    let mut paths = log.paths(cat);
-    paths.sort();
-    assert_eq!(paths, ["Notes/cat.jpg", "Photos/cat.jpg"]);
-    log.write(
-        &ming,
-        0,
-        vec![give(&mom, &[Permission::FilesRead], node(notes))],
-    )
-    .unwrap();
-    assert!(log.may_read(who(&mom), cat));
-    // A dir is in one dir only: a second link of a dir is not valid.
-    log.write(&ming, 0, vec![link(notes, photos)]).unwrap_err();
-    // Taking it out of one dir keeps it in the other.
-    log.write(
-        &ming,
-        0,
-        vec![Act::Unlink {
-            dir: photos,
-            child: cat,
-        }],
-    )
-    .unwrap();
-    assert_eq!(log.paths(cat), ["Notes/cat.jpg"]);
-    assert!(log.in_tree(cat));
-    // Out of the last dir: in the trash, and it can come back.
-    log.write(
-        &ming,
-        5,
-        vec![Act::Unlink {
-            dir: notes,
-            child: cat,
-        }],
-    )
-    .unwrap();
-    assert!(!log.in_tree(cat));
-    let trash = log.trash();
-    assert_eq!(trash.len(), 1);
-    assert_eq!((trash[0].0.id, trash[0].1), (cat, 5));
-    log.write(&ming, 0, vec![link(photos, cat)]).unwrap();
-    assert_eq!(log.paths(cat), ["Photos/cat.jpg"]);
-    assert!(log.matches_full_work_out());
-}
-
-#[test]
-fn a_link_into_a_dir_of_ones_own_gives_no_more_than_reading() {
+fn a_reference_shows_a_file_and_gives_nothing() {
     let (owner, bob, eve) = (key(1), key(2), key(3));
     let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
     let top = log.top();
     let private = mkdir(&mut log, &owner, top, "Private");
     let mine = mkdir(&mut log, &owner, top, "Bob");
     let cat = put(&mut log, &owner, private, "cat.jpg");
+    let secret = put(&mut log, &owner, private, "secret");
     let every: Vec<Permission> = WRITE
         .into_iter()
         .chain([Permission::AccessGive, Permission::FilesList])
@@ -326,56 +281,87 @@ fn a_link_into_a_dir_of_ones_own_gives_no_more_than_reading() {
         ],
     )
     .unwrap();
-    // Bob may read the cat, so he may link it into his own dir.
+    // Bob may read the cat, so he may put a reference to it in his dir. It
+    // shows there, and it is still in Private only.
     log.write(&bob, 0, vec![link(mine, cat)]).unwrap();
-    assert_eq!(log.dirs_of(cat), {
-        let mut d = vec![private, mine];
-        d.sort();
-        d
-    });
-    // But the cat's home dir is still Private: Bob's grant on his dir gives
-    // him reading only, which he had.
-    assert!(log.may_read(who(&bob), cat));
+    assert_eq!(log.children(mine).len(), 1);
+    assert_eq!(log.paths(cat), ["Private/cat.jpg"]);
+    assert_eq!(log.parent(cat), Some(private));
+    // It gives him no more than he had, and his grants on his dir give Eve
+    // nothing on the cat.
     assert!(!log.may(who(&bob), Permission::FilesChange, &node(cat)));
-    let change = Act::Change {
-        file: cat,
-        parents: log
-            .file(cat)
-            .unwrap()
-            .versions
-            .iter()
-            .map(|v| v.id)
-            .collect(),
-        name: "cat.jpg".into(),
-        content: Content::of(b"not a cat"),
-        key: None,
-    };
-    log.write(&bob, 0, vec![change]).unwrap_err();
-    // A grant from Bob on his dir gives Eve no more on the cat than reading.
+    assert!(!log.may(who(&bob), Permission::AccessGive, &node(cat)));
     log.write(&bob, 0, vec![give(&eve, &every, node(mine))])
         .unwrap();
-    assert!(!log.may(who(&eve), Permission::FilesChange, &node(cat)));
-    assert!(!log.may(who(&eve), Permission::AccessGive, &node(cat)));
-    log.write(
-        &bob,
-        0,
-        vec![give(&eve, &[Permission::FilesChange], node(cat))],
-    )
-    .unwrap_err();
-    // Reading through the second link works: Bob's grant gives Eve reading.
-    assert!(log.may_read(who(&eve), cat));
-    // When the cat is taken out of Private, Bob's dir is its home.
+    assert!(!log.may_read(who(&eve), cat));
+    // A reference to a file he may not read is not valid; a reference
+    // needs no key and may not carry one.
+    log.write(&bob, 0, vec![link(mine, secret)]).unwrap_err();
+    // The owner puts the cat in the trash: Bob still gets nothing more,
+    // and may not put it back into his dir.
     log.write(
         &owner,
-        0,
+        5,
         vec![Act::Unlink {
             dir: private,
             child: cat,
         }],
     )
     .unwrap();
-    assert!(log.may(who(&bob), Permission::FilesChange, &node(cat)));
+    assert!(!log.in_tree(cat));
+    assert!(!log.may(who(&bob), Permission::FilesChange, &node(cat)));
+    log.write(&bob, 0, vec![place(mine, cat)]).unwrap_err();
     assert!(log.matches_full_work_out());
+}
+
+#[test]
+fn a_move_split_over_two_entries_gives_nothing() {
+    for link_first in [true, false] {
+        let (owner, mallory) = (key(1), key(2));
+        let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+        let top = log.top();
+        let home = mkdir(&mut log, &owner, top, "Home");
+        let hers = mkdir(&mut log, &owner, top, "Mallory");
+        let cat = put(&mut log, &owner, home, "cat.jpg");
+        log.write(
+            &owner,
+            0,
+            vec![
+                give(&mallory, &[Permission::FilesDelete], node(home)),
+                give(&mallory, &[Permission::FilesRead], node(cat)),
+                give(
+                    &mallory,
+                    &[
+                        Permission::FilesRead,
+                        Permission::FilesCreate,
+                        Permission::FilesChange,
+                        Permission::FilesDelete,
+                        Permission::AccessGive,
+                    ],
+                    node(hers),
+                ),
+            ],
+        )
+        .unwrap();
+        let unlink = Act::Unlink {
+            dir: home,
+            child: cat,
+        };
+        if link_first {
+            log.write(&mallory, 0, vec![link(hers, cat)]).unwrap();
+            log.write(&mallory, 0, vec![unlink]).unwrap();
+        } else {
+            log.write(&mallory, 0, vec![unlink]).unwrap();
+            // In the trash: only grants on the cat itself count, and she
+            // may only read it, so she may not put it back anywhere.
+            log.write(&mallory, 0, vec![place(hers, cat)]).unwrap_err();
+            log.write(&mallory, 0, vec![link(hers, cat)]).unwrap();
+        }
+        assert!(!log.in_tree(cat), "the cat is in the trash");
+        assert!(!log.may(who(&mallory), Permission::FilesChange, &node(cat)));
+        assert!(!log.may(who(&mallory), Permission::AccessGive, &node(cat)));
+        assert!(log.matches_full_work_out());
+    }
 }
 
 #[test]
@@ -398,11 +384,8 @@ fn a_move_needs_files_change_and_delete_is_not_change() {
         ],
     )
     .unwrap();
-    // She may delete in Home and read the cat, but may not move it (or the
-    // dir x) into her dir: that would make her dir its home.
     log.write(&mallory, 0, mv(home, cat, hers)).unwrap_err();
     log.write(&mallory, 0, mv(home, x, hers)).unwrap_err();
-    // With files.change on them, she may move them.
     log.write(
         &owner,
         0,
@@ -414,40 +397,13 @@ fn a_move_needs_files_change_and_delete_is_not_change() {
     .unwrap();
     log.write(&mallory, 0, mv(home, cat, hers)).unwrap();
     log.write(&mallory, 0, mv(home, x, hers)).unwrap();
-    assert_eq!(log.dirs_of(cat), [hers]);
+    assert_eq!(log.parent(cat), Some(hers));
     assert_eq!(log.parent(x), Some(hers));
     assert!(log.matches_full_work_out());
 }
 
 #[test]
-fn a_read_through_a_second_link_works() {
-    let (owner, mom) = (key(1), key(2));
-    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
-    let top = log.top();
-    let photos = mkdir(&mut log, &owner, top, "Photos");
-    let shared = mkdir(&mut log, &owner, top, "Shared");
-    let cat = put(&mut log, &owner, photos, "cat.jpg");
-    log.write(&owner, 0, vec![link(shared, cat)]).unwrap();
-    log.write(&owner, 0, vec![give(&mom, &WRITE, node(shared))])
-        .unwrap();
-    assert!(log.may_read(who(&mom), cat));
-    assert!(!log.may(who(&mom), Permission::FilesChange, &node(cat)));
-    assert!(!log.may(who(&mom), Permission::FilesDelete, &node(cat)));
-    // She may take it out of the dir she has, but not out of its home.
-    log.write(
-        &mom,
-        0,
-        vec![Act::Unlink {
-            dir: shared,
-            child: cat,
-        }],
-    )
-    .unwrap();
-    assert_eq!(log.dirs_of(cat), [photos]);
-}
-
-#[test]
-fn one_entry_cannot_put_a_dir_in_two_dirs() {
+fn one_entry_cannot_put_a_file_or_dir_in_two_places() {
     let owner = key(1);
     let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
     let top = log.top();
@@ -456,10 +412,74 @@ fn one_entry_cannot_put_a_dir_in_two_dirs() {
         mkdir(&mut log, &owner, top, "b"),
     );
     let x = mkdir(&mut log, &owner, top, "x");
-    let mut acts = mv(top, x, a);
-    acts.push(link(b, x));
-    log.write(&owner, 0, acts).unwrap_err();
-    assert_eq!(log.parent(x), Some(top));
+    let f = put(&mut log, &owner, top, "f");
+    for child in [x, f] {
+        let mut acts = mv(top, child, a);
+        acts.push(place(b, child));
+        log.write(&owner, 0, acts).unwrap_err();
+        assert_eq!(log.parent(child), Some(top));
+        // A place needs the old one taken out in the same entry.
+        log.write(&owner, 0, vec![place(a, child)]).unwrap_err();
+    }
+}
+
+#[test]
+fn the_place_of_a_file_and_its_rights_are_the_same_after_compaction() {
+    let (ming, eve) = (key(1), key(2));
+    let (mut full, _) = Log::create(who(&ming), &ming, 0, 1);
+    let top = full.top();
+    let h = mkdir(&mut full, &ming, top, "H");
+    let a = mkdir(&mut full, &ming, top, "A");
+    let b = mkdir(&mut full, &ming, top, "B");
+    let c = mkdir(&mut full, &ming, top, "C");
+    let f = put(&mut full, &ming, h, "f");
+    let x = mkdir(&mut full, &ming, h, "x");
+    full.write(
+        &ming,
+        0,
+        vec![
+            give(&eve, &[Permission::FilesRead], node(a)),
+            give(&eve, &WRITE, node(c)),
+        ],
+    )
+    .unwrap();
+    // Moves at the same time: H to A on one device, H to B on another.
+    let mut other = copy_backwards(&full);
+    for child in [f, x] {
+        full.write(&ming, 1, mv(h, child, a)).unwrap();
+        other.write(&ming, 2, mv(h, child, b)).unwrap();
+    }
+    full.insert(other.entries()).unwrap();
+    // Then the owner moves A to C: out of every place each has.
+    for child in [f, x] {
+        let mut acts: Vec<Act> = full
+            .linked_in(child)
+            .into_iter()
+            .map(|dir| Act::Unlink { dir, child })
+            .collect();
+        acts.push(place(c, child));
+        full.write(&ming, 3, acts).unwrap();
+    }
+    let mut compacted = full.clone();
+    compacted
+        .checkpoint(&ming, 4, Retention::default())
+        .unwrap();
+    full.insert(vec![compacted.entries().pop().unwrap()])
+        .unwrap();
+    assert!(compacted.compact());
+    assert!(compacted.base().is_some() && full.base().is_none());
+    for child in [f, x] {
+        assert_eq!(compacted.parent(child), full.parent(child));
+        assert_eq!(full.parent(child), Some(c));
+        for p in [Permission::FilesRead, Permission::FilesChange] {
+            assert_eq!(
+                compacted.may(who(&eve), p, &node(child)),
+                full.may(who(&eve), p, &node(child))
+            );
+            assert!(full.may(who(&eve), p, &node(child)));
+        }
+    }
+    assert_eq!(compacted.digest(), full.digest());
 }
 
 #[test]
@@ -713,7 +733,7 @@ fn moves_of_one_dir_to_two_places_at_the_same_time_keep_the_lowest_link() {
         Act::Unlink { dir: p, child: x },
         Act::Unlink { dir: q, child: x },
     ];
-    acts.push(link(top, x));
+    acts.push(place(top, x));
     a.write(&ming, 3, acts).unwrap();
     assert_eq!(a.parent(x), Some(top));
     assert!(a.matches_full_work_out());
@@ -756,12 +776,12 @@ fn a_link_at_the_same_time_as_an_unlink_stays() {
     let d = mkdir(&mut a, &ming, top, "d");
     let f = put(&mut a, &ming, d, "f");
     let mut b = copy_backwards(&a);
-    // One device takes f out of d; the other links it into d again.
+    // One device takes f out of d; the other puts it in d again.
     let x = a
         .write(&ming, 1, vec![Act::Unlink { dir: d, child: f }])
         .unwrap();
     assert!(!a.in_tree(f));
-    let y = b.write(&ming, 2, vec![link(d, f)]).unwrap();
+    let y = b.write(&ming, 2, mv(d, f, d)).unwrap();
     a.insert(vec![y]).unwrap();
     b.insert(vec![x]).unwrap();
     agree(&a, &b);

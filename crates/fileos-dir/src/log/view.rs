@@ -19,10 +19,8 @@ use super::{BASE, Given, Lnk, Log, State, Summary, Tree, Ver, Version};
 /// What a permission is checked against.
 #[derive(Clone, Debug)]
 pub(super) enum Target {
-    /// A file or a dir, with itself and every dir above it at that point
-    /// through its home dir; and the same through every dir a file is in,
-    /// which counts for `files.read` only.
-    Node(Id, BTreeSet<Id>, BTreeSet<Id>),
+    /// A file or a dir, with itself and every dir above it at that point.
+    Node(Id, BTreeSet<Id>),
     /// A group: who is in it, and who manages it.
     Group(Id),
 }
@@ -36,15 +34,11 @@ impl std::fmt::Display for Target {
     }
 }
 
-/// Says if a grant on `on` of `permission` reaches `target`. A grant on a
-/// dir reaches a file fully only through the file's home dir. Through its
-/// other dirs it gives `files.read` only: reading is the same as making a
-/// copy, so a link to a file in a dir of one's own gives nothing more.
-fn covers(on: &Resource, permission: Permission, target: &Target) -> bool {
+/// Says if a grant on `on` reaches `target`: grants follow the tree, never
+/// references.
+fn covers(on: &Resource, target: &Target) -> bool {
     match (on, target) {
-        (Resource::Node(n), Target::Node(_, home, all)) => {
-            home.contains(n) || (permission == Permission::FilesRead && all.contains(n))
-        }
+        (Resource::Node(n), Target::Node(_, above)) => above.contains(n),
         (Resource::Group(a), Target::Group(b)) => a == b,
         _ => false,
     }
@@ -68,9 +62,9 @@ pub(super) struct View<'s> {
     pub(super) chain: RefCell<Vec<Check>>,
 }
 
-/// One check of `holds_inner`: who, the permission, how far grants on dirs
-/// reach, and what on.
-pub(super) type Check = (Principal, Permission, Permission, Id, bool);
+/// One check of `holds_inner`: who, the permission, and what on (a group
+/// when true).
+pub(super) type Check = (Principal, Permission, Id, bool);
 
 impl View<'_> {
     /// Says if entry `j` is in the past of the point.
@@ -182,18 +176,27 @@ impl View<'_> {
     }
 
     fn make_tree(&self) -> Tree {
+        let mut files = BTreeSet::new();
         let links = self
             .state
-            .dir_links
+            .places
             .iter()
             .map(|&i| &self.state.links[i])
-            .filter(|l| self.is_dir(l.dir) && self.is_dir(l.child) && self.live(l))
-            .map(|l| (l.id, l.dir, l.child))
+            .filter(|l| self.is_dir(l.dir) && self.live(l))
+            .filter_map(|l| {
+                match self.kind(l.child)? {
+                    FileKind::File => {
+                        files.insert(l.child);
+                    }
+                    FileKind::Dir => {}
+                }
+                Some((l.id, l.dir, l.child))
+            })
             .collect();
-        Tree::build(self.log.top(), links)
+        Tree::build(self.log.top(), links, &files)
     }
 
-    /// The tree of dirs at this point.
+    /// The tree at this point.
     pub(super) fn tree(&self) -> &Tree {
         match self.known_tree {
             Some(tree) => tree,
@@ -201,182 +204,70 @@ impl View<'_> {
         }
     }
 
-    /// The dirs that a file or dir is in: for a dir, its parent; for a
-    /// file, the dirs of its live links.
-    pub(super) fn dirs_of(&self, id: Id) -> Vec<Id> {
-        match self.kind(id) {
-            Some(FileKind::Dir) => self.tree().parent(id).into_iter().collect(),
-            Some(FileKind::File) => {
-                let dirs: BTreeSet<Id> = self
-                    .links_of(id)
-                    .map(|l| l.dir)
-                    .filter(|d| self.is_dir(*d))
-                    .collect();
-                dirs.into_iter().collect()
-            }
-            None => Vec::new(),
-        }
+    /// The live places of `child` (not its references).
+    pub(super) fn places_of(&self, child: Id) -> impl Iterator<Item = &Lnk> {
+        self.links_of(child).filter(|l| l.place)
+    }
+
+    /// The parent of a file or dir, if it has one.
+    pub(super) fn parent(&self, id: Id) -> Option<Id> {
+        self.tree().parent(id)
     }
 
     /// Says if a file or dir is in the tree (not in the trash).
     pub(super) fn in_tree(&self, id: Id) -> bool {
-        match self.kind(id) {
-            Some(FileKind::Dir) => self.tree().contains(id),
-            Some(FileKind::File) => self
-                .dirs_of(id)
-                .into_iter()
-                .any(|d| self.tree().contains(d)),
-            None => false,
-        }
+        self.kind(id).is_some() && self.tree().contains(id)
     }
 
-    /// The home dir of a file or dir. For a dir, its parent. For a file,
-    /// the dir of its first live link, of those that can be a home: the
-    /// `Create`, and a `Link` in an entry that takes the file out of its
-    /// home dir at that point (a move). A `Link` that only adds the file to
-    /// one more dir does not take its home. First means: no other such link
-    /// is in its causal past, and then the lowest act ID. When no link that
-    /// can be a home is live, the first live link is the home dir.
-    pub(super) fn home(&self, id: Id) -> Option<Id> {
-        match self.kind(id) {
-            Some(FileKind::Dir) => self.tree().parent(id),
-            Some(FileKind::File) => self.file_home(id, &mut BTreeMap::new()),
-            None => None,
-        }
+    /// The dir a file or dir is in (its parent), if any.
+    pub(super) fn dirs_of(&self, id: Id) -> Vec<Id> {
+        self.parent(id).into_iter().collect()
     }
 
-    /// The home dir of a file, with `full` to keep which links can be a
-    /// home (by their place in `state.links`).
-    fn file_home(&self, file: Id, full: &mut BTreeMap<usize, bool>) -> Option<Id> {
-        let links: Vec<usize> = self
-            .state
-            .by_child
-            .get(&file)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&i| {
-                let l = &self.state.links[i];
-                self.is_dir(l.dir) && self.live(l)
-            })
-            .collect();
-        let homes: Vec<usize> = links
-            .iter()
-            .copied()
-            .filter(|&i| self.full_link(i, full))
-            .collect();
-        let pool = if homes.is_empty() { links } else { homes };
-        let earlier = |a: usize, b: usize| b != BASE && (a == BASE || self.state.past[b].has(a));
-        pool.iter()
-            .copied()
-            .filter(|&i| {
-                let at = self.state.links[i].at;
-                !pool.iter().any(|&j| earlier(self.state.links[j].at, at))
-            })
-            .min_by_key(|&i| self.state.links[i].id)
-            .map(|i| self.state.links[i].dir)
-    }
-
-    /// Says if the link at place `i` can be the home of its file: it is the
-    /// `Create` of the file, or its entry took the file out of the home dir
-    /// it had then.
-    fn full_link(&self, i: usize, full: &mut BTreeMap<usize, bool>) -> bool {
-        if let Some(&x) = full.get(&i) {
-            return x;
-        }
-        let l = &self.state.links[i];
-        let x = if l.id == l.child {
-            true
-        } else if l.at == BASE {
-            self.state.full_links.contains(&l.id)
-        } else {
-            let then = View {
-                log: self.log,
-                state: self.state,
-                at: Some(l.at),
-                valid: self.valid,
-                causal: self.causal,
-                known_tree: None,
-                tree: OnceCell::new(),
-                chain: RefCell::new(Vec::new()),
-            };
-            then.file_home(l.child, full).is_some_and(|home| {
-                self.state
-                    .by_pair
-                    .get(&(home, l.child))
-                    .into_iter()
-                    .flatten()
-                    .any(|&u| self.state.unlinks[u].0 == l.at)
-            })
-        };
-        full.insert(i, x);
-        x
-    }
-
-    /// The dirs whose keys the key of a file or dir is wrapped under now:
-    /// for a dir, its parent; for a file, each dir it is in. One in the
-    /// trash with no dir is under the top dir. The top dir has none: its
-    /// key is the root key.
+    /// The dir whose key the key of a file or dir is wrapped under now: its
+    /// parent, or the top dir for one in the trash with no parent. The top
+    /// dir has none: its key is the root key.
     pub(super) fn key_dirs(&self, id: Id) -> Vec<Id> {
         let top = self.log.top();
-        if id == top {
+        if id == top || self.kind(id).is_none() {
             return Vec::new();
         }
-        let dirs = match self.kind(id) {
-            Some(FileKind::Dir) => self.tree().parent(id).into_iter().collect(),
-            Some(FileKind::File) => self.dirs_of(id),
-            None => return Vec::new(),
-        };
-        if dirs.is_empty() { vec![top] } else { dirs }
+        vec![self.parent(id).unwrap_or(top)]
     }
 
-    /// A file or dir, and every dir above it through its home dir.
-    pub(super) fn above_home(&self, id: Id) -> BTreeSet<Id> {
-        let mut out = BTreeSet::from([id]);
-        let start = match self.kind(id) {
-            Some(FileKind::File) => self.home(id),
-            _ => Some(id),
-        };
-        if let Some(dir) = start {
-            out.extend(self.tree().above(dir));
-        }
-        out
-    }
-
-    /// A file or dir, and every dir above it, through every dir it is in.
+    /// A file or dir, and every dir above it.
     pub(super) fn above(&self, id: Id) -> BTreeSet<Id> {
-        let mut out = BTreeSet::from([id]);
-        let starts = match self.kind(id) {
-            Some(FileKind::File) => self.dirs_of(id),
-            _ => vec![id],
-        };
-        for dir in starts {
-            out.extend(self.tree().above(dir));
-        }
-        out
+        self.tree().above(id).collect()
     }
 
-    /// The files and dirs in `dir`: the dirs whose parent it is, and the
-    /// files with a live link into it.
+    /// The files and dirs in `dir`: those whose parent it is, and those
+    /// with a live reference in it.
     pub(super) fn children(&self, dir: Id) -> Vec<Id> {
-        let mut out: BTreeSet<Id> = self.tree().child_dirs(dir).iter().copied().collect();
-        out.extend(
-            self.state
-                .by_dir
-                .get(&dir)
-                .into_iter()
-                .flatten()
-                .map(|&i| &self.state.links[i])
-                .filter(|l| self.kind(l.child) == Some(FileKind::File) && self.live(l))
-                .map(|l| l.child),
-        );
+        let tree = self.tree();
+        let mut out: BTreeSet<Id> = tree.child_dirs(dir).iter().copied().collect();
+        out.extend(tree.child_files(dir).iter().copied());
+        out.extend(self.refs_in(dir));
         out.into_iter().collect()
     }
 
+    /// The files and dirs with a live reference in `dir`.
+    pub(super) fn refs_in(&self, dir: Id) -> Vec<Id> {
+        let refs: BTreeSet<Id> = self
+            .state
+            .by_dir
+            .get(&dir)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.state.links[i])
+            .filter(|l| !l.place && self.kind(l.child).is_some() && self.live(l))
+            .map(|l| l.child)
+            .collect();
+        refs.into_iter().collect()
+    }
+
     /// When each file or dir in the trash went there: for one with no live
-    /// link, the time of the entry that took its last live link; for one
-    /// in a dir in the trash, when that dir went there (the latest of its
-    /// dirs, for a file).
+    /// place, the time of the latest entry that took it out of a dir; for
+    /// one in a dir in the trash, when that dir went there.
     pub(super) fn trash_times(&self) -> BTreeMap<Id, u64> {
         let unlinked = self.unlinked();
         let mut out = BTreeMap::new();
@@ -413,14 +304,9 @@ impl View<'_> {
         if let Some(t) = out.get(&id) {
             return *t;
         }
-        let dirs = self.dirs_of(id);
-        let t = if dirs.is_empty() {
-            unlinked.get(&id).copied().unwrap_or(0)
-        } else {
-            dirs.into_iter()
-                .map(|d| self.trash_time(d, unlinked, out))
-                .max()
-                .unwrap_or(0)
+        let t = match self.parent(id) {
+            None => unlinked.get(&id).copied().unwrap_or(0),
+            Some(d) => self.trash_time(d, unlinked, out),
         };
         out.insert(id, t);
         t
@@ -428,14 +314,14 @@ impl View<'_> {
 
     pub(super) fn target(&self, on: &Resource) -> Target {
         match on {
-            Resource::Node(id) => Target::Node(*id, self.above_home(*id), self.above(*id)),
+            Resource::Node(id) => Target::Node(*id, self.above(*id)),
             Resource::Group(id) => Target::Group(*id),
         }
     }
 
     /// Says if `who` has `permission` on `target` at this point.
     pub(super) fn holds(&self, who: Principal, permission: Permission, target: &Target) -> bool {
-        self.holds_inner(who, permission, permission, target, 0)
+        self.holds_inner(who, permission, target, 0)
     }
 
     /// Says if `who` acts as `as_`: it is `as_`, or `as_` is a group that
@@ -444,8 +330,7 @@ impl View<'_> {
         who == as_
             || match as_ {
                 Principal::Group(g) => {
-                    let member = Permission::Member;
-                    self.holds_inner(who, member, member, &Target::Group(g), depth + 1)
+                    self.holds_inner(who, Permission::Member, &Target::Group(g), depth + 1)
                 }
                 Principal::Identity(d) => match who {
                     Principal::Key(k) => self.vouched(k, d),
@@ -513,14 +398,11 @@ impl View<'_> {
     /// owner in fewer steps.
     const DEPTH: u32 = 12;
 
-    /// [`holds`](Self::holds), where grants on dirs reach a file through
-    /// its other dirs as for `reach` (see `covers`): a giver of `files.read`
-    /// needs `access.give` only as far as reading reaches.
+    /// [`holds`](Self::holds), `depth` steps of givers down.
     fn holds_inner(
         &self,
         who: Principal,
         permission: Permission,
-        reach: Permission,
         target: &Target,
         depth: u32,
     ) -> bool {
@@ -528,14 +410,14 @@ impl View<'_> {
         // (A gives to B, B gives to A) can only add steps. Any way through
         // a loop is also a way without it.
         let check = match target {
-            Target::Node(id, ..) => (who, permission, reach, *id, false),
-            Target::Group(id) => (who, permission, reach, *id, true),
+            Target::Node(id, ..) => (who, permission, *id, false),
+            Target::Group(id) => (who, permission, *id, true),
         };
         if self.chain.borrow().contains(&check) {
             return false;
         }
         self.chain.borrow_mut().push(check);
-        let out = self.holds_step(who, permission, reach, target, depth);
+        let out = self.holds_step(who, permission, target, depth);
         self.chain.borrow_mut().pop();
         out
     }
@@ -544,7 +426,6 @@ impl View<'_> {
         &self,
         who: Principal,
         permission: Permission,
-        reach: Permission,
         target: &Target,
         depth: u32,
     ) -> bool {
@@ -566,7 +447,7 @@ impl View<'_> {
         for g in &self.state.gives {
             let given = &g.given;
             if !given.permissions.contains(&permission)
-                || !covers(&given.on, reach, target)
+                || !covers(&given.on, target)
                 || !self.counts(g.at)
                 || !self.acts_as(who, given.to, depth)
                 || self.taken(given.id)
@@ -574,14 +455,9 @@ impl View<'_> {
                 continue;
             }
             // A grant gives only what its giver still has.
-            let giver = self.holds_inner(
-                given.giver,
-                Permission::AccessGive,
-                reach,
-                target,
-                depth + 1,
-            ) && (given.effect == Effect::Deny
-                || self.holds_inner(given.giver, permission, reach, target, depth + 1));
+            let giver = self.holds_inner(given.giver, Permission::AccessGive, target, depth + 1)
+                && (given.effect == Effect::Deny
+                    || self.holds_inner(given.giver, permission, target, depth + 1));
             if giver {
                 match given.effect {
                     Effect::Allow => allowed = true,
@@ -636,29 +512,24 @@ impl View<'_> {
                 Some((*id, self.kind(*id)?, heads))
             })
             .collect();
-        let mut links: Vec<(Id, Id, Id)> = self
-            .state
-            .links
-            .iter()
-            .filter(|l| kept.contains(&l.dir) && kept.contains(&l.child) && self.live(l))
-            .map(|l| (l.id, l.dir, l.child))
-            .collect();
-        links.sort();
-        links.dedup();
-        let mut memo = BTreeMap::new();
-        let mut full_links: Vec<Id> = (0..self.state.links.len())
-            .filter(|&i| {
-                let l = &self.state.links[i];
-                self.kind(l.child) == Some(FileKind::File)
-                    && kept.contains(&l.dir)
-                    && kept.contains(&l.child)
-                    && self.live(l)
-                    && self.full_link(i, &mut memo)
-            })
-            .map(|i| self.state.links[i].id)
-            .collect();
-        full_links.sort();
-        full_links.dedup();
+        let live = |place: bool| {
+            let mut out: Vec<(Id, Id, Id)> = self
+                .state
+                .links
+                .iter()
+                .filter(|l| {
+                    l.place == place
+                        && kept.contains(&l.dir)
+                        && kept.contains(&l.child)
+                        && self.live(l)
+                })
+                .map(|l| (l.id, l.dir, l.child))
+                .collect();
+            out.sort();
+            out.dedup();
+            out
+        };
+        let (links, refs) = (live(true), live(false));
         let unlinked: Vec<(Id, u64)> = self
             .unlinked()
             .into_iter()
@@ -787,7 +658,7 @@ impl View<'_> {
         Summary {
             files,
             links,
-            full_links,
+            refs,
             unlinked,
             grants,
             groups,
@@ -928,7 +799,11 @@ impl View<'_> {
                     )?;
                 }
                 Act::Link {
-                    dir, child, log, ..
+                    dir,
+                    child,
+                    log,
+                    place,
+                    key,
                 } => {
                     if log.is_some() {
                         return Err(Error::invalid(
@@ -941,56 +816,54 @@ impl View<'_> {
                     let Some(kind) = self.kind(*child) else {
                         return Err(Error::invalid(format!("{child} is not in this log")));
                     };
-                    if *child == self.log.top() {
-                        return Err(Error::invalid("a link to the top dir".into()));
-                    }
-                    if kind == FileKind::Dir {
-                        if self.above(*dir).contains(child) {
-                            return Err(Error::invalid(
-                                "a link that puts a dir under itself".into(),
-                            ));
-                        }
-                        // A dir has one parent: a move takes it out of
-                        // every dir it is in, in the same entry.
-                        let unlinked = |from: Id| {
-                            acts.iter().any(|a| {
-                                matches!(a, Act::Unlink { dir: d, child: c } if *d == from && c == child)
-                            })
-                        };
-                        let links = acts
-                            .iter()
-                            .filter(|a| matches!(a, Act::Link { child: c, .. } if c == child))
-                            .count();
-                        if links > 1 {
-                            return Err(Error::invalid(format!(
-                                "{child} is put in two dirs: a dir is in one dir only"
-                            )));
-                        }
-                        if self.links_of(*child).any(|l| !unlinked(l.dir)) {
-                            return Err(Error::invalid(format!(
-                                "{child} is in a dir already: a dir is in one dir only"
-                            )));
-                        }
-                    }
                     need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
-                    need(Permission::FilesRead, &self.target(&Resource::Node(*child)))?;
-                    // A move changes what everyone sees through the other
-                    // links, so it needs files.change, as a rename does:
-                    // a link of a dir (always a move), and a link of a file
-                    // in an entry that takes it out of its home dir (that
-                    // link can be its home). Delete is not change.
-                    let moves = kind == FileKind::Dir
-                        || self.home(*child).is_some_and(|home| {
-                            acts.iter().any(|a| {
-                                matches!(a, Act::Unlink { dir: d, child: c } if *d == home && c == child)
-                            })
-                        });
-                    if moves {
-                        need(
-                            Permission::FilesChange,
-                            &self.target(&Resource::Node(*child)),
-                        )?;
+                    if !place {
+                        // A reference shows the child, and gives nothing.
+                        if key.is_some() {
+                            return Err(Error::invalid("a reference with a key".into()));
+                        }
+                        need(Permission::FilesRead, &self.target(&Resource::Node(*child)))?;
+                        continue;
                     }
+                    if *child == self.log.top() {
+                        return Err(Error::invalid("a place for the top dir".into()));
+                    }
+                    if kind == FileKind::Dir && self.above(*dir).contains(child) {
+                        return Err(Error::invalid("a link that puts a dir under itself".into()));
+                    }
+                    // One place only: a move takes the child out of every
+                    // place it has, in the same entry.
+                    let places = acts
+                        .iter()
+                        .filter(
+                            |a| matches!(a, Act::Link { child: c, place: true, .. } if c == child),
+                        )
+                        .count();
+                    if places > 1 {
+                        return Err(Error::invalid(format!(
+                            "{child} is put in two places: it has one place only"
+                        )));
+                    }
+                    let unlinked = |from: Id| {
+                        acts.iter().any(|a| {
+                            matches!(a, Act::Unlink { dir: d, child: c } if *d == from && c == child)
+                        })
+                    };
+                    if self.places_of(*child).any(|l| !unlinked(l.dir)) {
+                        return Err(Error::invalid(format!(
+                            "{child} has a place already: it has one place only"
+                        )));
+                    }
+                    // A move changes where the child is, for everyone, and
+                    // so its rights: it needs files.change, as a rename
+                    // does. Delete is not change. For one in the trash,
+                    // only grants on itself count.
+                    let target = if self.in_tree(*child) {
+                        self.target(&Resource::Node(*child))
+                    } else {
+                        Target::Node(*child, BTreeSet::from([*child]))
+                    };
+                    need(Permission::FilesChange, &target)?;
                 }
                 Act::Unlink { dir, child } => {
                     if !self.links_of(*child).any(|l| l.dir == *dir) {
@@ -1119,10 +992,9 @@ impl View<'_> {
                         need(Permission::DataCheckpoint, &whole)?;
                     } else {
                         // With no new epoch, a key is wrapped again only
-                        // under a dir it is in now: the data key of a file
-                        // for more of the dirs it is in, or a key that was
-                        // wrapped under a dir it was moved out of at the same
-                        // time as a new epoch.
+                        // under the dir it is in now: a key that was wrapped
+                        // under a dir it was moved out of at the same time as
+                        // a new epoch.
                         for (id, w) in rewrap {
                             if self.kind(*id).is_none() || *id == top {
                                 return Err(Error::invalid(format!(
