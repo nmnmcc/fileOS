@@ -388,12 +388,26 @@ impl View<'_> {
     }
 
     /// Says if a revocation that counts, signed by `signing`, ends `key` as a
-    /// node of `did`.
+    /// node of `did`. As a take-back does: in step 3, an `Unvouch` that is
+    /// concurrent with the point counts too (strong removal), so what a
+    /// node wrote at the same time as it was taken out of its identity has
+    /// no effect. Unvouches made at the same time as a checkpoint do not
+    /// count.
     pub(super) fn revoked(&self, key: PublicKey, did: Hash, signing: PublicKey) -> bool {
-        self.state
-            .unvouches
-            .iter()
-            .any(|(at, d, r)| *d == did && r.node == key && self.counts(*at) && r.verify(signing))
+        let valid = self.causal.unwrap_or(self.valid);
+        self.state.unvouches.iter().any(|&(k, d, ref r)| {
+            d == did
+                && r.node == key
+                && (self.counts(k)
+                    || (k != BASE
+                        && valid[k]
+                        && !self.state.stale.get(k).copied().unwrap_or(false)
+                        && match (self.at, self.causal) {
+                            (Some(i), Some(_)) => k != i && !self.state.past[k].has(i),
+                            _ => false,
+                        }))
+                && r.verify(signing)
+        })
     }
 
     /// The operations of the DID log of `did` that count at this point.

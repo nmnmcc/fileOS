@@ -163,7 +163,8 @@ permissions.
    too.
 3. **Strong removal:** an act made at the same time as the taking back of the
    grant that allowed it is not valid. It stays in the graph with no effect,
-   and so does what depends on it.
+   and so does what depends on it. The same is true for a node of a person:
+   what it writes at the same time as an `Unvouch` of it has no effect.
 4. **Checking a write:** a write by principal P is valid when, in its causal
    past, there is a chain of valid grants from the owner of the space to P that
    allows it. Only grants and causal order are used, never time, so every node

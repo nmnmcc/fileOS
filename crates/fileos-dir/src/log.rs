@@ -18,9 +18,10 @@
 //!    its acts on top again, as new entries (see [`Log::take_stale`]).
 //! 3. **Strong removal.** The causal check again, but a grant also counts as
 //!    taken back when a `Take` of it that was valid in step 1 is
-//!    *concurrent* with the entry. So what a person did at the same time as
-//!    their access was taken away has no effect, and nor does what depends on
-//!    it. Two managers who take each other's access at the same time both
+//!    *concurrent* with the entry, and a node counts as taken out of its
+//!    identity when an `Unvouch` of it is concurrent with the entry. So what
+//!    a person or a node did at the same time as their access was taken
+//!    away has no effect, and nor does what depends on it. Two managers who take each other's access at the same time both
 //!    lose it. The owner can never lose access.
 //!
 //! The result depends only on the set of entries, never on the order they

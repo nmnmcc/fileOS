@@ -1263,6 +1263,43 @@ fn a_grant_to_a_person_is_for_every_node_of_that_person() {
 }
 
 #[test]
+fn what_a_node_writes_at_the_same_time_as_its_unvouch_has_no_effect() {
+    let mom = key(1);
+    let ming = Person::new(10);
+    let (laptop, vps) = (key(20), key(21));
+    let (mut space, _) = Log::create(who(&mom), &mom, 0, 1);
+    let top = space.top();
+    space
+        .write(
+            &mom,
+            0,
+            vec![Act::Give {
+                to: ming.principal(),
+                effect: Effect::Allow,
+                permissions: vec![Permission::FilesRead, Permission::FilesCreate],
+                on: node(top),
+            }],
+        )
+        .unwrap();
+    space
+        .write(&mom, 0, vec![ming.vouch(&laptop), ming.vouch(&vps)])
+        .unwrap();
+    // The VPS writes while the laptop takes it out, at the same time.
+    let mut other = copy_backwards(&space);
+    let late = other
+        .write(&vps, 1, vec![create(top, "after", b"x")])
+        .unwrap();
+    space.write(&laptop, 1, vec![ming.unvouch(&vps)]).unwrap();
+    space.insert(vec![late.clone()]).unwrap();
+    assert_eq!(space.lookup("after").len(), 0, "strong removal");
+    assert!(space.rejected().contains_key(&late.hash()));
+    // The same, in the other order.
+    other.insert(space.entries()).unwrap();
+    assert_eq!(other.lookup("after").len(), 0);
+    assert_eq!(other.digest(), space.digest());
+}
+
+#[test]
 fn missing_content_is_requested_again_when_a_peer_returns() {
     struct Empty;
 
