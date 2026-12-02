@@ -453,7 +453,22 @@ same epoch; for a file, of a newest version, or of the start of the epoch.
 Every node checks this with no keys. A reader also checks the key it
 unwraps against the commitment, and leaves out a wrap that does not match.
 So no one can make the key of a dir be a key they copied from another file
-or dir, or one they made up. The summary keeps these commitments for the
+or dir, or one they made up. A wrap can still have the right commitment and
+bytes that do not open. A node that holds the key of the dir it is under
+finds this, counts it as a gap (`Log::wrap_gaps_with`), and writes a new
+wrap. More than one wrap of one key under one dir in one epoch is valid, and
+readers use any wrap that opens. When the only key of a dir does not open (a
+creator with no key made it up), the node starts a new epoch, which gives the
+dir a key.
+
+The key in a `Change` is wrapped under the parent of the file in the causal
+past of the entry, or under the dir that a place `Link` in the same entry
+moves it into. So no writer can put a key under a dir the file is not in,
+which would force new keys. A file counts as keyed under its parent only
+when the data key of each newest version is there (the same commitment).
+After a change at the same time as a move, the new data key is under the old
+dir only: that is a gap, and a node that holds the keys wraps it under the
+new dir. The summary keeps these commitments for the
 newest epochs. In a new
 epoch, every dir gets a new key, from the top dir down (dirs in the trash go
 under the top dir), and `Keys { rewrap }` wraps again the keys of dirs (under
@@ -467,10 +482,11 @@ their parent) and the data keys of files (under their parent).
   keyrings follow every wrap of older epochs, also under a dir that a dir
   left: who held the key of the old dir in that epoch could open it anyway.
   So after a dir moves, the owner and readers of the old dir still open its
-  old versions. Readers of the new dir open the versions whose keys are
-  under the dir's keys while it is there (the newest version, and the data
-  keys that each new epoch wraps again); an older key of the dir stays only
-  under the old dir. A move made at the same time as a new epoch can
+  old versions. **Readers who come in through a move do not get the keys of
+  epochs before the move**, as people who join later do not. They open the
+  versions whose keys are under the dir's keys while it is there (the
+  newest version, and the data keys that each new epoch wraps again); an
+  older key of the dir stays only under the old dir. A move made at the same time as a new epoch can
   leave the key of a file or dir in the new epoch only under the dir it
   left. `Log::wrap_gaps` lists such keys, and a node that holds both keys
   and may change the file or dir wraps them again under the dir they are in

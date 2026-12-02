@@ -565,10 +565,11 @@ impl Node {
             return;
         }
         self.wrap_again(log, time, step);
+        let ring = self.keyring(log);
         let s = &self.logs[&log];
         let whole = Resource::Node(s.top());
         let mine = self.mine();
-        if s.needs_new_epoch(time)
+        if s.needs_new_epoch_with(time, &ring)
             && let Some(author) = mine.iter().find(|k| {
                 s.may(
                     Principal::Key(k.public()),
@@ -733,18 +734,19 @@ impl Node {
     }
 
     /// Wraps keys again in the newest epoch under the dirs they are in now,
-    /// where they are not (see [`Log::wrap_gaps`]), with the keys this node
+    /// where they are not (see [`Log::wrap_gaps_with`]), with the keys this node
     /// holds, as a key that may change the file or dir.
     fn wrap_again(&mut self, log: Hash, time: u64, step: &mut Step) {
         let s = &self.logs[&log];
-        let gaps = s.wrap_gaps();
         let Some(epoch) = s.epoch() else {
             return;
         };
+        let ring = self.keyring(log);
+        let s = &self.logs[&log];
+        let gaps = s.wrap_gaps_with(&ring);
         if gaps.is_empty() {
             return;
         }
-        let ring = self.keyring(log);
         let mine = self.mine();
         for author in &mine {
             let s = &self.logs[&log];
@@ -754,9 +756,36 @@ impl Node {
                 if !s.may(who, Permission::FilesChange, &Resource::Node(*id)) {
                     continue;
                 }
-                let (Some(kek), Some(key)) =
-                    (ring.dir(epoch, *dir), s.key_moved(&ring, *id, epoch))
-                else {
+                let Some(kek) = ring.dir(epoch, *dir) else {
+                    continue;
+                };
+                // A file: the data key of each newest version that is not
+                // under the dir yet.
+                if let Some(file) = s.file(*id).filter(|f| !f.is_dir()) {
+                    let there = s.keyed_under(&ring, *id, *dir);
+                    let mut done = BTreeSet::new();
+                    for v in &file.versions {
+                        let Some(commit) = v.key.as_ref().map(|w| w.commit) else {
+                            continue;
+                        };
+                        if there.contains(&commit) || !done.insert(commit) {
+                            continue;
+                        }
+                        let Some(key) = s
+                            .data_keys(&ring, *id, v)
+                            .into_iter()
+                            .find(|k| crypto::commit(k) == commit)
+                        else {
+                            continue;
+                        };
+                        rewrap.push((
+                            *id,
+                            crypto::wrap(&kek, epoch, *dir, For::Node(*id), &key, &mut self.random),
+                        ));
+                    }
+                    continue;
+                }
+                let Some(key) = s.key_moved(&ring, *id, epoch) else {
                     continue;
                 };
                 rewrap.push((
@@ -1408,6 +1437,9 @@ impl Node {
         };
         let stale = s.take_stale(self.key.public());
         let done = s.compact();
+        // The keyring is kept by heads, which a compaction does not change:
+        // keys that it drops must not stay in it.
+        self.rings.borrow_mut().remove(&log);
         self.again(log, stale, &mut step);
         (done, step)
     }
@@ -1736,6 +1768,7 @@ impl Node {
             return;
         }
         let stale = if let Some(s) = self.logs.get_mut(&log) {
+            self.rings.borrow_mut().remove(&log);
             match s.adopt(snapshot, self.key.public()) {
                 Ok(stale) => stale,
                 Err(_) => return,

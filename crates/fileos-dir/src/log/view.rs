@@ -878,13 +878,23 @@ impl View<'_> {
                     if self.is_dir(*file) && (*content != Content::empty() || key.is_some()) {
                         return Err(Error::invalid("a dir with content".into()));
                     }
-                    // A new data key: this act makes it.
-                    if let Some(w) = key
-                        && (w.to != For::Node(*file) || !self.latest_epochs().contains(&w.epoch))
-                    {
-                        return Err(Error::invalid(
-                            "a data key that is not for this file, in a newest epoch".into(),
-                        ));
+                    // A new data key: this act makes it. It is wrapped under
+                    // the parent of the file here, or under the dir that a
+                    // place in the same entry moves it into.
+                    if let Some(w) = key {
+                        let moved_in = acts.iter().any(|a| {
+                            matches!(a, Act::Link { dir, child, place: true, .. }
+                                if child == file && *dir == w.dir)
+                        });
+                        if w.to != For::Node(*file)
+                            || !self.latest_epochs().contains(&w.epoch)
+                            || !(self.key_dirs(*file).contains(&w.dir) || moved_in)
+                        {
+                            return Err(Error::invalid(
+                                "a data key that is not for this file, under its dir, in a newest epoch"
+                                    .into(),
+                            ));
+                        }
                     }
                     need(
                         Permission::FilesChange,

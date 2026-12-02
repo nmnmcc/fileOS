@@ -566,3 +566,191 @@ fn old_versions_still_open_after_their_dir_moves() {
     // oldest key of X is only under the old key of O, which she never had.
     assert_eq!(open_history(&world, nina, ming, space, f), ["", "v2", "v3"]);
 }
+
+#[test]
+fn a_wrap_with_the_right_commitment_that_does_not_open_is_wrapped_again() {
+    let mut world = World::default();
+    let (ming, mal, pat) = (world.add(1), world.add(6), world.add(7));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let o = world.mkdir(ming, space, "o").unwrap();
+    let y = world.mkdir(ming, space, "o/y").unwrap();
+    let p = world.mkdir(ming, space, "p").unwrap();
+    let inside = world.put(ming, space, "o/y/inside", b"inside").unwrap();
+    for (perms, on) in [
+        (&[DataKeep][..], top),
+        (&[FilesChange][..], y),
+        (&[FilesCreate][..], p),
+        (&[FilesDelete][..], o),
+    ] {
+        world
+            .give(ming, space, mal, perms, Resource::Node(on))
+            .unwrap();
+    }
+    world
+        .give(ming, space, pat, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, pat, &[FilesRead], Resource::Node(p))
+        .unwrap();
+    for n in [mal, pat] {
+        world.connect(ming, n);
+        world.follow(n, space);
+    }
+    // Mal moves Y into P with a wrap that has the commitment of the key of
+    // Y, but bytes that do not open with the key of P.
+    let s = world.log(mal, space).unwrap();
+    let epoch = s.epoch().unwrap();
+    let commit = s.file(y).unwrap().versions[0].key.clone().unwrap().commit;
+    let mut random = fileos_dir::crypto::Random::new([9; 32]);
+    let (kek, key) = (random.key(), random.key());
+    let mut bad = fileos_dir::crypto::wrap(&kek, epoch, p, For::Node(y), &key, &mut random);
+    bad.commit = commit;
+    world
+        .write(
+            mal,
+            space,
+            vec![
+                Act::Unlink { dir: o, child: y },
+                Act::Link {
+                    dir: p,
+                    child: y,
+                    log: None,
+                    place: true,
+                    key: Some(bad),
+                },
+            ],
+        )
+        .unwrap();
+    // A node with no key of P cannot check it; Ming's node can, finds it
+    // bad, and wraps the key of Y again under P. Pat opens what is in Y.
+    assert_eq!(world.log(pat, space).unwrap().wrap_gaps(), []);
+    let s = world.log(ming, space).unwrap();
+    assert_eq!(s.parent(y), Some(p));
+    let ring = world.nodes[ming].node.keyring(space);
+    assert_eq!(s.wrap_gaps_with(&ring), []);
+    assert_eq!(world.read_id(pat, space, inside), [b"inside".to_vec()]);
+    agree(&world, &[ming, mal, pat], space);
+}
+
+#[test]
+fn a_change_at_the_same_time_as_a_move_gets_its_new_key_under_the_new_dir() {
+    let (mut world, ming, mom, space, _) = family();
+    let top = World::top(space);
+    let bea = world.add(4);
+    let _a = world.mkdir(ming, space, "a").unwrap();
+    let b = world.mkdir(ming, space, "b").unwrap();
+    world
+        .give(ming, space, bea, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, bea, &[FilesRead], Resource::Node(b))
+        .unwrap();
+    world.connect(ming, bea);
+    world.follow(bea, space);
+    let f = world.put(ming, space, "a/f", b"v1").unwrap();
+    new_epoch(&mut world, ming, space, 11);
+    let epoch = world.log(ming, space).unwrap().epoch();
+
+    // Ming moves F into B (its key K1 goes under B), while Mom changes F to
+    // v2 (a new key K2, under A, its dir where she is).
+    world.disconnect(ming, mom);
+    world.disconnect(mom, bea);
+    world.mv(ming, space, f, b).unwrap();
+    world.change(mom, space, f, "f", Some(b"v2")).unwrap();
+    world.connect(ming, mom);
+    world.connect(mom, bea);
+
+    // K2 is not under B: a gap, so a node with the keys wraps it there. No
+    // one else held the key of A, so no new epoch is needed.
+    assert_eq!(world.log(ming, space).unwrap().epoch(), epoch);
+    for n in [ming, mom, bea] {
+        assert_eq!(world.log(n, space).unwrap().wrap_gaps(), [], "node {n}");
+    }
+    assert_eq!(world.read_id(bea, space, f), [b"v2".to_vec()]);
+    agree(&world, &[ming, mom, bea], space);
+}
+
+#[test]
+fn a_change_wraps_its_new_key_only_under_the_dir_of_the_file() {
+    let (mut world, ming, mom, space, _) = family();
+    let a = world.mkdir(ming, space, "a").unwrap();
+    let d = world.mkdir(ming, space, "d").unwrap();
+    let f = world.put(ming, space, "a/f", b"v1").unwrap();
+    let s = world.log(mom, space).unwrap();
+    let epoch = s.epoch().unwrap();
+    let parents: Vec<Id> = s.file(f).unwrap().versions.iter().map(|v| v.id).collect();
+    let mut random = fileos_dir::crypto::Random::new([9; 32]);
+    let (kek, key) = (random.key(), random.key());
+    let change = |dir: Id, random: &mut fileos_dir::crypto::Random| Act::Change {
+        file: f,
+        parents: parents.clone(),
+        name: "f".into(),
+        content: Content::empty(),
+        key: Some(fileos_dir::crypto::wrap(
+            &kek,
+            epoch,
+            dir,
+            For::Node(f),
+            &key,
+            random,
+        )),
+    };
+    // Under another dir: not valid, so no one can force new keys with it.
+    let under_d = change(d, &mut random);
+    world.write(mom, space, vec![under_d]).unwrap_err();
+    let under_a = change(a, &mut random);
+    world.write(mom, space, vec![under_a]).unwrap();
+}
+
+#[test]
+fn a_dir_whose_new_key_does_not_open_gets_a_key_in_a_new_epoch() {
+    let mut world = World::default();
+    let (ming, mal, pat) = (world.add(1), world.add(6), world.add(7));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let p = world.mkdir(ming, space, "p").unwrap();
+    world
+        .give(ming, space, mal, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, mal, &[FilesCreate], Resource::Node(p))
+        .unwrap();
+    world
+        .give(ming, space, pat, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, pat, &[FilesRead], Resource::Node(p))
+        .unwrap();
+    for n in [mal, pat] {
+        world.connect(ming, n);
+        world.follow(n, space);
+    }
+    // Mal, with no key of P, makes a dir in P with a key she made up.
+    let epoch = world.log(mal, space).unwrap().epoch().unwrap();
+    let mut random = fileos_dir::crypto::Random::new([9; 32]);
+    let (kek, key) = (random.key(), random.key());
+    let me = world.nodes[mal].node.me();
+    let made_up = fileos_dir::crypto::wrap(&kek, epoch, p, For::New(me), &key, &mut random);
+    let z = world
+        .write(
+            mal,
+            space,
+            vec![Act::Create {
+                kind: FileKind::Dir,
+                dir: p,
+                name: "z".into(),
+                content: Content::empty(),
+                key: Some(made_up),
+            }],
+        )
+        .unwrap();
+    // Ming's node holds the key of P, finds that the key of Z does not
+    // open, and starts a new epoch, which gives Z a key.
+    assert_ne!(world.log(ming, space).unwrap().epoch(), Some(epoch));
+    let s = world.log(ming, space).unwrap();
+    assert_eq!(s.parent(z), Some(p));
+    let g = world.put(ming, space, "p/z/g", b"g").unwrap();
+    assert_eq!(world.read_id(pat, space, g), [b"g".to_vec()]);
+    agree(&world, &[ming, mal, pat], space);
+}

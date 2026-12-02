@@ -1343,22 +1343,33 @@ impl Log {
     /// at all in the epoch, [`needs_new_epoch`](Self::needs_new_epoch) is
     /// true for a dir.
     pub fn wrap_gaps(&self) -> Vec<(Id, Id)> {
+        self.wrap_gaps_with(&Keyring::default())
+    }
+
+    /// [`wrap_gaps`](Self::wrap_gaps), where a wrap under a dir whose key
+    /// is in `ring` counts only if it opens to the key its commitment
+    /// says. A wrap with the right commitment and bad bytes is a gap for a
+    /// node that can check it, and that node wraps the key again.
+    ///
+    /// A file counts as keyed under a dir only when the data key of each of
+    /// its newest versions is there (the same commitment): after a change
+    /// at the same time as a move, the new data key is under the old dir
+    /// only, and that is a gap.
+    pub fn wrap_gaps_with(&self, ring: &Keyring) -> Vec<(Id, Id)> {
         let Some(epoch) = self.epoch() else {
             return Vec::new();
         };
         let view = self.now();
-        let mut have: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-        for (at, id, w) in &self.state.wraps {
-            if w.epoch == epoch && view.counts(*at) {
-                have.entry(*id).or_default().insert(w.dir);
-            }
-        }
-        for v in &self.state.versions {
-            if let Some(w) = &v.version.key
-                && w.epoch == epoch
-                && view.counts(v.at)
-            {
-                have.entry(v.file).or_default().insert(w.dir);
+        // For each file and dir: the dirs it has a key under in the epoch,
+        // with the commitments of those keys.
+        let mut have: BTreeMap<Id, BTreeMap<Id, BTreeSet<Hash>>> = BTreeMap::new();
+        for (at, id, w) in self.wraps_in(ring, epoch) {
+            if view.counts(at) {
+                have.entry(id)
+                    .or_default()
+                    .entry(w.dir)
+                    .or_default()
+                    .insert(w.commit);
             }
         }
         let mut out = Vec::new();
@@ -1368,27 +1379,71 @@ impl Log {
                 continue;
             };
             let keyed = have.get(&id);
-            match kind {
+            // The commitments that must be under the dir.
+            let needed: Vec<Hash> = match kind {
                 FileKind::Dir if keyed.is_none() => continue,
+                FileKind::Dir => Vec::new(),
                 FileKind::File => {
-                    let sealed = view
-                        .heads(id)
+                    let heads = view.heads(id);
+                    let sealed = heads
                         .iter()
                         .max_by_key(|v| (v.time, v.id))
                         .is_some_and(|v| v.key.is_some());
                     if !sealed {
                         continue;
                     }
+                    heads
+                        .iter()
+                        .filter_map(|v| v.key.as_ref().map(|w| w.commit))
+                        .collect()
                 }
-                FileKind::Dir => {}
-            }
+            };
             for dir in view.key_dirs(id) {
-                if !keyed.is_some_and(|k| k.contains(&dir)) {
+                let under = keyed.and_then(|k| k.get(&dir));
+                let ok = under.is_some_and(|c| needed.iter().all(|n| c.contains(n)));
+                if !ok {
                     out.push((id, dir));
                 }
             }
         }
         out
+    }
+
+    /// The wraps of keys in `epoch` (also the keys of versions), as (place
+    /// of the entry, file or dir, wrap), with those left out that are under
+    /// a dir whose key is in `ring` and do not open to the key their
+    /// commitment says.
+    fn wraps_in<'a>(
+        &'a self,
+        ring: &'a Keyring,
+        epoch: Hash,
+    ) -> impl Iterator<Item = (usize, Id, &'a Wrapped)> + 'a {
+        let wraps = self.state.wraps.iter().map(|(at, id, w)| (*at, *id, w));
+        let versions = self
+            .state
+            .versions
+            .iter()
+            .filter_map(|v| Some((v.at, v.file, v.version.key.as_ref()?)));
+        wraps.chain(versions).filter(move |(_, _, w)| {
+            w.epoch == epoch
+                && ring
+                    .dir(epoch, w.dir)
+                    .is_none_or(|kek| crypto::unwrap(&kek, w).is_some())
+        })
+    }
+
+    /// The commitments of the keys of `id` in the newest epoch under
+    /// `dir` that count, checked with `ring` as in
+    /// [`wrap_gaps_with`](Self::wrap_gaps_with).
+    pub fn keyed_under(&self, ring: &Keyring, id: Id, dir: Id) -> BTreeSet<Hash> {
+        let Some(epoch) = self.epoch() else {
+            return BTreeSet::new();
+        };
+        let view = self.now();
+        self.wraps_in(ring, epoch)
+            .filter(|(at, f, w)| *f == id && w.dir == dir && view.counts(*at))
+            .map(|(_, _, w)| w.commit)
+            .collect()
     }
 
     /// Says if, in the newest epoch, a key is wrapped under a dir that its
@@ -1688,6 +1743,14 @@ impl Log {
     /// take-back, a device taken away from an identity, a new signing key
     /// of an identity, and a member taken out of a group.
     pub fn needs_new_epoch(&self, now: u64) -> bool {
+        self.needs_new_epoch_with(now, &Keyring::default())
+    }
+
+    /// [`needs_new_epoch`](Self::needs_new_epoch), where a wrap of the key
+    /// of a dir under a dir whose key is in `ring` counts only if it opens
+    /// to the key its commitment says. So a dir whose only key does not
+    /// open (a creator with no key made it up) gets a key in a new epoch.
+    pub fn needs_new_epoch_with(&self, now: u64, ring: &Keyring) -> bool {
         let Some(epoch) = self.epoch() else {
             return true;
         };
@@ -1702,7 +1765,12 @@ impl Log {
             .wraps
             .iter()
             .filter(|(at, id, w)| {
-                w.epoch == epoch && view.counts(*at) && view.key_dirs(*id).contains(&w.dir)
+                w.epoch == epoch
+                    && view.counts(*at)
+                    && view.key_dirs(*id).contains(&w.dir)
+                    && ring
+                        .dir(epoch, w.dir)
+                        .is_none_or(|kek| crypto::unwrap(&kek, w).is_some())
             })
             .map(|(_, id, _)| *id)
             .collect();
