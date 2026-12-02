@@ -62,7 +62,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use fileos_core::Error;
 use fileos_node::{
-    EventKind, Fetch, Node, Route, WorkAnswer, parse_grant, parse_permissions, parse_principal,
+    EventKind, Fetch, Node, Route, WorkAnswer, parse_grant, parse_key, parse_permissions,
+    parse_principal,
 };
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Full};
@@ -770,6 +771,26 @@ fn route(
             node.identity_remove_node(arg("key")?.parse()?)?;
             ok(String::new())
         }
+        (&Method::POST, "/v0/id/rotation") => {
+            let first = query.get("first").is_some_and(|v| v == "1");
+            node.identity_add_rotation_key(parse_key(&arg("key")?)?, first)?;
+            ok(String::new())
+        }
+        (&Method::DELETE, "/v0/id/rotation") => {
+            node.identity_remove_rotation_key(parse_key(&arg("key")?)?)?;
+            ok(String::new())
+        }
+        (&Method::POST, "/v0/id/recovery") => ok(format!("{}\n", node.identity_new_recovery_key()?)),
+        (&Method::POST, "/v0/id/recover") => {
+            ok(format!("{}\n", node.identity_recover(&text(body)?)?))
+        }
+        (&Method::POST, "/v0/id/signing") => ok(format!("{}\n", node.identity_new_signing_key()?)),
+        (&Method::POST, "/v0/id/name") => ok(format!("{}\n", node.identity_add_name(&arg("name")?)?)),
+        (&Method::DELETE, "/v0/id/name") => {
+            node.identity_remove_name(&arg("name")?)?;
+            ok(String::new())
+        }
+        (&Method::GET, "/v0/id/name") => ok(node.identity_check_name(&arg("name")?)?.to_string()),
         (&Method::POST, "/v0/id/join") => {
             node.identity_join(arg("space")?.parse()?)?;
             ok(String::new())

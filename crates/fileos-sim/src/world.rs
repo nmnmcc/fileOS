@@ -137,6 +137,12 @@ impl World {
         Ok(())
     }
 
+    /// The identity that `peer` showed `node` it is a node of, when `node`
+    /// took it.
+    pub fn peer_identity(&self, node: usize, peer: usize) -> Option<Hash> {
+        self.nodes[node].node.peer_identity(self.key(peer))
+    }
+
     /// Gives a node revocations of nodes of an identity, as its identity
     /// space would.
     pub fn revoke(&mut self, node: usize, revocations: Vec<fileos_core::Bytes>) {

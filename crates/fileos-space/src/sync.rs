@@ -125,6 +125,9 @@ pub struct Node {
     identity: Option<Proof>,
     /// What connected peers showed about their identities.
     proofs: BTreeMap<PublicKey, Proof>,
+    /// The peers in `proofs`, in the order they first showed it: at a fork
+    /// of a DID log, the operation seen first stands.
+    proof_order: Vec<PublicKey>,
     /// The vouches and unvouches this node has tried to write, by (space,
     /// node, hash of the certificate or revocation), so each is tried once
     /// and writing one never starts writing it again.
@@ -172,6 +175,7 @@ impl Node {
             nonce,
             identity: None,
             proofs: BTreeMap::new(),
+            proof_order: Vec::new(),
             revocations: Vec::new(),
             tried: BTreeSet::new(),
             time: 0,
@@ -606,7 +610,13 @@ impl Node {
     /// When the certificate is not for this node, or not signed by the
     /// signing key of the DID log.
     pub fn set_identity(&mut self, ops: Vec<Bytes>, cert: Bytes) -> Result<Step, Error> {
-        let did = Self::check_proof(self.me(), &ops, &cert)?;
+        // The node's own log is the one it is given: it may be newer than
+        // what peers showed.
+        let (did, _) = Self::check_cert(self.me(), &cert, |_| {
+            ops.iter()
+                .map(|o| fileos_id::Op::from_bytes(&o.0))
+                .collect()
+        })?;
         let mut step = Step::default();
         if self
             .identity
@@ -632,25 +642,130 @@ impl Node {
         Ok(step)
     }
 
+    /// The identity that a connected peer showed it is a node of.
+    pub fn peer_identity(&self, peer: PublicKey) -> Option<Hash> {
+        self.proofs.get(&peer).map(|(did, _, _)| *did)
+    }
+
+    /// The identity this node is a node of, once it showed it.
+    pub fn identity(&self) -> Option<Hash> {
+        self.identity.as_ref().map(|(did, _, _)| *did)
+    }
+
+    /// The DID operations that connected peers showed for the identity
+    /// `did`. They check themselves, so a node may use them to learn of a
+    /// change to its identity before its identity space shows it.
+    /// They are in the order they were seen.
+    pub fn peer_ops(&self, did: Hash) -> Vec<Bytes> {
+        let mut out: Vec<Bytes> = Vec::new();
+        for (d, ops, _) in self.proof_order.iter().filter_map(|p| self.proofs.get(p)) {
+            if *d == did {
+                for op in ops {
+                    if !out.contains(op) {
+                        out.push(op.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Checks that `cert` says `node` is a node of the identity whose log
-    /// is `ops`. Gives the identity.
-    fn check_proof(node: PublicKey, ops: &[Bytes], cert: &Bytes) -> Result<Hash, Error> {
+    /// is `ops`, and that the node was not revoked. Gives the identity.
+    ///
+    /// The log is read with the operations this node knows from elsewhere
+    /// first: its own identity's, then the ones other peers showed. So a
+    /// node cannot show an old part of the log (from before a new signing
+    /// key) to make an old certificate good again.
+    fn check_proof(&self, node: PublicKey, ops: &[Bytes], cert: &Bytes) -> Result<Hash, Error> {
+        let (did, line) = Self::check_cert(node, cert, |did| Ok(self.known_ops(did, ops)))?;
+        if self.is_revoked(did, node, &line) {
+            return Err(Error::denied("the node was revoked".into()));
+        }
+        Ok(did)
+    }
+
+    /// Checks that `cert` is signed by the signing key that the log, which
+    /// `ops` gives, has now, and that it is for `node`.
+    fn check_cert(
+        node: PublicKey,
+        cert: &Bytes,
+        ops: impl FnOnce(Hash) -> Result<Vec<fileos_id::Op>, Error>,
+    ) -> Result<(Hash, Vec<fileos_id::LineStep>), Error> {
         let cert = fileos_id::NodeCert::from_bytes(&cert.0)?;
         let did = fileos_id::did_hash(&cert.did)?;
-        let ops: Vec<fileos_id::Op> = ops
-            .iter()
-            .map(|o| fileos_id::Op::from_bytes(&o.0))
-            .collect::<Result<_, _>>()?;
-        let signing = fileos_id::resolve(&cert.did, &ops)?
-            .state
-            .and_then(|s| s.signing_key())
+        let line = fileos_id::line(&cert.did, &ops(did)?)?;
+        let signing = line
+            .last()
+            .and_then(|s| s.state.as_ref())
+            .and_then(fileos_id::State::signing_key)
             .ok_or_else(|| Error::invalid("the identity has no signing key".into()))?;
         if cert.node != node || !cert.verify(signing) {
             return Err(Error::denied(
                 "the certificate is not good for this node".into(),
             ));
         }
-        Ok(did)
+        Ok((did, line))
+    }
+
+    /// The DID operations this node knows for `did`, in the order it saw
+    /// them: its own identity's, the ones peers showed, then `more`.
+    fn known_ops(&self, did: Hash, more: &[Bytes]) -> Vec<fileos_id::Op> {
+        let own = self
+            .identity
+            .iter()
+            .filter(|(d, _, _)| *d == did)
+            .flat_map(|(_, ops, _)| ops.iter());
+        let peers = self
+            .proof_order
+            .iter()
+            .filter_map(|p| self.proofs.get(p))
+            .filter(|(d, _, _)| *d == did)
+            .flat_map(|(_, ops, _)| ops.iter());
+        let mut out: Vec<fileos_id::Op> = Vec::new();
+        for bytes in own.chain(peers).chain(more) {
+            if let Ok(op) = fileos_id::Op::from_bytes(&bytes.0)
+                && !out.contains(&op)
+            {
+                out.push(op);
+            }
+        }
+        out
+    }
+
+    /// Says if a revocation that this node knows takes `node` out of the
+    /// identity `did`. A revocation counts when a signing key that the
+    /// identity had on its line signed it.
+    fn is_revoked(&self, did: Hash, node: PublicKey, line: &[fileos_id::LineStep]) -> bool {
+        let keys: Vec<PublicKey> = line
+            .iter()
+            .filter_map(|s| s.state.as_ref()?.signing_key())
+            .collect();
+        self.revocations
+            .iter()
+            .filter(|(d, n, _)| *d == did && *n == node)
+            .filter_map(|(_, _, bytes)| fileos_id::NodeRevocation::from_bytes(&bytes.0).ok())
+            .any(|r| keys.iter().any(|k| r.verify(*k)))
+    }
+
+    /// Forgets what revoked peers showed about their identity.
+    fn drop_revoked_proofs(&mut self) {
+        let revoked: Vec<PublicKey> = self
+            .proofs
+            .iter()
+            .filter(|(node, (did, _, cert))| {
+                let Ok(cert) = fileos_id::NodeCert::from_bytes(&cert.0) else {
+                    return true;
+                };
+                fileos_id::line(&cert.did, &self.known_ops(*did, &[]))
+                    .is_ok_and(|line| self.is_revoked(*did, **node, &line))
+            })
+            .map(|(node, _)| *node)
+            .collect();
+        for node in revoked {
+            self.proofs.remove(&node);
+            self.proof_order.retain(|p| *p != node);
+        }
     }
 
     /// Takes node revocations: from the identity space of this node, or
@@ -676,6 +791,7 @@ impl Node {
                 step.out.push((*peer, Msg::Revoked(new.clone())));
             }
             self.unvouch_all(&mut step);
+            self.drop_revoked_proofs();
         }
         step
     }
@@ -1000,6 +1116,7 @@ impl Node {
     pub fn disconnected(&mut self, peer: PublicKey) {
         self.peers.remove(&peer);
         self.proofs.remove(&peer);
+        self.proof_order.retain(|p| *p != peer);
         self.sources.remove(&peer);
         self.asked.retain(|_, request| request.from != peer);
     }
@@ -1130,9 +1247,12 @@ impl Node {
                 self.take_entries(from, space, entries, contents, &mut step);
             }
             Msg::Iam { ops, cert } => {
-                if let Ok(did) = Self::check_proof(from, &ops, &cert) {
+                if let Ok(did) = self.check_proof(from, &ops, &cert) {
                     let time = self.last_time();
                     self.vouch(did, from, &ops, &cert, time, &mut step);
+                    if !self.proof_order.contains(&from) {
+                        self.proof_order.push(from);
+                    }
                     self.proofs.insert(from, (did, ops, cert));
                     step.out.push((from, self.have_for(from)));
                 }

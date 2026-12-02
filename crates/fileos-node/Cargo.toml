@@ -19,6 +19,8 @@ fileos-runtime.workspace = true
 fileos-net.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

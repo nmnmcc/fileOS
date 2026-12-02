@@ -115,6 +115,11 @@ impl Node {
                     return;
                 }
                 None => {
+                    // Peers may have shown a new operation of the DID log
+                    // that moves the identity to a new space.
+                    if let Err(e) = inner.follow_identity_move(&self.shared.changed) {
+                        tracing::debug!("could not follow the identity: {e}");
+                    }
                     let Inner {
                         node,
                         store,

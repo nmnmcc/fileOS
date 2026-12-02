@@ -27,7 +27,7 @@ fileOS 把你的文件保存在你自己控制的电脑上：家里的小盒子�
 | `fileos node`                    | 本节点：`init`、`run`、`status`、`connect`                    |
 | `fileos fs`                      | 文件：`ls`、`cat`、`put`、`append`、`rm`                      |
 | `fileos space`                   | 空间：`new`、`mount`、`grant`、`grants`、`take`、`checkpoint` |
-| `fileos identity`（`fileos id`） | 你的身份：`new`、`add-node`、`remove-node`、`join`            |
+| `fileos identity`（`fileos id`） | 你的身份：`new`、`add-node`、`join`、密钥、名字               |
 | `fileos app`                     | `pack` 打包或 `install` 安装 App                              |
 | `fileos curl`                    | 带着节点令牌运行 curl，例如 `fileos curl /v0/status`          |
 
@@ -79,6 +79,13 @@ App 做了什么不在 `fileos` 里，要在 App 里看。`fileos help <组>` �
 4. 在另一个节点上运行这条命令：`fileos identity join <空间 ID>`。
 
 `fileos identity` 显示你的身份、它的节点和它的链接。链接是你分享给别人的东西。只有保存签名密钥的节点才能添加节点（`fileos identity add-node`）或移除节点（`fileos identity remove-node`）。
+
+### 密钥和名字
+
+- **抄在纸上的恢复密钥。** 在保存密钥的节点上运行 `fileos identity new-recovery-key`，把 24 个单词抄在纸上。如果那个节点丢失或被盗，在你的另一个节点上运行 `fileos identity recover` 并输入这些单词。之后那个节点保存密钥，旧密钥什么也做不了。
+- **新的签名密钥。** `fileos identity new-signing-key` 在这个节点上生成一个。你的所有节点会自动迁移到它。
+- **更多轮换密钥。** `fileos identity add-rotation-key <did:key>` 和 `fileos identity remove-rotation-key <did:key>`。
+- **用你的域名作为名字。** `fileos identity add-name alice.example` 打印要创建的 DNS 记录。`fileos identity check-name alice.example` 告诉你这个名字是否可用。
 
 ## 登录 App
 

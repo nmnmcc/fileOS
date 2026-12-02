@@ -37,7 +37,7 @@ There are only a few ideas:
 | `fileos node`                   | This node: `init`, `run`, `status`, `connect`                     |
 | `fileos fs`                     | Files: `ls`, `cat`, `put`, `append`, `rm`                         |
 | `fileos space`                  | Spaces: `new`, `mount`, `grant`, `grants`, `take`, `checkpoint`   |
-| `fileos identity` (`fileos id`) | Your identity: `new`, `add-node`, `remove-node`, `join`           |
+| `fileos identity` (`fileos id`) | Your identity: `new`, `add-node`, `join`, keys, names             |
 | `fileos app`                    | `pack` or `install` an app                                        |
 | `fileos curl`                   | curl with your node's token, for example `fileos curl /v0/status` |
 
@@ -106,6 +106,21 @@ Your identity is you; a node is one of your machines. Your identity is a DID
 `fileos identity` shows your identity, its nodes and its link. The link is what you
 give to other people. Only the node that holds the signing key can add nodes
 (`fileos identity add-node`) or take them away (`fileos identity remove-node`).
+
+### Keys and names
+
+- **A recovery key on paper.** Run `fileos identity new-recovery-key` on the
+  node that holds the keys, and write the 24 words on paper. If that node is
+  lost or stolen, run `fileos identity recover` on another of your nodes and
+  type the words. That node then holds the keys, and the old ones can do
+  nothing.
+- **A new signing key.** `fileos identity new-signing-key` makes one on this
+  node. All your nodes move to it by themselves.
+- **More rotation keys.** `fileos identity add-rotation-key <did:key>` and
+  `fileos identity remove-rotation-key <did:key>`.
+- **Your domain as your name.** `fileos identity add-name alice.example` prints a
+  DNS record to make. `fileos identity check-name alice.example` says if the
+  name works.
 
 ## Signing in to apps
 

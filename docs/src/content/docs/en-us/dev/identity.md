@@ -4,8 +4,9 @@ description: How a person has one identity, and how anyone who knows it finds al
 ---
 
 :::note[Status: design, partly built]
-`did:fileos`, the identity space, node certificates and identity links are
-built (step 1 of the [plan](#plan)). The rest is not built yet.
+`did:fileos`, the identity space, node certificates, identity links, more
+keys and domain names are built (steps 1 and 2 of the [plan](#plan)). The
+rest is not built yet.
 :::
 
 ## The goal
@@ -57,11 +58,11 @@ DID names the person, and the spaces they own have IDs of their own (see
 
 We change three things, each for a reason:
 
-| `did:plc`                                                                                                               | `did:fileos`                                                                                                                                                                                       | Why                                                                                                                                          |
-| ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rotation keys are secp256k1 or P-256                                                                                    | All keys are ed25519; the hash is BLAKE3                                                                                                                                                           | These are the key and hash of the rest of fileOS                                                                                             |
-| The DID is the first 120 bits of the hash                                                                               | The DID is the full hash (52 characters of base32)                                                                                                                                                 | Names are for people; the DID is for machines, so it does not need to be short                                                               |
-| A directory server (plc.directory) keeps the log, puts forks in order, and gives the time for a 72-hour recovery window | The log is in the identity space, on the nodes of the identity and of people who know it. At a fork, the branch whose first operation was signed by the rotation key with the higher priority wins | No center. A higher key can always take back what a lower key did. There is no time window, because no clock can be trusted without a server |
+| `did:plc`                                                                                                               | `did:fileos`                                                                                                                                                                                                                                                                                                          | Why                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rotation keys are secp256k1 or P-256                                                                                    | All keys are ed25519; the hash is BLAKE3                                                                                                                                                                                                                                                                              | These are the key and hash of the rest of fileOS                                                                                             |
+| The DID is the first 120 bits of the hash                                                                               | The DID is the full hash (52 characters of base32)                                                                                                                                                                                                                                                                    | Names are for people; the DID is for machines, so it does not need to be short                                                               |
+| A directory server (plc.directory) keeps the log, puts forks in order, and gives the time for a 72-hour recovery window | The log is in the identity space, on the nodes of the identity and of people who know it. At a fork, the branch whose first operation was signed by the rotation key with the higher priority wins. Between operations of the same priority, the one the node saw first stands, as in did:plc; the hash never decides | No center. A higher key can always take back what a lower key did. There is no time window, because no clock can be trusted without a server |
 
 The DID log is a fact that every node can check, so the kernel checks it.
 The formats are part of the contract between nodes.
@@ -108,6 +109,53 @@ revocation into the spaces it has, so the removed node loses what it had as a
 node of the person, everywhere. To add it again, the identity needs a new
 signing key.
 
+### Changing keys
+
+A node that holds a rotation key writes the operations. To put an operation
+into the identity space, it must hold the signing key too.
+
+- `fileos identity add-rotation-key <did:key> [--first]` and
+  `fileos identity remove-rotation-key <did:key>` add and take out rotation
+  keys, for example the key of another device. With `--first`, the key gets
+  the highest priority.
+- `fileos identity new-signing-key` makes a new signing key on this node.
+  The node makes a new identity space, owned by the new key, and copies into
+  it the DID log, the home file, the revocations and a new certificate for
+  every node. The new operation names the new space. Every node of the
+  identity sees the operation (in the old space, or from a peer, because the
+  operations check themselves), gets the new space and mounts it at
+  `/identity` in place of the old one.
+
+A new operation comes after the last operation of the line that wins whose
+state has the key as a rotation key. Most of the time, that is the last
+operation. When a key with a lower priority took the key out, the new
+operation forks from before that, and wins.
+
+### A recovery key on paper
+
+`fileos identity new-recovery-key` makes a rotation key that no device keeps,
+and puts it first, with the highest priority. It prints 24 words to write
+on paper. The words are [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)
+words, as in many wallets, and the key comes from them with BIP-39 (with
+no passphrase) and [SLIP-10](https://github.com/satoshilabs/slips/blob/master/slip-0010.md)
+(the ed25519 master key). So other tools that know these standards make the
+same key from the words. The first four letters of each word are enough.
+
+`fileos identity recover` reads the words, on a node that has a copy of the
+identity space. The new operation, signed by the recovery key, makes the
+rotation keys the recovery key and a new rotation key of this node, and
+gives this node a new signing key and a new identity space, as
+`new-signing-key` does. All other rotation keys are taken out. A thief who
+had another key loses the identity, because the recovery key has the
+higher priority.
+
+A thief with a stolen key can also fork the log from before the recovery
+key was added, with the same key. The nodes that saw the real operation
+first keep it, and the recovery key still wins from there. A node that
+never saw the log, and gets the thief's operation first, follows the
+thief: there is no directory to say which came first. So make the
+recovery key soon after the identity.
+
 ### A grant to a person
 
 `fileos space grant /family did:fileos:… read-write` gives the permissions to the
@@ -116,6 +164,12 @@ node shows its certificate when it connects; a node that has the space writes
 a vouch for it (see [The model](../access/#principals)). `fileos identity
 remove-node` takes one device away from every space; a new signing key takes
 all old certificates away at once.
+
+A node checks a certificate against all of the log that it knows, not only
+the part that the other node shows, and does not take a node that a
+revocation took out. So an old certificate is no good once the node knows
+the new signing key. A node that knows only the old part of the log takes
+it until it learns the rest.
 
 ### Identity links
 
@@ -143,6 +197,14 @@ such as `alice.example`, can use it as the name of their identity:
 The only change is the names of the record and the file (`_fileos` and
 `fileos-did`, not `_atproto` and `atproto-did`), because one domain may also be
 the handle of a Bluesky account, which has a different DID.
+
+`fileos identity add-name alice.example` puts the name into `alsoKnownAs`, and
+prints the record to make. `fileos identity remove-name` takes it out.
+`fileos identity check-name alice.example` asks DNS (over UDP, to the DNS
+server of the machine) and the web (over HTTPS, with rustls) where the
+domain points, and says if the DID points back. When DNS and the web name
+different DIDs, the name points nowhere. The DNS messages and the rules are
+in `fileos_id::name`, with no network, so they are tested with no network.
 
 ## Two kinds of record
 
@@ -311,7 +373,7 @@ a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
    (`fileos identity`, `fileos identity new`, `fileos identity add-node`, `fileos identity join`). Built.
 2. **More keys and names:** add and change rotation keys and the signing key,
    a recovery key kept on paper, and domain names (`_fileos` and
-   `/.well-known/fileos-did`).
+   `/.well-known/fileos-did`). Built.
 3. **Address records:** nodes sign their addresses, and the nodes of one
    identity send them to each other.
 4. **Rendezvous:** names and encryption by period, the rendezvous store with

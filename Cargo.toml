@@ -65,6 +65,10 @@ toml = { version = "1.2.3", default-features = false, features = [
 # base58btc, for did:key. libp2p-identity uses the same crate, so it is
 # already built.
 bs58 = { version = "0.5.1", default-features = false, features = ["alloc"] }
+# BIP-39 and SLIP-10, for recovery keys on paper. Both are already built,
+# for ed25519-dalek and hkdf.
+sha2 = { version = "0.11.3", default-features = false }
+hmac = { version = "0.13.0", default-features = false }
 getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
 # Encryption of content and keys. HPKE (RFC 9180) sends keys to each device;
 # it uses x25519-dalek, curve25519-dalek, hkdf and sha2, which libp2p already
@@ -157,6 +161,14 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ] }
 # Only the native program picks an allocator. It builds with cc.
 mimalloc = { version = "0.1.52", default-features = false }
+# HTTPS for the file /.well-known/fileos-did of a domain name. rustls with
+# ring (already built for libp2p), and the Mozilla roots.
+rustls = { version = "0.23.46", default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+] }
+webpki-roots = { version = "1.0.12", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 
 [workspace.lints.rust]

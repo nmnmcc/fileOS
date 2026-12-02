@@ -66,8 +66,11 @@ async fn an_identity_has_its_nodes() {
     let space = laptop.identity_add_node(vps.key()).unwrap();
     assert_eq!(space, id.space);
     vps.identity_join(space).unwrap();
+    // The VPS may learn the nodes from the laptop before the files of the
+    // identity space are here, so wait for both.
     until("the VPS gets the identity space", || {
         vps.identity().is_some_and(|id| id.nodes.len() == 2)
+            && vps.list("/identity/nodes").is_ok_and(|n| n.len() == 2)
     })
     .await;
     let on_vps = vps.identity().unwrap();
@@ -142,4 +145,120 @@ async fn an_identity_has_its_nodes() {
     // A node that is not in the identity gives no addresses in its link.
     let link: Link = vps.identity().unwrap().link.unwrap().parse().unwrap();
     assert_eq!(link.hints, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_and_names_change() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    Node::init(dir_a.path()).unwrap();
+    Node::init(dir_b.path()).unwrap();
+    let laptop = start(dir_a.path());
+    let vps = start(dir_b.path());
+    until("the laptop listens", || {
+        !laptop.status().listening.is_empty()
+    })
+    .await;
+    vps.dial(&laptop.status().listening[0]).unwrap();
+    until("they connect", || {
+        laptop.status().peers.contains(&vps.key())
+    })
+    .await;
+    let did = laptop.identity_new().unwrap();
+    let first_space = laptop.identity_add_node(vps.key()).unwrap();
+    vps.identity_join(first_space).unwrap();
+    until("the VPS gets the identity space", || {
+        vps.identity().is_some_and(|id| id.nodes.len() == 2)
+    })
+    .await;
+    laptop.put("/notes.txt", b"mine").unwrap();
+    until("the VPS uses the home space of the identity", || {
+        vps.read("/notes.txt").is_ok()
+    })
+    .await;
+
+    // Rotation keys: add one from another device, first, and take it out.
+    let other = SecretKey::from_seed(&[8; 32]).public();
+    laptop
+        .identity_add_rotation_key(
+            fileos_node::parse_key(&fileos_id::did_key(other)).unwrap(),
+            true,
+        )
+        .unwrap();
+    let id = laptop.identity().unwrap();
+    assert_eq!(id.rotation_keys.len(), 2);
+    assert_eq!(id.rotation_keys[0], fileos_id::did_key(other));
+    laptop.identity_add_rotation_key(other, false).unwrap_err();
+    laptop.identity_remove_rotation_key(other).unwrap();
+    assert_eq!(laptop.identity().unwrap().rotation_keys.len(), 1);
+    // The VPS holds no rotation key, so it can change nothing.
+    vps.identity_add_rotation_key(other, false).unwrap_err();
+    vps.identity_new_signing_key().unwrap_err();
+
+    // A domain name goes into alsoKnownAs, and the VPS sees it.
+    assert_eq!(
+        laptop.identity_add_name("Alice.Example").unwrap(),
+        "alice.example"
+    );
+    laptop.identity_add_name("not a name").unwrap_err();
+    until("the VPS sees the name", || {
+        vps.identity()
+            .is_some_and(|id| id.also_known_as == ["fileos://alice.example"])
+    })
+    .await;
+    laptop.identity_remove_name("alice.example").unwrap();
+    assert_eq!(
+        laptop.identity().unwrap().also_known_as,
+        Vec::<String>::new()
+    );
+
+    // A recovery key on paper, with the highest priority.
+    let words = laptop.identity_new_recovery_key().unwrap();
+    assert_eq!(words.split(' ').count(), 24);
+    let recovery = fileos_id::recovery::key_of(&words).unwrap().public();
+    assert_eq!(
+        laptop.identity().unwrap().rotation_keys[0],
+        fileos_id::did_key(recovery)
+    );
+
+    // A new signing key: the identity moves to a new space, and the VPS
+    // follows it, with a new certificate.
+    let old_signing = laptop.identity().unwrap().signing_key.unwrap();
+    let second_space = laptop.identity_new_signing_key().unwrap();
+    assert_ne!(second_space, first_space);
+    let id = laptop.identity().unwrap();
+    assert_eq!(id.space, second_space);
+    assert_eq!(id.did.as_deref(), Some(did.as_str()));
+    assert!(id.holds_signing_key);
+    assert_ne!(id.signing_key.unwrap(), old_signing);
+    assert_eq!(id.nodes.len(), 2);
+    until("the VPS moves to the new identity space", || {
+        vps.identity()
+            .is_some_and(|id| id.space == second_space && id.nodes.len() == 2)
+    })
+    .await;
+    // The laptop can still add and change things with the new key.
+    laptop.identity_add_name("alice.example").unwrap();
+
+    // The laptop is lost. On the VPS, the words take the identity back:
+    // the VPS holds the new signing key and a rotation key, and the laptop
+    // follows.
+    vps.identity_recover("not the words").unwrap_err();
+    let third_space = vps.identity_recover(&words).unwrap();
+    let id = vps.identity().unwrap();
+    assert_eq!(id.space, third_space);
+    assert!(id.holds_signing_key && id.holds_rotation_key);
+    assert_eq!(id.rotation_keys.len(), 2);
+    assert_eq!(id.rotation_keys[0], fileos_id::did_key(recovery));
+    until("the laptop moves to the identity space of the VPS", || {
+        laptop
+            .identity()
+            .is_some_and(|id| id.space == third_space && id.nodes.len() == 2)
+    })
+    .await;
+    let on_laptop = laptop.identity().unwrap();
+    assert!(!on_laptop.holds_signing_key && !on_laptop.holds_rotation_key);
+    assert_eq!(on_laptop.nodes.len(), 2);
+    // The old rotation key of the laptop can do nothing now.
+    laptop.identity_add_name("bob.example").unwrap_err();
+    vps.identity_add_name("bob.example").unwrap();
 }

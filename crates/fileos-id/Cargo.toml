@@ -16,6 +16,8 @@ portable = true
 fileos-core.workspace = true
 bs58.workspace = true
 serde.workspace = true
+sha2.workspace = true
+hmac.workspace = true
 
 [lints]
 workspace = true
