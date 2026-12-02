@@ -45,25 +45,36 @@ How it is built:
 - **A node that has the home space uses it as its home**: its mounts, the
   views of its apps and its apps are there. A node that joins brings the
   mounts it had. So `/photos` mounted on one node is there on every node.
-- **Apps that a node had before it joined move with it**, the first time it
-  uses the home space of the identity: their space, their private data space
-  and the mounts in their views. In the home space of the identity, an app
-  acts with a key from the seed there, not with the key it had, so the old
-  key (the owner of the private data space) gives the new key every
-  permission on that space, and each grant in the view is given again to
-  the new key, and the old one is taken back. The app keeps what it had, and
-  every node of the person runs it. When the identity has the same app (by
-  the ID in its manifest) already, the node uses that one; what the app had
-  on the node stays in its old space, and the node says so in its log.
+- **Apps that a node had before it joined move with it**, when it uses the
+  home space of the identity and the seed of app keys is there: their space,
+  their private data space and the mounts in their views. In the home space
+  of the identity, an app acts with a key from the seed there, not with the
+  key it had, so the old key (the owner of the private data space) gives the
+  new key every permission on that space, and each grant in the view is
+  given again to the new key, and the old one is taken back. What has moved
+  goes from the node's own home, and each step first looks at what is done,
+  so a move that stopped part way goes on later and does nothing two times.
+  The app keeps what it had, and every node of the person runs it. When the
+  identity has the same app (by the ID in its manifest) already, the node
+  uses that one; what the app had on the node stays in its old space, and
+  the node says so in its log.
+- **A limit:** app keys come from the seed that every node of the person
+  reads, and the old key of a moved app comes from the node key. A node that
+  is taken out of the identity still has them, so it can still act as the
+  app, and as the owner of a moved app's data space. Giving apps new keys
+  when a node is taken out is not built yet.
 - **Two nodes that mount at the same name at the same moment**, when they
   are not in touch, both make a mount file with that name. Every node
-  settles it the same way, from the files alone: the mount file with the
-  lowest ID (the hash of the entry that made it, then the place of the act
-  in it) keeps the name. Each other one is at the name with `~` and the
-  first 8 characters of its file ID, such as `/photos~1a2b3c4d`. No mount is
-  lost, `fileos node status` shows both, and the node says so in its log
-  once. Take one away with `fileos fs rm /photos~1a2b3c4d`, or mount it
-  again at another name.
+  settles it the same way, from all the mount files, also the ones whose
+  content is not here yet: the mount file with the lowest ID (the hash of
+  the entry that made it, then the place of the act in it) keeps the name.
+  Each other one is at the name with `~` and the first 8 characters of its
+  file ID, such as `/photos~1a2b3c4d`, or with more characters when that
+  name is taken too. No two mounts have one name, no mount is lost,
+  `fileos node status` shows both, and the node says so in its log once.
+  Take one away with `fileos fs rm /photos~1a2b3c4d`, or mount it again at
+  another name. A moved app whose name is taken gets a second name by the
+  same rule.
 - **When an app is in the home space and not running on a node**, the node
   gets the app's space and starts it, with the same ID and key. The app's
   files and its private data space are shared with the identity (the private

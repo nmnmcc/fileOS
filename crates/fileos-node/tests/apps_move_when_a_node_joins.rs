@@ -147,6 +147,52 @@ async fn an_app_installed_before_joining_keeps_its_data_and_grants() {
         }
         assert_eq!(got, (200, png(7, 7)));
     }
+
+    // A move that runs again (as after a stop part way) changes nothing:
+    // no grant is given twice, and the view and mounts stay as they are.
+    let grants = vps.grants("/pictures");
+    let view = vps.app_view("photos");
+    let mounts = vps.status().spaces;
+    drop(vps);
+    std::fs::remove_file(dir_b.path().join("local/_moved-apps.kv")).unwrap();
+    let vps = start(dir_b.path());
+    assert_eq!(vps.grants("/pictures"), grants);
+    assert_eq!(vps.app_view("photos"), view);
+    let at = |spaces: Vec<fileos_node::SpaceStatus>| -> Vec<Vec<String>> {
+        let mut out: Vec<Vec<String>> = spaces.into_iter().map(|s| s.mounted_at).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(at(vps.status().spaces), at(mounts));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_of_the_node_that_makes_the_identity_runs_on_every_node() {
+    let photos = apps().join("Photos.app");
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (laptop, vps) = two_nodes(dir_a.path(), dir_b.path()).await;
+    // The laptop has the app, with a photo in its private data, before it
+    // makes the identity. The seed of app keys comes after the home space,
+    // and the app moves when it is there.
+    laptop.install(&photos).unwrap();
+    laptop.app_take("photos", "photos").unwrap();
+    let (status, _) = request(&laptop, "PUT", "/upload/dog.png", png(5, 5)).await;
+    assert_eq!(status, 201);
+    laptop.identity_new().unwrap();
+    join(&laptop, &vps).await;
+    until("the VPS runs the photos app", || {
+        vps.http_app("photos").is_some()
+    })
+    .await;
+    let mut got = (0, Vec::new());
+    for _ in 0..600 {
+        got = request(&vps, "GET", "/photo?path=/photos/dog.png", Vec::new()).await;
+        if got.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(got, (200, png(5, 5)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
