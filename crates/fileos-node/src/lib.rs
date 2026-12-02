@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_runtime::{AppInstance, ChangeKind, FsError, HttpApp, Runtime};
+use fileos_runtime::{ChangeKind, FsError, HttpApp, Manifest, Runtime};
 use fileos_space::{
     Act, Content, Contents as _, Effect, Event, File, Id, Msg, Permission, Resource, Retention,
     Space, Step,
@@ -47,7 +47,7 @@ mod watch;
 mod work;
 
 #[doc(inline)]
-pub use app::{Installed, app_id, pack_app};
+pub use app::{CACHE_BUDGET, Installed, app_id, pack_app};
 pub use auth::{LINK_MAX_TTL, LINK_TTL, MAX_TAKEN_BACK};
 pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
@@ -139,7 +139,8 @@ impl fmt::Debug for Node {
 
 struct Shared {
     inner: Mutex<Inner>,
-    apps: Mutex<Vec<AppInstance>>,
+    /// The manifests of the apps that run on this node.
+    apps: Mutex<Vec<Manifest>>,
     /// The apps that give HTTP, by app ID: the name of their origin.
     http: Mutex<BTreeMap<String, HttpApp>>,
     /// Node paths that changed, for the apps that watch them.
@@ -153,9 +154,9 @@ struct Shared {
     /// True once `start_schedules` ran: apps started later get their
     /// timers at once.
     scheduling: std::sync::atomic::AtomicBool,
-    /// The named watches of the apps, with their positions.
+    /// The watches of the apps, with their positions.
     named: Mutex<watch::NamedWatches>,
-    /// The Tokio runtime that sends the changes of named watches, once one
+    /// The Tokio runtime that sends the changes of watches, once one
     /// is known.
     tokio: Mutex<Option<tokio::runtime::Handle>>,
     runtime: Runtime,
@@ -176,7 +177,8 @@ struct Inner {
     key: SecretKey,
     node: fileos_space::Node,
     home: Hash,
-    kv: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// The most bytes of cache files that each app keeps on this node.
+    cache_budget: u64,
     net: Option<fileos_net::Commands>,
     net_dirty: bool,
     listening: Vec<String>,
@@ -525,7 +527,7 @@ impl Node {
             node,
             home,
             node_home: home,
-            kv: BTreeMap::new(),
+            cache_budget: app::CACHE_BUDGET,
             net: None,
             net_dirty: false,
             listening: Vec::new(),
@@ -558,7 +560,7 @@ impl Node {
         // Apps whose next answer clears the data of the browser.
         let clear = inner
             .store
-            .kv_load(app::ORIGINS)
+            .local_load(app::ORIGINS)
             .into_keys()
             .filter_map(|k| k.strip_prefix(app::CLEAR).map(str::to_string))
             .collect();
@@ -794,7 +796,7 @@ impl Node {
     pub fn status(&self) -> Status {
         let apps = lock(&self.shared.apps)
             .iter()
-            .map(|a| a.manifest().id.clone())
+            .map(|a| a.id.clone())
             .collect();
         let mut inner = self.inner();
         let mounts = inner.mounts();

@@ -50,14 +50,18 @@ async fn an_app_shares_one_file_with_another() {
         at.starts_with("/granted/") && at.ends_with("/cat.png"),
         "{at}"
     );
-    let key = format!("shared:{at}");
+    let key = format!("shared{at}");
     for _ in 0..100 {
-        if node.kv("chat").contains_key(&key) {
+        if node.cache_files("chat").contains_key(&key) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(node.kv("chat").contains_key(&key), "{:?}", node.kv("chat"));
+    assert!(
+        node.cache_files("chat").contains_key(&key),
+        "{:?}",
+        node.cache_files("chat")
+    );
     let view: Vec<String> = node.app_view("chat").into_iter().map(|v| v.name).collect();
     assert!(view.iter().any(|v| format!("/{v}") == at), "{view:?}");
     // The grant is on the one file, by its ID, for reading only.

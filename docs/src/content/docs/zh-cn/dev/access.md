@@ -34,7 +34,7 @@ fileOS 只有一个模型，但只有当两样东西**规则相同、生命周�
 - 文件有一个**固定的 ID**：创建它的那条日志记录的哈希，加上它在这条记录中的序号（一条记录可以创建多个文件）。所以这个 ID 能自证，和空间的 ID、`did:fileos` 一样。改名不会改变它。
 - 文件有**版本**。两台设备同时修改它时，各个版本并排保留，谁的修改都不会悄悄丢失。
 - 内容是 **CRDT** 的文件（基于 [Loro](https://github.com/loro-dev/loro)）由内核合并，而不是保留为多个版本。
-- **缓存文件**和文件一样，只是只在一个节点上：它不同步，计入缓存预算，内核可以删除它。这只是位置的不同，所以和文件合成一个概念。
+- **缓存文件**和文件一样，只是只在一个节点上：它不同步，计入缓存预算，内核可以删除它。这只是位置的不同，所以和文件合成一个概念：App 的缓存文件在它视图的 `/cache` 下。
 
 ### 空间
 
@@ -138,13 +138,13 @@ fileOS 只有一个模型，但只有当两样东西**规则相同、生命周�
 - 没有 “照片库” 这样的系统级种类。
 - 用户可以随时收回整项授权，或者其中的某几项权限。
 
-目前已实现：App 在它 manifest 的 `[[asks]]` 范围内调用 `fileos:app/access.ask(purpose, permissions)`。请求保存在家空间里等待。用户用 `fileos app requests` 查看，用 `fileos app answer <id> <path>` 回应（或用 `fileos app refuse <id>` 拒绝）。App 在 `/granted/<handle>` 得到这个路径，并通过 `on-change` 得知。`fileos.localhost` 上的选择器页面会和登录一起做。
+目前已实现：App 在它 manifest 的 `[[asks]]` 范围内调用 `fileos:app/access.ask(purpose, permissions)`。请求保存在家空间里等待。用户用 `fileos app requests` 查看，用 `fileos app answer <id> <path>` 回应（或用 `fileos app refuse <id>` 拒绝）。App 在 `/granted/<handle>` 得到这个路径，监听 `/granted` 的 watch 会把那里的文件发给它。`fileos.localhost` 上的选择器页面会和登录一起做。
 
 ### App 之间的分享
 
 和 Android 的 intent 一样：App 在清单里声明它能接收什么（`[[receives]]`，写明 action、类型和路径）。有 `share.send` 的 App 把用户转到内核的分享面板；用户选择一个 App；内核用分享方自己的授权，给接收方一项授权（只读、单个文件、一直有效直到被收回），把它挂载好，再把用户转到接收方的路径，对接收方来说这是一个普通的 `fetch`。
 
-目前已实现：App 对一个它有 `share.send` 的文件调用 `fileos:app/access.share(path)`。这份分享和其他申请一起等待；用户用 `fileos app answer <id> <app>` 把它交给一个 App。接收方必须接收这种文件（`[[receives]]` 中的名字模式）。它得到对这一个文件（按 ID）的只读权限，挂在它视图里的 `/granted/<handle>/<name>`，并通过 `on-change` 得知。action、类型，以及把用户转到接收方，会和分享面板页面一起做。
+目前已实现：App 对一个它有 `share.send` 的文件调用 `fileos:app/access.share(path)`。这份分享和其他申请一起等待；用户用 `fileos app answer <id> <app>` 把它交给一个 App。接收方必须接收这种文件（`[[receives]]` 中的名字模式）。它得到对这一个文件（按 ID）的只读权限，挂在它视图里的 `/granted/<handle>/<name>`，监听 `/granted` 的 watch 会把这个文件发给它。action、类型，以及把用户转到接收方，会和分享面板页面一起做。
 
 ### 命令行
 

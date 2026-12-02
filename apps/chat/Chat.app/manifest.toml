@@ -13,11 +13,14 @@ path = "/chat"
 access = "read-write"
 reason = "reason.chat"
 
+# New messages in /chat come to POST /.well-known/fileos/watch/rooms.
 [[watch]]
+name = "rooms"
 path = "/chat"
 
 # Pictures that other apps share with the chat app.
 [[watch]]
+name = "shared"
 path = "/granted"
 
 [[receives]]

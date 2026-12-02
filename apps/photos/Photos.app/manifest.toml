@@ -25,10 +25,14 @@ limit = 262144
 since = "last"
 batch = { changes = 50, wait = "100ms" }
 
-# Folders that the person picks, when the app asks (POST /import).
+# Folders that the person picks, when the app asks (POST /import), and
+# photos that other apps share with it. They come in the same way.
 [[watch]]
+name = "granted"
 path = "/granted"
 filter = ["*.jpg", "*.jpeg", "*.png", "*.JPG", "*.JPEG", "*.PNG"]
+include = "content"
+limit = 262144
 
 [[asks]]
 permissions = "read"

@@ -109,9 +109,23 @@ async fn an_app_uses_std_fs_and_the_kernel_checks_it() {
     assert_eq!(status, 201);
     assert_eq!(node.read("/pictures/cat.png").unwrap(), png(64, 32));
     until("the app indexes cat.png", || {
-        node.kv("photos").contains_key("photo:/photos/cat.png")
+        node.cache_files("photos")
+            .contains_key("sizes/photos/cat.png")
     })
     .await;
+    // The index is in cache files, on this node only.
+    assert_eq!(
+        node.cache_files("photos").get("sizes/photos/cat.png"),
+        Some(&b"64x32".to_vec())
+    );
+    // /cache in the view of an app is for its cache files: no mount has it.
+    node.app_grant(
+        "photos",
+        "/pictures",
+        &parse_permissions("read").unwrap(),
+        Some("cache"),
+    )
+    .unwrap_err();
 
     // std::fs::read_dir lists the directory.
     let (status, body) = request(
@@ -169,7 +183,9 @@ async fn an_app_uses_std_fs_and_the_kernel_checks_it() {
     assert_eq!(status, 200);
     node.read("/pictures/old.png").unwrap_err();
     until("the app takes old.png out of its index", || {
-        !node.kv("photos").contains_key("photo:/photos/old.png")
+        !node
+            .cache_files("photos")
+            .contains_key("sizes/photos/old.png")
     })
     .await;
     let (status, _) = request(

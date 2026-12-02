@@ -19,73 +19,113 @@ fn bundle(name: &str) -> Bundle {
     Bundle::read_dir(&dir).unwrap()
 }
 
+/// Files in memory, as the app sees them. A node keeps the names under
+/// `/cache/` on its own disk; here they are files like the others.
 #[derive(Default)]
 struct Host {
-    files: BTreeMap<String, Vec<u8>>,
-    kv: Mutex<BTreeMap<String, Vec<u8>>>,
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl Host {
+    fn file(&self, path: &str) -> Option<Vec<u8>> {
+        self.files.lock().unwrap().get(path).cloned()
+    }
 }
 
 impl AppHost for Host {
     fn read(&self, _: &str, path: &str) -> Result<Vec<u8>, FsError> {
-        self.files.get(path).cloned().ok_or(FsError::NotFound)
+        self.file(path).ok_or(FsError::NotFound)
     }
-    fn write(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), FsError> {
-        Err(FsError::Denied("read only".into()))
+    fn write(&self, _: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+        self.files.lock().unwrap().insert(path.into(), data);
+        Ok(())
     }
-    fn append(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), FsError> {
-        Err(FsError::Denied("read only".into()))
+    fn delete(&self, _: &str, path: &str) -> Result<(), FsError> {
+        self.files
+            .lock()
+            .unwrap()
+            .remove(path)
+            .map(drop)
+            .ok_or(FsError::NotFound)
     }
-    fn delete(&self, _: &str, _: &str) -> Result<(), FsError> {
-        Err(FsError::Denied("read only".into()))
-    }
-    fn list(&self, _: &str, _: &str) -> Result<Vec<String>, FsError> {
-        Ok(Vec::new())
-    }
-    fn kv_get(&self, _: &str, key: &str) -> Option<Vec<u8>> {
-        self.kv.lock().unwrap().get(key).cloned()
-    }
-    fn kv_set(&self, _: &str, key: &str, value: Vec<u8>) {
-        self.kv.lock().unwrap().insert(key.into(), value);
-    }
-    fn kv_delete(&self, _: &str, key: &str) {
-        self.kv.lock().unwrap().remove(key);
-    }
-    fn kv_keys(&self, _: &str, prefix: &str) -> Vec<String> {
-        self.kv
+    fn list(&self, _: &str, path: &str) -> Result<Vec<String>, FsError> {
+        let prefix = format!("{}/", path.trim_end_matches('/'));
+        let mut names: Vec<String> = self
+            .files
             .lock()
             .unwrap()
             .keys()
-            .filter(|k| k.starts_with(prefix))
-            .cloned()
-            .collect()
+            .filter_map(|k| Some(k.strip_prefix(&prefix)?.split('/').next()?.to_string()))
+            .collect();
+        names.dedup();
+        Ok(names)
     }
     fn log(&self, _: &str, _: &str) {}
 }
 
-#[test]
-fn the_photos_app_indexes_a_photo() {
-    let runtime = Runtime::new().unwrap();
+/// A PNG header of 64 by 32 pixels.
+fn png() -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     png.extend_from_slice(&64u32.to_be_bytes());
     png.extend_from_slice(&32u32.to_be_bytes());
-    let mut host = Host::default();
-    host.files.insert("/photos/a.png".into(), png);
-    let host = Arc::new(host);
+    png
+}
 
-    let mut app = runtime
-        .app(&bundle("Photos.app"), Arc::<Host>::clone(&host).into())
+#[tokio::test(flavor = "multi_thread")]
+async fn the_photos_app_indexes_the_changes_of_its_watch() {
+    use fileos_runtime::watch::{Change, Include, WATCH_PATH, encode};
+    let runtime = Runtime::new().unwrap();
+    let host = Arc::new(Host::default());
+    host.write("photos", "/photos/a.png", png()).unwrap();
+    let app = runtime
+        .http_app(&bundle("Photos.app"), Arc::<Host>::clone(&host).into())
         .unwrap();
-    assert_eq!(app.manifest().name, "Photos");
-    assert!(app.watches("/photos/a.png"));
-    assert!(!app.watches("/photosx"));
-    app.on_change("/photos/a.png").unwrap();
+    let manifest = bundle("Photos.app").manifest().clone();
+    assert_eq!(manifest.name, "Photos");
+    assert_eq!(manifest.watches_at("/photos/a.png"), ["photos"]);
+    assert_eq!(manifest.watches_at("/photosx"), Vec::<String>::new());
+
+    let send = |changes: Vec<Change>| {
+        let app = app.clone();
+        async move {
+            let (content_type, body) = encode(&changes, Include::Content, 1 << 20);
+            app.request(
+                "POST",
+                &format!("{WATCH_PATH}photos"),
+                &[("fileos-event", "watch"), ("content-type", &content_type)],
+                body,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let change = |path: &str, kind, content| Change {
+        path: path.into(),
+        kind,
+        meta: None,
+        content,
+    };
+    // The content comes with the change; one that is too large is read.
+    let answer = send(vec![
+        change("/photos/a.png", ChangeKind::Made, None),
+        change("/photos/b.png", ChangeKind::Made, Some(png())),
+    ])
+    .await;
     assert_eq!(
-        host.kv_get("photos", "photo:/photos/a.png").as_deref(),
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    assert_eq!(
+        host.file("/cache/sizes/photos/a.png").as_deref(),
         Some(&b"64x32"[..])
     );
+    assert!(host.file("/cache/sizes/photos/b.png").is_some());
     // A deleted file leaves the index.
-    app.on_change("/photos/b.png").unwrap();
-    assert_eq!(host.kv_keys("photos", "photo:"), ["photo:/photos/a.png"]);
+    send(vec![change("/photos/b.png", ChangeKind::Deleted, None)]).await;
+    assert!(host.file("/cache/sizes/photos/a.png").is_some());
+    assert!(host.file("/cache/sizes/photos/b.png").is_none());
 }
 
 /// A request with no body, for tests.
@@ -112,7 +152,8 @@ async fn the_photos_app_answers_http() {
     use http_body_util::BodyExt as _;
     let runtime = Runtime::new().unwrap();
     let host = Arc::new(Host::default());
-    host.kv_set("photos", "photo:/photos/a.png", b"64x32".to_vec());
+    host.write("photos", "/cache/sizes/photos/a.png", b"64x32".to_vec())
+        .unwrap();
     let app = runtime
         .http_app(&bundle("Photos.app"), Arc::<Host>::clone(&host).into())
         .unwrap();
@@ -159,6 +200,7 @@ fn watch_options_pick_the_changes() {
         recursive,
         filter: filter.iter().map(|f| (*f).to_string()).collect(),
         kinds: kinds.to_vec(),
+        name: "w".into(),
         ..Watch::default()
     };
     let all = w(true, &[], &[]);
@@ -181,6 +223,7 @@ fn watch_options_pick_the_changes() {
         recursive: false,
         filter: Vec::new(),
         kinds: Vec::new(),
+        name: "w".into(),
         ..Watch::default()
     };
     assert!(root.wants("/a", ChangeKind::Made));

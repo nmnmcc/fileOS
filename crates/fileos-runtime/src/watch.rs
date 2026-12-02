@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Named watches: changes in batches, with their metadata or content, from
+//! Watches: changes in batches, with their metadata or content, from
 //! where the app last got to.
 //!
-//! A [`Watch`] with a `name` does not call `on-change`. The kernel keeps, for
-//! each named watch, the versions of the files that the app last heard of: its
-//! **position**. When files change, the kernel compares the files there now
+//! The kernel keeps, for each watch, the versions of the files that the app
+//! last heard of: its **position**. When files change, the kernel compares the files there now
 //! with the position, and sends what is different to the app's own
 //! `wasi:http` handler:
 //!
@@ -48,7 +47,7 @@ use serde::Deserialize;
 
 use crate::{ChangeKind, Meta, Watch};
 
-/// Where the kernel sends the changes of a named watch:
+/// Where the kernel sends the changes of a watch:
 /// `POST /.well-known/fileos/watch/<name>`, with `fileos-event: watch`.
 pub const WATCH_PATH: &str = "/.well-known/fileos/watch/";
 
@@ -92,7 +91,7 @@ pub struct Batch {
     pub wait: Option<String>,
 }
 
-/// Where a named watch starts when the app starts.
+/// Where a watch starts when the app starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Since {
@@ -154,25 +153,13 @@ impl Watch {
         self.since.unwrap_or_default()
     }
 
-    /// Checks the options of the watch.
+    /// Checks the name and the options of the watch.
     ///
     /// # Errors
     ///
-    /// When an option is not valid, or needs a name and the watch has none.
+    /// When the name or an option is not valid.
     pub fn check(&self) -> Result<(), Error> {
-        let Some(name) = &self.name else {
-            if self.include.is_some()
-                || self.limit.is_some()
-                || self.batch.is_some()
-                || self.since.is_some()
-            {
-                return Err(Error::invalid(format!(
-                    "the watch of {} needs a name for include, limit, batch or since",
-                    self.path
-                )));
-            }
-            return Ok(());
-        };
+        let name = &self.name;
         if name.is_empty()
             || !name
                 .chars()
@@ -210,7 +197,7 @@ impl Watch {
     }
 }
 
-/// One change, as a named watch sends it.
+/// One change, as a watch sends it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     /// The path in the app's view.
@@ -303,12 +290,12 @@ mod tests {
     use crate::{ChangeKind, Meta};
 
     #[test]
-    fn options_need_a_name() {
+    fn names_and_options_are_checked() {
         use super::{Batch, Since};
         use crate::Watch;
         let named = |name: &str| Watch {
             path: "/photos".into(),
-            name: Some(name.into()),
+            name: name.into(),
             include: Some(Include::Content),
             batch: Some(Batch {
                 changes: Some(10),
@@ -321,12 +308,7 @@ mod tests {
         assert_eq!(named("photos").batch_wait().as_millis(), 200);
         assert_eq!(named("photos").limit(), super::DEFAULT_LIMIT);
         named("a b").check().unwrap_err();
-        Watch {
-            name: None,
-            ..named("photos")
-        }
-        .check()
-        .unwrap_err();
+        named("").check().unwrap_err();
         Watch {
             limit: Some(super::MAX_LIMIT + 1),
             ..named("photos")
@@ -344,7 +326,12 @@ mod tests {
             .check()
             .unwrap_err();
         }
-        Watch::default().check().unwrap();
+        Watch {
+            name: "w".into(),
+            ..Watch::default()
+        }
+        .check()
+        .unwrap();
     }
 
     #[test]

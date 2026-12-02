@@ -56,7 +56,8 @@ has been one of the safest mail formats to sync for decades.
 9. **Queries and indexes go into cache files, and SQLite is good there.** The
    files are the truth: they sync, merge, keep versions and have access. An
    index is made from them, on each node only. An app can keep a SQLite
-   database in its cache, update it on change events, and use SQL for
+   database in its cache files (under `/cache`), update it when its watch
+   sends changes, and use SQL for
    queries. If it is lost, it is made again from the files. It never syncs, so
    it never conflicts. You get SQL without the problem that SQL databases do
    not merge.

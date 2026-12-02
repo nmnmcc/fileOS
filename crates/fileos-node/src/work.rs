@@ -13,7 +13,7 @@
 //!
 //! "Done" marks are kept for [`DONE_KEPT`] and then deleted.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -53,8 +53,6 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(130);
 /// The state of the work of a node, apart from the node state.
 pub(super) struct WorkState {
     pub(super) work: std::sync::Mutex<work::Work>,
-    /// Change events whose turn came on this node: run by the next pump.
-    pub(super) ready: std::sync::Mutex<VecDeque<Job>>,
     /// Answers that requests sent to other nodes wait for, by ID.
     pub(super) asked: std::sync::Mutex<
         std::collections::BTreeMap<u64, tokio::sync::oneshot::Sender<Result<Answer, String>>>,
@@ -69,7 +67,6 @@ impl WorkState {
     pub(super) fn new(me: PublicKey, clear: BTreeSet<String>) -> Self {
         Self {
             work: std::sync::Mutex::new(work::Work::new(me, TAKE_OVER_AFTER)),
-            ready: std::sync::Mutex::new(VecDeque::new()),
             asked: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             next_ask: std::sync::atomic::AtomicU64::new(1),
             clear: std::sync::Mutex::new(clear),
@@ -296,11 +293,11 @@ impl Node {
             return false;
         }
         let inner = self.inner();
-        let mut origins = inner.store.kv_load(super::app::ORIGINS);
+        let mut origins = inner.store.local_load(super::app::ORIGINS);
         if origins
             .remove(&format!("{}{app}", super::app::CLEAR))
             .is_some()
-            && let Err(e) = inner.store.kv_save(super::app::ORIGINS, &origins)
+            && let Err(e) = inner.store.local_save(super::app::ORIGINS, &origins)
         {
             tracing::warn!("{e}");
         }
@@ -537,20 +534,6 @@ impl Node {
         lock(&self.shared.work.work).done(job.id);
     }
 
-    /// Runs a change job now: the app hears of the change.
-    pub(super) fn run_change(&self, app: &mut fileos_runtime::AppInstance, job: &Job) {
-        let beats = self.heartbeats(job);
-        let ok = match app.on_change(&job.what) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("app {} failed on {}: {e}", job.app, job.what);
-                false
-            }
-        };
-        drop(beats);
-        self.finish(job, ok);
-    }
-
     /// Runs a schedule job now.
     pub(super) async fn run_schedule_job(&self, job: Job) {
         let beats = self.heartbeats(&job);
@@ -592,20 +575,14 @@ impl Node {
                 })
                 .await
                 .unwrap_or_default();
+                // Only schedules wait for their turn here. Changes go to
+                // the watches of apps, which the first online node of the
+                // list for `change` sends.
                 for job in jobs {
-                    match job.kind {
-                        Kind::Schedule => {
-                            let node = node.clone();
-                            tokio::spawn(async move { node.run_schedule_job(job).await });
-                        }
-                        Kind::Change | Kind::Fetch => {
-                            lock(&node.shared.work.ready).push_back(job);
-                        }
+                    if job.kind == Kind::Schedule {
+                        let node = node.clone();
+                        tokio::spawn(async move { node.run_schedule_job(job).await });
                     }
-                }
-                if !lock(&node.shared.work.ready).is_empty() {
-                    let node = node.clone();
-                    let _ = tokio::task::spawn_blocking(move || node.pump()).await;
                 }
             }
         });

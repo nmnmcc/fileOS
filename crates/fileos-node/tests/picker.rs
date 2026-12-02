@@ -43,15 +43,15 @@ async fn an_app_asks_and_the_person_picks() {
     let at = node.answer(&requests[0].id, "/holiday").unwrap();
     assert!(at.starts_with("/granted/"), "{at}");
     assert_eq!(node.requests(), Vec::new());
-    let key = format!("photo:{at}/beach.png");
+    let key = format!("sizes{at}/beach.png");
     for _ in 0..100 {
-        if node.kv("photos").contains_key(&key) {
+        if node.cache_files("photos").contains_key(&key) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
-        node.kv("photos").get(&key).map(Vec::as_slice),
+        node.cache_files("photos").get(&key).map(Vec::as_slice),
         Some(&b"30x20"[..])
     );
     let image = app

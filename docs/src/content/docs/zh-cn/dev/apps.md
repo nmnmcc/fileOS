@@ -15,48 +15,61 @@ App 是 `app` world 的组件。
 
 | 内核提供（导入）          | 作用                                                                         |
 | ------------------------- | ---------------------------------------------------------------------------- |
-| `fs`                      | 在节点路径上 `read`、`write`、`append`、`delete`、`list-dir`                 |
-| `kv`                      | 只在本节点的缓存，用来放可以重新生成的索引                                   |
+| `wasi:filesystem`         | 把 App 的视图作为标准文件：一个预打开目录 `/`；`/cache` 下是缓存文件         |
 | `log`                     | 写入节点状态和日志的消息                                                     |
 | `wasi:clocks/wall-clock`  | 时间，用于按时间排序的名字                                                   |
 | `access`                  | `ask`：通过选择器请用户给一个文件或文件夹；`share`：把一个文件交给另一个 App |
-| `wasi:filesystem`         | 把 App 的视图作为标准文件：一个预打开目录 `/`，路径和 `fs` 相同              |
 | `wasi:cli`、`wasi:random` | 标准库需要的部分：没有参数、没有环境变量，标准流不输出到任何地方             |
 
-| App 提供（导出）                    | 内核什么时候调用                                                     |
-| ----------------------------------- | -------------------------------------------------------------------- |
-| `events.on-change`                  | 没有名字的 watch 看到的路径发生变化时                                |
-| `wasi:http/incoming-handler.handle` | 有发给这个 App 的 origin 的 HTTP 请求时；定时任务；命名 watch 的变化 |
+| App 提供（导出）                    | 内核什么时候调用                                                |
+| ----------------------------------- | --------------------------------------------------------------- |
+| `wasi:http/incoming-handler.handle` | 有发给这个 App 的 origin 的 HTTP 请求时；定时任务；watch 的变化 |
 
-每次调用 `fs` 都使用 **App 自己的密钥**，这个密钥由节点从自己的密钥派生出来。每次调用 App 都有 fuel 和内存的限制。
+每件事只有一种做法：文件通过 `wasi:filesystem`，每个事件（请求、定时任务、watch 的变化）都是一个 HTTP 请求。
+
+每次文件调用都使用 **App 自己的密钥**，这个密钥由节点从自己的密钥派生出来。每次调用 App 都有 fuel 和内存的限制。
 
 **路径在 App 的视图中**，而不是节点上的路径：
 
 - manifest 中的每项权限，都挂载在视图中 manifest 给出的路径上：照片 App 申请 `/photos`，看到的就是 `/photos`。
 - 用户可以在运行时授予更多（`fileos app grant`）；它出现在 `/granted/<handle>/`，或者用户选的名字下。用户也可以让一个名字指向别的地方：App 的 `/photos` 可以是挂载在 `/pictures` 的空间。App 永远看不到一个挂载的真实位置。
+- `/cache` 是 App 的**缓存文件**（见下文）。
 - 其他所有路径都在 App 的**私有数据**中：一个由 App 密钥拥有的空间，没有授权时，别的 App 和任何人都读不到。
-- `on-change` 给出的也是视图中的路径。
+- watch 给出的也是视图中的路径。
 
 内核按 App 密钥在路径所代表的空间中的授权检查每一次调用。
 
 App 之间只通过文件协作：一个 App 写，另一个 App 监听。
 
-数据放在文件里，记录放在小文件里：聊天是一个目录，每条消息一个文件，文件名按时间排序且永不重复（chat App 用时间加哈希）。这样两个人可以在不同节点上同时写，什么都不会丢。两个节点同时修改同一个文件时，两个版本都会保留；`read` 给出最新的那个。见 [App 数据的最佳实践](../app-data/)。
+数据放在文件里，记录放在小文件里：聊天是一个目录，每条消息一个文件，文件名按时间排序且永不重复（chat App 用时间加哈希）。这样两个人可以在不同节点上同时写，什么都不会丢。两个节点同时修改同一个文件时，两个版本都会保留；读取时给出最新的那个。见 [App 数据的最佳实践](../app-data/)。
 
-一个小 App，使用 `apps/fileos-app` 里的 Rust SDK：
+一个小 App，使用 `apps/fileos-app` 里的 Rust SDK。它的 watch `sizes` 发来 `/photos` 中的变化，它把每个文件的大小保存在一个缓存文件里：
 
 ```rust
-use fileos_app::app::exports::fileos::app::events::Guest;
-use fileos_app::app::fileos::app::{fs, kv};
+use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
+use fileos_app::app::wasi::http::types::{IncomingRequest, ResponseOutparam};
+use fileos_app::http::{Request, Response};
 
 struct Sizes;
 
-impl Guest for Sizes {
-    fn on_change(path: String) {
-        if let Ok(bytes) = fs::read(&path) {
-            kv::set(&format!("size:{path}"), bytes.len().to_string().as_bytes());
-        }
+impl Http for Sizes {
+    fn handle(request: IncomingRequest, out: ResponseOutparam) {
+        fileos_app::http::serve(request, out, route);
     }
+}
+
+fn route(req: &Request) -> Response {
+    if let Some(batch) = fileos_app::watch::parse(req) {
+        for change in &batch.changes {
+            let note = format!("/cache/sizes{}", change.path);
+            match std::fs::read(&change.path) {
+                Ok(bytes) => std::fs::write(&note, bytes.len().to_string()).unwrap_or(()),
+                Err(_) => std::fs::remove_file(&note).unwrap_or(()),
+            }
+        }
+        return Response::text(200, "done\n");
+    }
+    Response::text(404, "not found\n")
 }
 
 fileos_app::app::export_app!(Sizes);
@@ -64,7 +77,7 @@ fileos_app::app::export_app!(Sizes);
 
 ### 用标准库访问文件
 
-把 App 编译成 `wasm32-wasip2`，语言的标准库就能通过 `wasi:filesystem` 访问 App 的视图。内核给出一个预打开目录 `/`，所以 `std::fs::read("/photos/a.jpg")` 和 `fs::read("/photos/a.jpg")` 读的是同一个文件，内核也用同样的方式检查每个调用：
+把 App 编译成 `wasm32-wasip2`，语言的标准库就能通过 `wasi:filesystem` 访问 App 的视图。内核给出一个预打开目录 `/`，所以 `std::fs::read("/photos/a.jpg")` 读的是视图中 `/photos/a.jpg` 这个文件，内核检查每个调用：
 
 ```rust
 std::fs::write("/photos/cat.png", &bytes)?;      // 需要 files.create 或 files.change
@@ -79,11 +92,22 @@ std::fs::remove_file("/photos/old.png")?;
 - **目录是名字的前缀。** `create_dir` 会成功，但什么也不保存；目录里有了文件，目录才存在。
 - 没有链接，时间由内核设置。打开的文件放在内存里。一个实例所有打开的文件加起来最多占 256 MiB（每个句柄一份），一个实例最多同时打开 256 个文件。
 
-photos App 用 `std::fs` 读写照片。
+photos 和 chat 两个 App 的所有文件都用 `std::fs` 读写。
+
+### 缓存文件
+
+App 可以重新生成的数据，例如索引或缩略图，放进**缓存文件**：它视图中 `/cache` 下的文件。它们和其他文件一样使用（`std::fs::write("/cache/index.db", …)`），区别是：
+
+- 它们只在本节点上。它们不同步，没有版本，任何 watch 都看不到它们。这个人的每个节点各自生成自己的。
+- 它们计入 App 在这个节点上的**缓存预算**：节点没有另外设定时是 256 MiB（`Node::set_cache_budget`）。一次写入超过预算时，内核删除最久没有用过的缓存文件，直到缓存回到预算之内。比预算还大的文件不会写入。每个文件按整数个 4 KiB 的块计算，所以很多小文件或空文件也会占满预算。
+- 内核可以随时删除它们，所以 App 没有它们也必须能工作。
+- 不需要权限：只有 App 自己看得到自己的缓存。
+
+`/cache` 这个名字专门留给缓存文件：任何挂载都不能用它。
 
 ### HTTP
 
-每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的 socket 或外发 HTTP。它的文件就是它的视图，通过 `fs` 或 `wasi:filesystem` 访问。
+每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的 socket 或外发 HTTP。它的文件就是它的视图，通过 `wasi:filesystem` 访问。
 
 SDK 会替你读取请求、写出回应：
 
@@ -128,19 +152,16 @@ path = "/photos"
 access = "read"           # 模板（read、read-write、manage）或具体权限，例如 "files.read,files.watch"
 reason = "reason.photos"  # resources/locales/ 里的键
 
-[[watch]]                 # on-change 会通知的路径
-path = "/granted"
+[[watch]]                 # 变化成批发到
+name = "photos"           # POST /.well-known/fileos/watch/photos
+path = "/photos"
 filter = ["*.jpg", "*.png"] # 可选：要通知的名字
 kinds = ["made", "changed", "deleted"] # 可选
 recursive = true          # 可选：也包括它下面的路径（默认）
-
-[[watch]]                 # 命名 watch：变化成批发到
-name = "photos"           # POST /.well-known/fileos/watch/photos
-path = "/photos"
-include = "content"       # none、meta 或 content
+include = "content"       # 可选：none（默认）、meta 或 content
 limit = 262144            # 带内容时：一个文件的最大字节数
-batch = { changes = 50, wait = "100ms" }
-since = "last"            # last（也包括没运行时错过的变化）或 now
+batch = { changes = 50, wait = "100ms" } # 可选
+since = "last"            # last（默认：也包括没运行时错过的变化）或 now
 
 [[schedule]]              # 内核每天发送一次 POST /.well-known/fileos/schedule/reindex，
 name = "reindex"          # 带 fileos-event: schedule 头

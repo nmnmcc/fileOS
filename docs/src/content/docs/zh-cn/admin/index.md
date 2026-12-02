@@ -74,7 +74,9 @@ identity-*.key    身份的密钥，只在持有它们的节点上
 home              家空间的 ID
 content/          内容：块和块列表，按哈希命名
 spaces/*.log      每个空间最近一个检查点的快照和签名记录
-local/*.kv        每个 App 只保存在本节点上的缓存
+local/*.cbor      本节点数据的小文件
+local/*.watch     App 的每个 watch 处理到的位置
+local/cache/      每个 App 只保存在本节点上的缓存文件
 gateway.token     网关令牌
 ```
 

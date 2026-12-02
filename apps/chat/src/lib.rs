@@ -10,45 +10,74 @@
 //! nodes to talk with them.
 //!
 //! At its own origin it gives the rooms, their messages, and a form to send
-//! one. When a room changes, it keeps the number of messages in `kv`.
+//! one. When a room changes, its watch tells the app, and the app keeps the
+//! number of messages in the cache file `/cache/count/<room>`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use fileos_app::app::exports::fileos::app::events::Guest;
 use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
-use fileos_app::app::fileos::app::{fs, kv, log};
+use fileos_app::app::fileos::app::log;
 use fileos_app::app::wasi::http::types::{IncomingRequest, ResponseOutparam};
 use fileos_app::http::{Request, Response};
+use fileos_app::watch::Kind;
 
 /// Where the rooms are.
 const ROOT: &str = "/chat";
+
+/// Where the number of messages of each room is, in cache files.
+const COUNT: &str = "/cache/count";
+
+/// Where the app notes the pictures that other apps shared with it, in
+/// cache files: `/cache/shared<path>`.
+const SHARED: &str = "/cache/shared";
 
 /// The most bytes of one message.
 const MAX_MESSAGE: usize = 4096;
 
 struct Chat;
 
-impl Guest for Chat {
-    fn on_change(path: String) {
+/// The changes of the watches of the app (see the manifest): new messages
+/// in `/chat`, and pictures that other apps share, in `/granted`.
+fn changed(batch: &fileos_app::watch::Batch) -> Response {
+    let mut rooms = BTreeSet::new();
+    for change in &batch.changes {
+        let path = &change.path;
         // A picture that another app shared with this one: keep a note, so
         // that the first page can show it.
         if path.starts_with("/granted/") {
-            kv::set(&format!("shared:{path}"), b"1");
-            log::info(&format!("got {path} from another app"));
-            return;
+            let note = format!("{SHARED}{path}");
+            let kept = if change.kind == Kind::Deleted {
+                std::fs::remove_file(&note).or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(e),
+                })
+            } else {
+                log::info(&format!("got {path} from another app"));
+                std::fs::write(&note, b"1")
+            };
+            if let Err(e) = kept {
+                return Response::text(500, format!("cannot keep a note of {path}: {e}\n"));
+            }
+            continue;
         }
-        let Some(room) = path
+        if let Some(room) = path
             .strip_prefix("/chat/")
             .and_then(|r| r.split('/').next())
             .filter(|r| valid_room(r))
-        else {
-            return;
-        };
-        let count = messages(room).len();
-        kv::set(&format!("count:{room}"), count.to_string().as_bytes());
+        {
+            rooms.insert(room.to_string());
+        }
+    }
+    for room in rooms {
+        let count = messages(&room).len();
+        if let Err(e) = std::fs::write(format!("{COUNT}/{room}"), count.to_string()) {
+            return Response::text(500, format!("cannot count room {room}: {e}\n"));
+        }
         log::info(&format!("room {room} has {count} messages"));
     }
+    Response::text(200, "done\n")
 }
 
 impl Http for Chat {
@@ -60,6 +89,9 @@ impl Http for Chat {
 fileos_app::app::export_app!(Chat);
 
 fn route(req: &Request) -> Response {
+    if let Some(batch) = fileos_app::watch::parse(req) {
+        return changed(&batch);
+    }
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
         ("GET", "/") => index(req),
@@ -87,12 +119,12 @@ fn route(req: &Request) -> Response {
 /// The first page: the rooms, and a form to go to one.
 fn index(req: &Request) -> Response {
     let mut rows = String::new();
-    for room in fs::list_dir(ROOT).unwrap_or_default() {
+    for room in names(ROOT) {
         if !valid_room(&room) {
             continue;
         }
-        let count = kv::get(&format!("count:{room}"))
-            .map_or_else(|| "0".into(), |v| String::from_utf8_lossy(&v).into_owned());
+        let count =
+            std::fs::read_to_string(format!("{COUNT}/{room}")).unwrap_or_else(|_| "0".into());
         let _ = write!(
             rows,
             "<li><a href=\"/room/{room}\">{room}</a> <small>{count} messages</small></li>"
@@ -172,13 +204,23 @@ fn send(room: &str, req: &Request) -> Response {
     }
 }
 
-/// The messages of a room, oldest first.
-fn messages(room: &str) -> Vec<(String, String)> {
-    let mut names = fs::list_dir(&format!("{ROOT}/{room}")).unwrap_or_default();
+/// The names in a directory, in order. None when it is not there.
+fn names(dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     names
+}
+
+/// The messages of a room, oldest first.
+fn messages(room: &str) -> Vec<(String, String)> {
+    names(&format!("{ROOT}/{room}"))
         .iter()
-        .filter_map(|name| fs::read(&format!("{ROOT}/{room}/{name}")).ok())
+        .filter_map(|name| std::fs::read(format!("{ROOT}/{room}/{name}")).ok())
         .filter_map(|bytes| {
             let line = String::from_utf8_lossy(&bytes).into_owned();
             let (from, text) = line.trim_end_matches('\n').split_once('\t')?;

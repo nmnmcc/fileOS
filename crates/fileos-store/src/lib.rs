@@ -11,8 +11,9 @@
 //! home                    the ID of the home space of the node
 //! content/<hash>          content: chunks and lists of chunks, by their hash
 //! spaces/<id>.log         the snapshot and later entries of each space
-//! local/<app>.kv          cache files of each app, on this node only
-//! local/<app>.<name>.watch the position of a named watch of an app
+//! local/<name>.cbor        small files of node data, such as `origins`
+//! local/<app>.<name>.watch the position of a watch of an app
+//! local/cache/<app>/       the cache files of each app, on this node only
 //! auth.cbor               sign-in: passkeys and refresh tokens (hashed)
 //! gateway.token           the token for the local gateway
 //! gateway.addr            the address the gateway listens on, while it runs
@@ -28,11 +29,18 @@ use std::path::{Path, PathBuf};
 use fileos_core::{Bytes, Error, Hash, SecretKey, decode, encode};
 use fileos_space::{Contents, Entry, Snapshot, Space};
 
+mod cache;
+
+pub use cache::CacheStat;
+
 /// The data directory of one node.
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
     entropy: fn() -> Result<[u8; 32], Error>,
+    /// The bytes in the cache of each app, once known. Every change to cache
+    /// files holds this lock.
+    caches: std::sync::Arc<std::sync::Mutex<BTreeMap<String, u64>>>,
 }
 
 fn io_error(path: &Path, error: io::Error) -> Error {
@@ -76,6 +84,7 @@ impl Store {
         Ok(Self {
             dir: dir.to_path_buf(),
             entropy,
+            caches: std::sync::Arc::default(),
         })
     }
 
@@ -395,10 +404,10 @@ impl Store {
 }
 
 impl Store {
-    /// The cache of an app on this node: it does not sync, and can be made
-    /// again.
-    pub fn kv_load(&self, app: &str) -> BTreeMap<String, Vec<u8>> {
-        fs::read(self.kv_path(app))
+    /// A small file of data of this node, `local/<name>.cbor`: a map from
+    /// text to bytes. It does not sync. Empty when it is not there.
+    pub fn local_load(&self, name: &str) -> BTreeMap<String, Vec<u8>> {
+        fs::read(self.local_path(name))
             .ok()
             .and_then(|bytes| decode::<BTreeMap<String, Bytes>>(&bytes).ok())
             .map(|map| map.into_iter().map(|(k, v)| (k, v.0)).collect())
@@ -408,13 +417,19 @@ impl Store {
     /// # Errors
     ///
     /// When the file cannot be written.
-    pub fn kv_save(&self, app: &str, map: &BTreeMap<String, Vec<u8>>) -> Result<(), Error> {
+    pub fn local_save(&self, name: &str, map: &BTreeMap<String, Vec<u8>>) -> Result<(), Error> {
         let map: BTreeMap<&String, Bytes> =
             map.iter().map(|(k, v)| (k, Bytes(v.clone()))).collect();
-        write_atomic(&self.kv_path(app), &encode(&map))
+        write_atomic(&self.local_path(name), &encode(&map))
     }
 
-    /// The position of the named watch `name` of an app on this node: the
+    fn local_path(&self, name: &str) -> PathBuf {
+        self.dir
+            .join("local")
+            .join(format!("{}.cbor", safe_name(name)))
+    }
+
+    /// The position of the watch `name` of an app on this node: the
     /// version of each file that the app last heard of, by its path. It
     /// grows with the number of files that the watch sees, not with time.
     pub fn watch_load(&self, app: &str, name: &str) -> Option<BTreeMap<String, String>> {
@@ -435,7 +450,7 @@ impl Store {
         write_atomic(&self.watch_path(app, name), &encode(position))
     }
 
-    /// Deletes the positions of the named watches of an app that are not in
+    /// Deletes the positions of the watches of an app that are not in
     /// `keep`: watches that its manifest no longer has.
     ///
     /// # Errors
@@ -443,15 +458,10 @@ impl Store {
     /// When the folder cannot be read or a file cannot be deleted.
     pub fn watch_keep(&self, app: &str, keep: &[&str]) -> Result<(), Error> {
         let keep: BTreeSet<PathBuf> = keep.iter().map(|n| self.watch_path(app, n)).collect();
-        let kv = self.kv_path(app);
-        let Some(dir) = kv.parent() else {
-            return Ok(());
-        };
-        // `<app>.kv` gives `<app>.<name>.watch`; neither part has a `.`.
-        let stem = kv
-            .file_stem()
-            .map(|s| format!("{}.", s.to_string_lossy()))
-            .unwrap_or_default();
+        let dir = self.dir.join("local");
+        let dir = dir.as_path();
+        // `<app>.<name>.watch`; neither part has a `.`.
+        let stem = format!("{}.", safe_name(app));
         let Ok(entries) = fs::read_dir(dir) else {
             return Ok(());
         };
@@ -472,28 +482,28 @@ impl Store {
     }
 
     fn watch_path(&self, app: &str, name: &str) -> PathBuf {
-        let mut path = self.kv_path(app);
         let safe: String = name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        path.set_extension(format!("{safe}.watch"));
-        path
+        self.dir
+            .join("local")
+            .join(format!("{}.{safe}.watch", safe_name(app)))
     }
+}
 
-    fn kv_path(&self, app: &str) -> PathBuf {
-        let safe: String = app
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.dir.join("local").join(format!("{safe}.kv"))
-    }
+/// A name that is safe as the name of a file: letters, digits and `-`;
+/// every other letter becomes `_`. It has no `.`.
+fn safe_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 // A log that `save_space` wrote starts with this zero-length frame (no
@@ -721,12 +731,12 @@ mod tests {
         for (app, name) in [("photos", "new"), ("photos", "old"), ("chat", "old")] {
             store.watch_save(app, name, &position).unwrap();
         }
-        store.kv_save("photos", &BTreeMap::new()).unwrap();
+        store.local_save("photos", &BTreeMap::new()).unwrap();
         store.watch_keep("photos", &["new"]).unwrap();
         assert_eq!(store.watch_load("photos", "new"), Some(position.clone()));
         assert_eq!(store.watch_load("photos", "old"), None);
         // Other apps and other files keep theirs.
         assert_eq!(store.watch_load("chat", "old"), Some(position));
-        assert!(dir.path().join("local/photos.kv").exists());
+        assert!(dir.path().join("local/photos.cbor").exists());
     }
 }

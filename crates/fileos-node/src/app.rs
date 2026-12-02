@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_runtime::{
-    AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Meta, Stat,
+    AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest, Meta, Stat,
 };
 use fileos_space::work::{self, Job, Kind as EventKind};
 use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
@@ -60,11 +60,32 @@ pub fn app_id(manifest_id: &str) -> String {
 }
 
 /// The node-local record of which app space had each app ID last, for
-/// `Clear-Site-Data`. It is kept with the caches of apps. A key
+/// `Clear-Site-Data`, in the node file `local/origins.cbor`. A key
 /// `clear:<app>` says that the next answer of the app clears the data of
 /// the browser.
-pub(super) const ORIGINS: &str = ".origins";
+pub(super) const ORIGINS: &str = "origins";
 pub(super) const CLEAR: &str = "clear:";
+
+/// Where an app sees its cache files: `/cache` in its view. They are on
+/// this node only (see `fileos_store::Store::cache_write`).
+pub(super) const CACHE: &str = "cache";
+
+/// The most bytes of cache files that one app keeps on a node, when the
+/// node sets no other budget (a policy, with a default). Over it, the files
+/// used least recently go first.
+pub const CACHE_BUDGET: u64 = 256 << 20;
+
+/// The name in the cache of an app, when a path in its view is under
+/// `/cache`.
+fn cache_name(path: &str) -> Option<String> {
+    let path = clean(path);
+    if path == CACHE {
+        return Some(String::new());
+    }
+    path.strip_prefix(CACHE)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(str::to_string)
+}
 
 /// An app that was installed.
 #[derive(Clone, Debug)]
@@ -144,16 +165,9 @@ impl Node {
                 )?;
             }
         }
+        // The watches of the new app start with the files that are there
+        // already: each comes as `made`.
         let id = self.start_app(&bundle, space)?;
-        // Tell the new app about the files that are there already.
-        let mut existing = Vec::new();
-        {
-            let inner = self.inner();
-            for watch in &bundle.manifest().watch {
-                existing.extend(inner.files_under(&watch.path));
-            }
-        }
-        lock(&self.shared.changed).extend(existing.into_iter().map(|p| (p, ChangeKind::Made)));
         self.pump();
         Ok(Installed {
             key: app_key.public(),
@@ -326,9 +340,18 @@ impl Node {
         lock(&self.shared.http).keys().cloned().collect()
     }
 
-    /// The cache of an app on this node.
-    pub fn kv(&self, app: &str) -> BTreeMap<String, Vec<u8>> {
-        self.inner().kv(app).clone()
+    /// The cache files of an app (by the ID in its manifest) on this node,
+    /// by their name under `/cache`.
+    pub fn cache_files(&self, app: &str) -> BTreeMap<String, Vec<u8>> {
+        let store = self.inner().store.clone();
+        store.cache_files(app).into_iter().collect()
+    }
+
+    /// Sets the most bytes of cache files that each app keeps on this node.
+    /// The default is [`CACHE_BUDGET`]. Caches over the new budget get
+    /// smaller at their next write.
+    pub fn set_cache_budget(&self, bytes: u64) {
+        self.inner().cache_budget = bytes;
     }
 
     pub(super) fn start_apps(&self) {
@@ -381,8 +404,7 @@ impl Node {
         });
         let id = app_id(&bundle.manifest().id);
         self.check_app_id(bundle)?;
-        let http = self.shared.runtime.http_app(bundle, host.clone())?;
-        let app = self.shared.runtime.app(bundle, host)?;
+        let http = self.shared.runtime.http_app(bundle, host)?;
         // Another thread may have started it in the meantime.
         let mut running = lock(&self.shared.http);
         if running.contains_key(&id) {
@@ -393,7 +415,7 @@ impl Node {
         running.insert(id.clone(), http);
         drop(running);
         self.note_origin(&id, space);
-        lock(&self.shared.apps).push(app);
+        lock(&self.shared.apps).push(bundle.manifest().clone());
         lock(&self.shared.schedules).insert(id.clone(), bundle.manifest().schedule.clone());
         let mut asks = BTreeSet::new();
         for ask in &bundle.manifest().asks {
@@ -404,7 +426,7 @@ impl Node {
             bundle.manifest().id.clone(),
             bundle.manifest().receives.clone(),
         );
-        self.add_named_watches(&bundle.manifest().id, &id, &bundle.manifest().watch);
+        self.add_watches(&bundle.manifest().id, &id, &bundle.manifest().watch);
         if self
             .shared
             .scheduling
@@ -425,11 +447,11 @@ impl Node {
         let apps = lock(&self.shared.apps);
         match apps
             .iter()
-            .find(|a| app_id(&a.manifest().id) == id && a.manifest().id != *manifest)
+            .find(|a| app_id(&a.id) == id && a.id != *manifest)
         {
             Some(other) => Err(Error::invalid(format!(
                 "the app {manifest:?} would have the address {id}.localhost, which the app {:?} has",
-                other.manifest().id
+                other.id
             ))),
             None => Ok(()),
         }
@@ -439,7 +461,7 @@ impl Node {
     /// the next answer of the app clears the data of the browser.
     fn note_origin(&self, id: &str, space: Hash) {
         let inner = self.inner();
-        let mut origins = inner.store.kv_load(ORIGINS);
+        let mut origins = inner.store.local_load(ORIGINS);
         let now = space.to_string().into_bytes();
         let before = origins.insert(id.to_string(), now.clone());
         if before.as_ref() == Some(&now) {
@@ -449,7 +471,7 @@ impl Node {
             origins.insert(format!("{CLEAR}{id}"), b"1".to_vec());
             lock(&self.shared.work.clear).insert(id.to_string());
         }
-        if let Err(e) = inner.store.kv_save(ORIGINS, &origins) {
+        if let Err(e) = inner.store.local_save(ORIGINS, &origins) {
             tracing::warn!("{e}");
         }
     }
@@ -547,93 +569,40 @@ impl Node {
         });
     }
 
-    /// Tells the apps about changed paths, until there are no more.
+    /// Wakes the watches of apps for changed paths, until there are no
+    /// more.
     pub fn pump(&self) {
         self.start_new_apps();
         pump(self);
     }
 }
 
+/// Wakes the watches that changed paths may touch. They compare the files
+/// with their positions, so they need only to be woken.
 fn pump(node: &Node) {
     let shared = &node.shared;
     loop {
-        // When the apps are busy, this is a write made by an app while it was
-        // told of a change: the loop that holds them takes this path next.
-        let mut apps = match shared.apps.try_lock() {
-            Ok(apps) => apps,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
-        };
-        // Jobs whose turn came on this node go first.
-        let job = lock(&shared.work.ready).pop_front();
-        if let Some(job) = job {
-            if let Some(app) = apps
-                .iter_mut()
-                .find(|a| app_id(&a.manifest().id) == job.app)
-            {
-                node.run_change(app, &job);
-            } else {
-                node.finish(&job, false);
-            }
-            continue;
-        }
-        let Some((path, kind)) = lock(&shared.changed).pop_front() else {
+        let Some((path, _)) = lock(&shared.changed).pop_front() else {
             return;
         };
-        // Each app hears of the change at the paths of its own view, as a
-        // job with an ID that every node works out, and the list of nodes
-        // that may handle it.
-        // Named watches that the change may touch: they compare the files
-        // with their positions, so they need only to be woken.
+        let apps: Vec<Manifest> = lock(&shared.apps).clone();
         let mut named = BTreeSet::new();
-        let jobs: Vec<Vec<Job>> = {
+        {
             let inner = lock(&shared.inner);
             let (space, name) = inner.resolve(&path);
             // The settings and marks of the kernel are no events for apps:
             // a done mark would make a new event, and so on without end.
-            let kernel = space == inner.home && crate::work::kernel_name(&name);
-            let heads = inner
-                .node
-                .space(space)
-                .map(|s| s.heads_of(&name))
-                .unwrap_or_default();
-            apps.iter()
-                .map(|a| {
-                    let id = app_id(&a.manifest().id);
-                    let all = inner.view_paths(&a.manifest().id, space, &name);
-                    if !kernel {
-                        for p in &all {
-                            for n in a.named_watches(p) {
-                                named.insert((a.manifest().id.clone(), n));
-                            }
-                        }
+            if space == inner.home && crate::work::kernel_name(&name) {
+                continue;
+            }
+            for app in &apps {
+                for p in inner.view_paths(&app.id, space, &name) {
+                    for watch in app.watches_at(&p) {
+                        named.insert((app.id.clone(), watch));
                     }
-                    let paths: Vec<String> = all.into_iter().filter(|p| a.wants(p, kind)).collect();
-                    if paths.is_empty() || kernel {
-                        return Vec::new();
-                    }
-                    let list = inner.event_list(&id, EventKind::Change);
-                    paths
-                        .into_iter()
-                        .map(|p| Job {
-                            id: work::change_id(&id, space, &p, &heads),
-                            app: id.clone(),
-                            kind: EventKind::Change,
-                            what: p,
-                            list: list.clone(),
-                        })
-                        .collect()
-                })
-                .collect()
-        };
-        for (app, jobs) in apps.iter_mut().zip(jobs) {
-            for job in jobs {
-                if let Some(job) = node.seen(job) {
-                    node.run_change(app, &job);
                 }
             }
         }
-        drop(apps);
         for key in named {
             super::watch::trigger(&node.shared, key);
         }
@@ -641,13 +610,6 @@ fn pump(node: &Node) {
 }
 
 impl Inner {
-    pub(super) fn kv(&mut self, app: &str) -> &mut BTreeMap<String, Vec<u8>> {
-        let store = &self.store;
-        self.kv
-            .entry(app.to_string())
-            .or_insert_with(|| store.kv_load(app))
-    }
-
     /// The files of an app space, as a bundle.
     fn bundle(&self, space: Hash) -> Option<Bundle> {
         let s = self.node.space(space)?;
@@ -886,6 +848,11 @@ impl Inner {
         name: &str,
         changed: &Changed,
     ) -> Result<(), Error> {
+        if cache_name(name).is_some() {
+            return Err(Error::invalid(format!(
+                "/{CACHE} in the view of an app has its cache files: give another name"
+            )));
+        }
         let key = self.app_key(app).public();
         let (space, prefix) = self.resolve(path);
         let grant = self.grant(None, path, Principal::Key(key), permissions, changed)?;
@@ -934,7 +901,7 @@ impl Inner {
             return;
         }
         let old = self.node_home;
-        let mut moved = self.store.kv_load(MOVED);
+        let mut moved = self.store.local_load(MOVED);
         let mounts = self.mount_files_in(old);
         for m in mounts.iter().filter(|m| m.at.starts_with("apps/")) {
             if moved.contains_key(&m.space.to_string()) {
@@ -949,7 +916,7 @@ impl Inner {
                 .find(|d| d.at == format!("{APPDATA}{app}"))
                 .map(|d| d.space);
             let views = self.views_in(old, &app);
-            let one = OldApp {
+            let one = NodeApp {
                 app,
                 at: m.at.clone(),
                 space: m.space,
@@ -959,7 +926,7 @@ impl Inner {
             match self.move_app(&one, changed) {
                 Ok(()) => {
                     moved.insert(m.space.to_string(), b"moved".to_vec());
-                    if let Err(e) = self.store.kv_save(MOVED, &moved) {
+                    if let Err(e) = self.store.local_save(MOVED, &moved) {
                         tracing::warn!("the list of moved apps was not kept: {e}");
                     }
                 }
@@ -977,7 +944,7 @@ impl Inner {
     /// Says if the identity has the app `old.app` already, from another
     /// node: another space has it under `apps/`, or another data space is
     /// at its `.appdata/` name.
-    fn identity_has(&self, old: &OldApp) -> bool {
+    fn identity_has(&self, old: &NodeApp) -> bool {
         self.mount_files().iter().any(|m| {
             (m.at == format!("{APPDATA}{}", old.app) && Some(m.space) != old.data)
                 || (m.at.starts_with("apps/")
@@ -1029,7 +996,7 @@ impl Inner {
     /// node of the person may read and keep its files and keep its data, as
     /// for an app installed after the node joined. When the identity has
     /// the same app already, this node uses that one.
-    fn move_app(&mut self, old: &OldApp, changed: &Changed) -> Result<(), Error> {
+    fn move_app(&mut self, old: &NodeApp, changed: &Changed) -> Result<(), Error> {
         let app = &old.app;
         if self.identity_has(old) {
             self.log(format!(
@@ -1146,13 +1113,14 @@ impl Inner {
 }
 
 /// The node-local list of apps that moved into the home space of the
-/// identity, by the space of their files. It is kept with the caches of
-/// apps, and it is small: one key for each app the node had before.
-const MOVED: &str = ".moved-apps";
+/// identity, by the space of their files, in the node file
+/// `local/moved-apps.cbor`. It is small: one key for each app the node had
+/// before.
+const MOVED: &str = "moved-apps";
 
 /// An app that was installed on a node before it joined an identity.
 #[derive(Clone, Debug)]
-struct OldApp {
+struct NodeApp {
     /// The ID in its manifest.
     app: String,
     /// Where it is mounted: `apps/<name>`.
@@ -1193,10 +1161,31 @@ impl Host {
     fn stopped<T>() -> Result<T, FsError> {
         Err(FsError::Invalid("the node stopped".into()))
     }
+
+    /// Runs a call on the cache files of an app. They are on this node only,
+    /// so the call does not wait for the node's lock, and no watch hears of
+    /// it.
+    fn cache<T>(
+        &self,
+        call: impl FnOnce(&fileos_store::Store, u64) -> Result<T, Error>,
+    ) -> Result<T, FsError> {
+        let shared = self
+            .shared
+            .upgrade()
+            .ok_or_else(|| FsError::Invalid("the node stopped".into()))?;
+        let (store, budget) = {
+            let inner = lock(&shared.inner);
+            (inner.store.clone(), inner.cache_budget)
+        };
+        call(&store, budget).map_err(FsError::from)
+    }
 }
 
 impl AppHost for Host {
     fn read(&self, app: &str, path: &str) -> Result<Vec<u8>, FsError> {
+        if let Some(name) = cache_name(path) {
+            return self.cache(|store, _| store.cache_read(app, &name));
+        }
         self.with(|inner, _| {
             let key = inner.app_key(app).public();
             let (space, name) = inner.resolve_app(app, path)?;
@@ -1206,34 +1195,13 @@ impl AppHost for Host {
     }
 
     fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
-        self.with(|inner, changed| {
-            let key = inner.app_key(app);
-            let (space, name) = inner.resolve_app(app, path)?;
-            inner
-                .put_name(Some(&key), space, &name, &data, changed)
-                .map_err(FsError::from)
-        })
-        .unwrap_or_else(Host::stopped)
-    }
-
-    fn append(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
-        self.with(|inner, changed| {
-            let key = inner.app_key(app);
-            let (space, name) = inner.resolve_app(app, path)?;
-            let mut bytes = match inner.read_in(key.public(), space, &name) {
-                Ok(bytes) => bytes,
-                Err(FsError::NotFound) => Vec::new(),
-                Err(e) => return Err(e),
-            };
-            bytes.extend_from_slice(&data);
-            inner
-                .put_name(Some(&key), space, &name, &bytes, changed)
-                .map_err(FsError::from)
-        })
-        .unwrap_or_else(Host::stopped)
+        self.write_bytes(app, path, &data)
     }
 
     fn delete(&self, app: &str, path: &str) -> Result<(), FsError> {
+        if let Some(name) = cache_name(path) {
+            return self.cache(|store, _| store.cache_delete(app, &name));
+        }
         self.with(|inner, changed| {
             let key = inner.app_key(app);
             let (space, name) = inner.resolve_app(app, path)?;
@@ -1245,12 +1213,18 @@ impl AppHost for Host {
     }
 
     fn list(&self, app: &str, path: &str) -> Result<Vec<String>, FsError> {
+        if let Some(name) = cache_name(path) {
+            return self.cache(|store, _| store.cache_list(app, &name));
+        }
         self.with(|inner, _| {
             let key = inner.app_key(app).public();
             let (space, name) = inner.resolve_app(app, path)?;
             let mut names = inner.list_in(key, space, &name)?;
             // Mounts of the view under this path are names too.
             let here = clean(path);
+            if here.is_empty() {
+                names.push(CACHE.to_string());
+            }
             for v in inner.views(app) {
                 let rest = if here.is_empty() {
                     Some(v.name.as_str())
@@ -1269,16 +1243,35 @@ impl AppHost for Host {
     }
 
     fn stat(&self, app: &str, path: &str) -> Result<Stat, FsError> {
+        if let Some(name) = cache_name(path) {
+            return self.cache(|store, _| match store.cache_stat(app, &name)? {
+                fileos_store::CacheStat::Directory => Ok(Stat::Directory),
+                fileos_store::CacheStat::File { size, time } => Ok(Stat::File(Meta {
+                    size,
+                    // A cache file has no versions: its size and time stand
+                    // for one.
+                    version: format!("cache-{size}-{time}"),
+                    author: String::new(),
+                    time,
+                })),
+            });
+        }
         self.with(|inner, _| inner.stat_app(app, path))
             .unwrap_or_else(Host::stopped)
     }
 
     fn check_write(&self, app: &str, path: &str) -> Result<(), FsError> {
+        if cache_name(path).is_some() {
+            return Ok(());
+        }
         self.with(|inner, _| inner.check_write_app(app, path))
             .unwrap_or_else(Host::stopped)
     }
 
     fn write_bytes(&self, app: &str, path: &str, data: &[u8]) -> Result<(), FsError> {
+        if let Some(name) = cache_name(path) {
+            return self.cache(|store, budget| store.cache_write(app, &name, data, budget));
+        }
         self.with(|inner, changed| {
             let key = inner.app_key(app);
             let (space, name) = inner.resolve_app(app, path)?;
@@ -1290,6 +1283,19 @@ impl AppHost for Host {
     }
 
     fn rename(&self, app: &str, from: &str, to: &str) -> Result<(), FsError> {
+        match (cache_name(from), cache_name(to)) {
+            (Some(from), Some(to)) => {
+                return self.cache(|store, _| store.cache_rename(app, &from, &to));
+            }
+            // Between cache files and other files: a copy, then the old
+            // name goes.
+            (Some(_), None) | (None, Some(_)) => {
+                let bytes = self.read(app, from)?;
+                self.write_bytes(app, to, &bytes)?;
+                return self.delete(app, from);
+            }
+            (None, None) => {}
+        }
         self.with(|inner, changed| {
             let key = inner.app_key(app);
             let who = key.public();
@@ -1329,44 +1335,6 @@ impl AppHost for Host {
             Ok(inner.rename_name(Some(&key), space, &old_name, &name, &bytes, changed)?)
         })
         .unwrap_or_else(Host::stopped)
-    }
-
-    fn kv_get(&self, app: &str, key: &str) -> Option<Vec<u8>> {
-        self.with(|inner, _| inner.kv(app).get(key).cloned())
-            .flatten()
-    }
-
-    fn kv_set(&self, app: &str, key: &str, value: Vec<u8>) {
-        self.with(|inner, _| {
-            inner.kv(app).insert(key.to_string(), value);
-            let map = inner.kv(app).clone();
-            if let Err(e) = inner.store.kv_save(app, &map) {
-                tracing::warn!("{e}");
-            }
-        });
-    }
-
-    fn kv_delete(&self, app: &str, key: &str) {
-        self.with(|inner, _| {
-            if inner.kv(app).remove(key).is_some() {
-                let map = inner.kv(app).clone();
-                if let Err(e) = inner.store.kv_save(app, &map) {
-                    tracing::warn!("{e}");
-                }
-            }
-        });
-    }
-
-    fn kv_keys(&self, app: &str, prefix: &str) -> Vec<String> {
-        self.with(|inner, _| {
-            inner
-                .kv(app)
-                .keys()
-                .filter(|k| k.starts_with(prefix))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
     }
 
     fn log(&self, app: &str, message: &str) {

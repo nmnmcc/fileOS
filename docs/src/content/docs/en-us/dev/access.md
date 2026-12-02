@@ -54,7 +54,8 @@ record). There is no key-value store and no stream type.
   is merged by the kernel, not kept as versions.
 - A **cache file** is the same as a file, but on one node only: it does not
   sync, counts against the cache budget, and the kernel may delete it. This is
-  only a place, so it is made one with files.
+  only a place, so it is made one with files: an app's cache files are under
+  `/cache` in its view.
 
 ### Spaces
 
@@ -222,7 +223,8 @@ Built today: an app calls `fileos:app/access.ask(purpose, permissions)`, within
 the `[[asks]]` of its manifest. The request waits in the home space. The
 person sees it with `fileos app requests` and answers with
 `fileos app answer <id> <path>` (or `fileos app refuse <id>`). The app gets the
-path at `/granted/<handle>` and hears of it with `on-change`. A picker page
+path at `/granted/<handle>`, and a watch on `/granted` sends it the files there.
+A picker page
 at `fileos.localhost` comes with sign-in.
 
 ### Sharing between apps
@@ -238,8 +240,8 @@ Built today: an app calls `fileos:app/access.share(path)` on a file it has
 `share.send` on. The offer waits with the other requests; the person gives it
 to an app with `fileos app answer <id> <app>`. The receiving app must take that
 kind of file (`[[receives]]` with name patterns). It gets read access to that
-one file, by its ID, at `/granted/<handle>/<name>` in its view, and hears of
-it with `on-change`. Actions and types, and sending the person to the
+one file, by its ID, at `/granted/<handle>/<name>` in its view, and a watch on
+`/granted` sends it the file. Actions and types, and sending the person to the
 receiving app, come with the share sheet page.
 
 ### The command line

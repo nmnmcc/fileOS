@@ -54,7 +54,7 @@ and what is kept apart, and why. In short:
 ┌───────────────────────────────────────────────────┐
 │ Apps (WASM)  photos chat …                        │
 ├───────────────────────────────────────────────────┤
-│ WIT: fileos:app (fs, kv, log, events) + wasi:http │
+│ WIT: wasi:filesystem, wasi:http, fileos:app       │
 ├───────────────────────────────────────────────────┤
 │ Kernel: spaces · grants · sync · checkpoints ·    │
 │         app runtime · gateway                     │
@@ -181,14 +181,13 @@ How sync works:
 We use [wasmtime](https://wasmtime.dev) and do not make our own. An app is a
 component of the `app` world in `wit/fileos.wit`:
 
-| Interface                 | What it does                                                   |
-| ------------------------- | -------------------------------------------------------------- |
-| `fileos:app/fs`           | Read, write, add to and list paths, checked against the grants |
-| `fileos:app/kv`           | A cache on this node only, for indexes that can be made again  |
-| `fileos:app/log`          | Messages for people                                            |
-| `wasi:clocks/wall-clock`  | The time, for names that sort by time                          |
-| `fileos:app/events` (out) | `on-change`: a path that the app watches changed               |
-| `wasi:http` (out)         | The requests for the app's own origin, `<app-id>.localhost`    |
+| Interface                | What it does                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| `wasi:filesystem`        | The app's view as files, checked against the grants; cache files on this node under `/cache` |
+| `fileos:app/log`         | Messages for people                                                                          |
+| `fileos:app/access`      | Ask the person for access through the picker; share a file with another app                  |
+| `wasi:clocks/wall-clock` | The time, for names that sort by time                                                        |
+| `wasi:http` (out)        | The requests for the app's own origin, `<app-id>.localhost`, schedules and watches           |
 
 Rules for apps:
 
@@ -241,14 +240,14 @@ keys. See [HTTP and the browser](../http/).
 
 ## Everyday features are apps
 
-| App        | What it uses                                   | What it gives                             |
-| ---------- | ---------------------------------------------- | ----------------------------------------- |
-| **photos** | Watches `/photos`, keeps an index in its cache | Sizes of photos, a gallery, upload        |
-| **chat**   | One file for each message, in `/chat/<room>/`  | Chat                                      |
-| **search** | Watches what it may read                       | Full-text search                          |
-| **dav**    | `/contacts`, `/calendar`, `/files`             | CardDAV, CalDAV, WebDAV                   |
-| **vault**  | Files under `/vault`                           | The Bitwarden API                         |
-| **backup** | Only `data.keep`                               | Backups to a directory or a friend's node |
+| App        | What it uses                                     | What it gives                             |
+| ---------- | ------------------------------------------------ | ----------------------------------------- |
+| **photos** | Watches `/photos`, keeps an index in cache files | Sizes of photos, a gallery, upload        |
+| **chat**   | One file for each message, in `/chat/<room>/`    | Chat                                      |
+| **search** | Watches what it may read                         | Full-text search                          |
+| **dav**    | `/contacts`, `/calendar`, `/files`               | CardDAV, CalDAV, WebDAV                   |
+| **vault**  | Files under `/vault`                             | The Bitwarden API                         |
+| **backup** | Only `data.keep`                                 | Backups to a directory or a friend's node |
 
 Photos and chat are built now. The others will come. They use the same
 interface and sandbox as everyone else's apps.

@@ -43,7 +43,7 @@ fileOS 只有一个基础，一切都建立在它之上。它最初的想法来�
 ┌───────────────────────────────────────────────────┐
 │ App（WASM）  photos chat …                        │
 ├───────────────────────────────────────────────────┤
-│ WIT：fileos:app（fs、kv、log、events）+ wasi:http │
+│ WIT：wasi:filesystem、wasi:http、fileos:app       │
 ├───────────────────────────────────────────────────┤
 │ 内核：空间 · 授权 · 同步 · 检查点 ·               │
 │       App 运行时 · 网关                           │
@@ -125,14 +125,13 @@ fileOS 只有一个基础，一切都建立在它之上。它最初的想法来�
 
 我们使用 [wasmtime](https://wasmtime.dev)，不自己造。App 是 `wit/fileos.wit` 中 `app` world 的一个组件：
 
-| 接口                        | 做什么                                               |
-| --------------------------- | ---------------------------------------------------- |
-| `fileos:app/fs`             | 读、写、追加、列出路径，按授权检查                   |
-| `fileos:app/kv`             | 只在本节点的缓存，用于可以重新生成的索引             |
-| `fileos:app/log`            | 给人看的消息                                         |
-| `wasi:clocks/wall-clock`    | 时间，用于按时间排序的名字                           |
-| `fileos:app/events`（导出） | `on-change`：App 监听的路径变了                      |
-| `wasi:http`（导出）         | 发给 App 自己的 origin（`<app-id>.localhost`）的请求 |
+| 接口                     | 做什么                                                                 |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `wasi:filesystem`        | 把 App 的视图作为文件，按授权检查；`/cache` 下是只在本节点的缓存文件   |
+| `fileos:app/log`         | 给人看的消息                                                           |
+| `fileos:app/access`      | 通过选择器请用户给访问权限；把一个文件分享给另一个 App                 |
+| `wasi:clocks/wall-clock` | 时间，用于按时间排序的名字                                             |
+| `wasi:http`（导出）      | 发给 App 自己的 origin（`<app-id>.localhost`）的请求、定时任务和 watch |
 
 App 的规则：
 
@@ -174,7 +173,7 @@ path = "/photos"
 
 | App        | 它使用的                                | 它提供的                 |
 | ---------- | --------------------------------------- | ------------------------ |
-| **photos** | 监听 `/photos`，在缓存中保存索引        | 照片尺寸、相册页面、上传 |
+| **photos** | 监听 `/photos`，在缓存文件中保存索引    | 照片尺寸、相册页面、上传 |
 | **chat**   | 每条消息一个文件，在 `/chat/<room>/` 中 | 聊天                     |
 | **search** | 监听它能读的内容                        | 全文搜索                 |
 | **dav**    | `/contacts`、`/calendar`、`/files`      | CardDAV、CalDAV、WebDAV  |

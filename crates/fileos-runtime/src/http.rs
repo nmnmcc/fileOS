@@ -18,7 +18,7 @@ use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use wasmtime_wasi_http::p2::bindings::http::types::Scheme;
 use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
 
-use crate::{APP_FUEL, AppCtx, AppHost, Bundle, FsError, Host, Kind, Runtime, wasm_error};
+use crate::{APP_FUEL, AppCtx, AppHost, Bundle, Host, Kind, Runtime, wasm_error};
 
 mod imports {
     wasmtime::component::bindgen!({
@@ -37,12 +37,10 @@ mod imports {
     });
 }
 
-use imports::fileos::app::{access, fs, kv, log};
+use imports::fileos::app::{access, log};
 use wasmtime::component::HasSelf;
 
 fn add_host(linker: &mut Linker<AppCtx>) -> Result<(), Error> {
-    fs::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    kv::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
     log::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
     access::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
     // Files are sync calls: they wait for the host with `block_in_place`.
@@ -70,80 +68,6 @@ impl AppCtx {
             .await
             .map_err(wasmtime::Error::new)
         }
-    }
-}
-
-fn to_wit(error: FsError) -> fs::Error {
-    match error {
-        FsError::Denied(message) => fs::Error::Denied(message),
-        FsError::NotFound => fs::Error::NotFound,
-        FsError::Invalid(message) | FsError::Unavailable(message) => fs::Error::Invalid(message),
-    }
-}
-
-impl fs::Host for AppCtx {
-    async fn read(&mut self, path: String) -> wasmtime::Result<Result<Vec<u8>, fs::Error>> {
-        let result = self
-            .blocking(move |host, app| host.read(app, &path))
-            .await?;
-        Ok(result.map_err(to_wit))
-    }
-
-    async fn write(
-        &mut self,
-        path: String,
-        data: Vec<u8>,
-    ) -> wasmtime::Result<Result<(), fs::Error>> {
-        let result = self
-            .blocking(move |host, app| host.write(app, &path, data))
-            .await?;
-        Ok(result.map_err(to_wit))
-    }
-
-    async fn append(
-        &mut self,
-        path: String,
-        data: Vec<u8>,
-    ) -> wasmtime::Result<Result<(), fs::Error>> {
-        let result = self
-            .blocking(move |host, app| host.append(app, &path, data))
-            .await?;
-        Ok(result.map_err(to_wit))
-    }
-
-    async fn delete(&mut self, path: String) -> wasmtime::Result<Result<(), fs::Error>> {
-        let result = self
-            .blocking(move |host, app| host.delete(app, &path))
-            .await?;
-        Ok(result.map_err(to_wit))
-    }
-
-    async fn list_dir(&mut self, path: String) -> wasmtime::Result<Result<Vec<String>, fs::Error>> {
-        let result = self
-            .blocking(move |host, app| host.list(app, &path))
-            .await?;
-        Ok(result.map_err(to_wit))
-    }
-}
-
-impl kv::Host for AppCtx {
-    async fn get(&mut self, key: String) -> wasmtime::Result<Option<Vec<u8>>> {
-        self.blocking(move |host, app| host.kv_get(app, &key)).await
-    }
-
-    async fn set(&mut self, key: String, value: Vec<u8>) -> wasmtime::Result<()> {
-        self.blocking(move |host, app| host.kv_set(app, &key, value))
-            .await
-    }
-
-    async fn delete(&mut self, key: String) -> wasmtime::Result<()> {
-        self.blocking(move |host, app| host.kv_delete(app, &key))
-            .await
-    }
-
-    async fn keys(&mut self, prefix: String) -> wasmtime::Result<Vec<String>> {
-        self.blocking(move |host, app| host.kv_keys(app, &prefix))
-            .await
     }
 }
 
