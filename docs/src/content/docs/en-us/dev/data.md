@@ -224,6 +224,7 @@ an owner, a time it is kept, and a plan for when space runs out.
 | Logs, headers, deletes | Made smaller at checkpoints                                           |
 | Caches and indexes     | A budget; the least used go first; never backed up; can be made again |
 | Data kept for others   | A quota for each person; relay and mailbox data ends after a time     |
+| Address records        | In memory only; each ends after a day; at most 256 on a node          |
 
 ### Retention: thinner with age
 

@@ -262,3 +262,61 @@ async fn keys_and_names_change() {
     laptop.identity_add_name("bob.example").unwrap_err();
     vps.identity_add_name("bob.example").unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_nodes_of_an_identity_find_each_other_by_their_addresses() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    for dir in &dirs {
+        Node::init(dir.path()).unwrap();
+    }
+    let (home, vps, phone) = (
+        start(dirs[0].path()),
+        start(dirs[1].path()),
+        start(dirs[2].path()),
+    );
+    until("they listen", || {
+        [&home, &vps, &phone]
+            .iter()
+            .all(|n| !n.status().listening.is_empty())
+    })
+    .await;
+    // Only a line: home - vps - phone.
+    vps.dial(&home.status().listening[0]).unwrap();
+    phone.dial(&vps.status().listening[0]).unwrap();
+    until("they connect", || {
+        vps.status().peers.contains(&home.key()) && vps.status().peers.contains(&phone.key())
+    })
+    .await;
+    home.identity_new().unwrap();
+    for node in [&vps, &phone] {
+        let space = home.identity_add_node(node.key()).unwrap();
+        node.identity_join(space).unwrap();
+    }
+    until("every node has the identity", || {
+        [&vps, &phone]
+            .iter()
+            .all(|n| n.identity().is_some_and(|id| id.nodes.len() == 3))
+    })
+    .await;
+    // Home signs its addresses; the VPS passes them on to the phone, which
+    // then connects to home by itself.
+    until("the phone knows where home is", || {
+        phone.identity().is_some_and(|id| {
+            id.addresses
+                .iter()
+                .any(|(n, addrs)| *n == home.key() && addrs.contains(&home.status().listening[0]))
+        })
+    })
+    .await;
+    until("the phone connects to home", || {
+        home.status().peers.contains(&phone.key())
+    })
+    .await;
+    assert!(
+        phone
+            .identity()
+            .unwrap()
+            .to_string()
+            .contains("         at /ip4/")
+    );
+}
