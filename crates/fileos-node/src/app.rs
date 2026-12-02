@@ -916,7 +916,7 @@ impl Inner {
                 .find(|d| d.at == format!("{APPDATA}{app}"))
                 .map(|d| d.space);
             let views = self.views_in(old, &app);
-            let one = OldApp {
+            let one = NodeApp {
                 app,
                 at: m.at.clone(),
                 space: m.space,
@@ -944,7 +944,7 @@ impl Inner {
     /// Says if the identity has the app `old.app` already, from another
     /// node: another space has it under `apps/`, or another data space is
     /// at its `.appdata/` name.
-    fn identity_has(&self, old: &OldApp) -> bool {
+    fn identity_has(&self, old: &NodeApp) -> bool {
         self.mount_files().iter().any(|m| {
             (m.at == format!("{APPDATA}{}", old.app) && Some(m.space) != old.data)
                 || (m.at.starts_with("apps/")
@@ -996,7 +996,7 @@ impl Inner {
     /// node of the person may read and keep its files and keep its data, as
     /// for an app installed after the node joined. When the identity has
     /// the same app already, this node uses that one.
-    fn move_app(&mut self, old: &OldApp, changed: &Changed) -> Result<(), Error> {
+    fn move_app(&mut self, old: &NodeApp, changed: &Changed) -> Result<(), Error> {
         let app = &old.app;
         if self.identity_has(old) {
             self.log(format!(
@@ -1120,7 +1120,7 @@ const MOVED: &str = "moved-apps";
 
 /// An app that was installed on a node before it joined an identity.
 #[derive(Clone, Debug)]
-struct OldApp {
+struct NodeApp {
     /// The ID in its manifest.
     app: String,
     /// Where it is mounted: `apps/<name>`.
