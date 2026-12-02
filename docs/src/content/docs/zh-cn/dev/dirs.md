@@ -217,17 +217,17 @@ pub enum Resource {
 
 文件相关动作需要的权限：
 
-| 动作                          | 需要                                                      |
-| ----------------------------- | --------------------------------------------------------- |
-| `Create { dir }`              | `dir` 上的 `files.create`                                 |
-| `Link { dir, child }`         | `dir` 上的 `files.create`，以及 `child` 上的 `files.read` |
-| `Unlink { dir }`              | `dir` 上的 `files.delete`                                 |
-| `Change { file }`（包括改名） | 该文件上的 `files.change`                                 |
-| 移动                          | 旧目录上的 `files.delete` 和新目录上的 `files.create`     |
-| 列出目录                      | 该目录上的 `files.list`                                   |
-| 读取文件                      | 该文件上的 `files.read`，以及它的密钥                     |
+| 动作                          | 需要                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `Create { dir }`              | `dir` 上的 `files.create`                                                             |
+| `Link { dir, child }`         | `dir` 上的 `files.create`，以及 `child` 上的 `files.read`                             |
+| `Unlink { dir }`              | `dir` 上的 `files.delete`                                                             |
+| `Change { file }`（包括改名） | 该文件上的 `files.change`                                                             |
+| 移动                          | 旧目录上的 `files.delete`、新目录上的 `files.create`，以及被移动者上的 `files.change` |
+| 列出目录                      | 该目录上的 `files.list`                                                               |
+| 读取文件                      | 该文件上的 `files.read`，以及它的密钥                                                 |
 
-`Link` 需要子项上的 `files.read`，这样就不能用链接得到写入者读不了的文件的访问权。而且 `Link` 不改变文件的主目录，所以它给写入者的不超过读取。节点列出目录时，仍然允许用 `files.read` 代替 `files.list`。
+`Link` 需要子项上的 `files.read`，这样就不能用链接得到写入者读不了的文件的访问权。而且 `Link` 不改变文件的主目录，所以它给写入者的不超过读取。移动（目录的 `Link`，或者在同一条目里把文件移出主目录的文件 `Link`）还需要被移动者上的 `files.change`，按其因果过去检查：移动和改名一样，会改变所有人经由其他链接看到的内容，而删除不是修改。节点列出目录时，仍然允许用 `files.read` 代替 `files.list`。
 
 强移除、拒绝优先、只能转授相同或更小的权限、收回时连同转授的一起收回：都不变。权限 `space.checkpoint` 改名为 `data.checkpoint`，“空间”权限组并入“保存”组。`data.checkpoint` 需要在日志的顶层目录上。
 

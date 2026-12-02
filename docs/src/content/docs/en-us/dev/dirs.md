@@ -314,19 +314,22 @@ pub enum Resource {
 
 Permissions for the acts of files:
 
-| Act                              | Needs                                                           |
-| -------------------------------- | --------------------------------------------------------------- |
-| `Create { dir }`                 | `files.create` on `dir`                                         |
-| `Link { dir, child }`            | `files.create` on `dir`, and `files.read` on `child`            |
-| `Unlink { dir }`                 | `files.delete` on `dir`                                         |
-| `Change { file }` (a rename too) | `files.change` on the file                                      |
-| A move                           | `files.delete` on the old dir and `files.create` on the new dir |
-| Listing a dir                    | `files.list` on the dir                                         |
-| Reading a file                   | `files.read` on the file, and a key for it                      |
+| Act                              | Needs                                                                                          |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `Create { dir }`                 | `files.create` on `dir`                                                                        |
+| `Link { dir, child }`            | `files.create` on `dir`, and `files.read` on `child`                                           |
+| `Unlink { dir }`                 | `files.delete` on `dir`                                                                        |
+| `Change { file }` (a rename too) | `files.change` on the file                                                                     |
+| A move                           | `files.delete` on the old dir, `files.create` on the new dir, and `files.change` on what moves |
+| Listing a dir                    | `files.list` on the dir                                                                        |
+| Reading a file                   | `files.read` on the file, and a key for it                                                     |
 
 `Link` needs `files.read` on the child, so that a link cannot be used to
 get access to a file that the writer cannot read. And a `Link` does not
-change the home dir of a file, so it gives the writer no more than reading. The node still lets
+change the home dir of a file, so it gives the writer no more than reading. A move (a `Link` of a dir, or a `Link` of a file in an entry that takes the
+file out of its home dir) also needs `files.change` on what moves, checked
+in its causal past: a move changes what everyone sees through the other
+links, as a rename does, and delete is not change. The node still lets
 `files.read` stand in for `files.list` when it lists a dir.
 
 Strong removal, deny wins, giving on only the same or smaller, and taking

@@ -974,6 +974,23 @@ impl View<'_> {
                     }
                     need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
                     need(Permission::FilesRead, &self.target(&Resource::Node(*child)))?;
+                    // A move changes what everyone sees through the other
+                    // links, so it needs files.change, as a rename does:
+                    // a link of a dir (always a move), and a link of a file
+                    // in an entry that takes it out of its home dir (that
+                    // link can be its home). Delete is not change.
+                    let moves = kind == FileKind::Dir
+                        || self.home(*child).is_some_and(|home| {
+                            acts.iter().any(|a| {
+                                matches!(a, Act::Unlink { dir: d, child: c } if *d == home && c == child)
+                            })
+                        });
+                    if moves {
+                        need(
+                            Permission::FilesChange,
+                            &self.target(&Resource::Node(*child)),
+                        )?;
+                    }
                 }
                 Act::Unlink { dir, child } => {
                     if !self.links_of(*child).any(|l| l.dir == *dir) {

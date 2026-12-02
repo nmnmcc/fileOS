@@ -379,6 +379,47 @@ fn a_link_into_a_dir_of_ones_own_gives_no_more_than_reading() {
 }
 
 #[test]
+fn a_move_needs_files_change_and_delete_is_not_change() {
+    let (owner, mallory) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    let home = mkdir(&mut log, &owner, top, "Home");
+    let hers = mkdir(&mut log, &owner, top, "Mallory");
+    let cat = put(&mut log, &owner, home, "cat.jpg");
+    let x = mkdir(&mut log, &owner, home, "x");
+    log.write(
+        &owner,
+        0,
+        vec![
+            give(&mallory, &[Permission::FilesDelete], node(home)),
+            give(&mallory, &[Permission::FilesRead], node(cat)),
+            give(&mallory, &[Permission::FilesRead], node(x)),
+            give(&mallory, &WRITE, node(hers)),
+        ],
+    )
+    .unwrap();
+    // She may delete in Home and read the cat, but may not move it (or the
+    // dir x) into her dir: that would make her dir its home.
+    log.write(&mallory, 0, mv(home, cat, hers)).unwrap_err();
+    log.write(&mallory, 0, mv(home, x, hers)).unwrap_err();
+    // With files.change on them, she may move them.
+    log.write(
+        &owner,
+        0,
+        vec![
+            give(&mallory, &[Permission::FilesChange], node(cat)),
+            give(&mallory, &[Permission::FilesChange], node(x)),
+        ],
+    )
+    .unwrap();
+    log.write(&mallory, 0, mv(home, cat, hers)).unwrap();
+    log.write(&mallory, 0, mv(home, x, hers)).unwrap();
+    assert_eq!(log.dirs_of(cat), [hers]);
+    assert_eq!(log.parent(x), Some(hers));
+    assert!(log.matches_full_work_out());
+}
+
+#[test]
 fn a_read_through_a_second_link_works() {
     let (owner, mom) = (key(1), key(2));
     let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
