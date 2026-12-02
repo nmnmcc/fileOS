@@ -194,13 +194,19 @@ fn history(seed: u64, steps: usize) {
             continue;
         }
         if let Some(s) = world.log(n, space) {
-            // A known gap, older than dirs: a node that compacted at a
-            // checkpoint that the owner later finds wrong (it did not know a
-            // take-back made at the same time) keeps that base. Such a node
-            // is not compared here.
-            if s.base()
-                .is_some_and(|b| owner_space.rejected().contains_key(&b.checkpoint.hash()))
+            // A gap older than dirs: two checkpoints made at the same time.
+            // Each makes the entries made at the same time as it stale, so
+            // the owner, who has both, finds the state of one of them wrong;
+            // but a node that got only that one first took it as its base.
+            // Only such a node is not compared, and only for that reason.
+            if let Some(base) = s.base()
+                && owner_space.rejected().contains_key(&base.checkpoint.hash())
             {
+                assert!(
+                    concurrent_checkpoint(owner_space, base.checkpoint.hash()),
+                    "seed {seed}: node {n} has a base that the owner finds wrong, with no \
+                     checkpoint at the same time"
+                );
                 continue;
             }
             assert_eq!(
@@ -315,4 +321,31 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
     batch.insert(space.entries()).unwrap();
     assert_eq!(batch.digest(), space.digest());
     assert_eq!(batch.rejected(), space.rejected());
+}
+
+/// Says if `log` has a checkpoint that was made at the same time as the
+/// checkpoint `checkpoint`: neither is in the past of the other.
+fn concurrent_checkpoint(log: &Log, checkpoint: Hash) -> bool {
+    use std::collections::{BTreeMap, BTreeSet};
+    let entries = log.entries();
+    let by: BTreeMap<Hash, &fileos_dir::Entry> = entries.iter().map(|e| (e.hash(), e)).collect();
+    let past = |from: Hash| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![from];
+        while let Some(h) = stack.pop() {
+            if seen.insert(h)
+                && let Some(e) = by.get(&h)
+            {
+                stack.extend(e.header.parents());
+            }
+        }
+        seen
+    };
+    let before = past(checkpoint);
+    entries.iter().any(|e| {
+        e.hash() != checkpoint
+            && matches!(e.open().ok().as_deref(), Some([Act::Checkpoint { .. }]))
+            && !before.contains(&e.hash())
+            && !past(e.hash()).contains(&checkpoint)
+    })
 }
