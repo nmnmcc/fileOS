@@ -2,7 +2,7 @@
 
 //! Keeps the identity log and the certificates of its nodes.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
@@ -983,17 +983,29 @@ impl Inner {
             // What belongs to apps moves with the apps (see `move_apps`).
             .filter(|(name, _)| !app_file(name))
             .collect();
-        let theirs: BTreeSet<String> = self
+        // The names in the home space of the identity, and if this node can
+        // read them yet.
+        let theirs: BTreeMap<String, bool> = self
             .node
             .space(target)
             .map(Space::files)
             .unwrap_or_default()
             .iter()
-            .filter_map(|f| f.versions.first().map(|v| v.name.clone()))
+            .filter_map(|f| {
+                let name = f.versions.first()?.name.clone();
+                Some((name, self.bytes(target, f).is_some()))
+            })
             .collect();
+        // What this node has must not go away for a while: when the home
+        // space of the identity has a name too (such as the mount of the
+        // identity space) but its content or key is not here yet, wait.
+        if let Some((name, _)) = ours.iter().find(|(n, _)| theirs.get(n) == Some(&false)) {
+            tracing::debug!("the home space of the identity cannot read {name} yet");
+            return Ok(());
+        }
         self.home = target;
         for (name, bytes) in ours {
-            if theirs.contains(&name) {
+            if theirs.contains_key(&name) {
                 continue;
             }
             if let Err(e) = self.put_name(None, target, &name, &bytes, changed) {
