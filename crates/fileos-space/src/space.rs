@@ -2,8 +2,14 @@
 
 //! One space, and the state that comes from its entries.
 //!
-//! The state is worked out again from all the entries after every change, in
-//! causal order:
+//! The state comes from all the entries, in causal order. When new entries
+//! come after every entry here (the common case: a node writes on top of
+//! what it has), only the new entries are checked, and the state is made
+//! larger step by step. Any other change works the state out again from all
+//! the entries. The two ways give the same state; a test in `fileos-sim`
+//! makes sure of that for random histories.
+//!
+//! The steps are:
 //!
 //! 1. **Causal check.** An entry is valid when its author had the
 //!    permissions for every act in it, in the state of its causal past.
@@ -183,6 +189,10 @@ struct State {
     valid: Vec<bool>,
     /// Why entries have no effect.
     why: BTreeMap<Hash, String>,
+    /// The entries that no other entry comes after.
+    heads: BTreeSet<Hash>,
+    /// For each author, its last entry that is not stale: (seq, hash).
+    last: BTreeMap<PublicKey, (u64, Hash)>,
 }
 
 /// The base of a compacted space.
@@ -375,13 +385,7 @@ impl Space {
 
     /// The entries that no other entry comes after.
     pub fn heads(&self) -> Vec<Hash> {
-        let mut heads: BTreeSet<Hash> = self.known.keys().copied().collect();
-        for k in self.known.values() {
-            for p in k.entry.header.parents() {
-                heads.remove(&p);
-            }
-        }
-        heads.into_iter().collect()
+        self.state.heads.iter().copied().collect()
     }
 
     /// For each author, the number of entries of its log here, with the base.
@@ -393,6 +397,27 @@ impl Space {
         for k in self.known.values() {
             let n = logs.entry(k.entry.header.author).or_insert(0);
             *n = (*n).max(k.entry.header.seq + 1);
+        }
+        logs
+    }
+
+    /// Like [`logs`](Self::logs), but also counting entries that came and
+    /// wait for entries they come after, as far as each log has no gap.
+    /// Asking a node again for such entries gives nothing new: they wait
+    /// for other entries, which may never come (for example when they are
+    /// in the past of the base here).
+    pub fn logs_with_waiting(&self) -> BTreeMap<PublicKey, u64> {
+        let mut logs = self.logs();
+        let waiting: BTreeSet<(PublicKey, u64)> = self
+            .waiting
+            .values()
+            .map(|e| (e.header.author, e.header.seq))
+            .collect();
+        for (author, seq) in &waiting {
+            let n = logs.entry(*author).or_insert(0);
+            if *n == *seq {
+                *n += 1;
+            }
         }
         logs
     }
@@ -457,31 +482,47 @@ impl Space {
             }
             self.waiting.insert(hash, entry);
         }
-        let mut added = Vec::new();
-        loop {
-            let ready: Vec<Hash> = self
-                .waiting
-                .iter()
-                .filter(|(_, e)| e.header.parents().all(|p| self.is_here(p)))
-                .map(|(h, _)| *h)
-                .collect();
-            if ready.is_empty() {
-                break;
+        // Take the waiting entries whose parents are here, and then the
+        // entries that waited for them, in causal order.
+        let mut children: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
+        let mut ready = BTreeSet::new();
+        for (h, e) in &self.waiting {
+            let mut all_here = true;
+            for p in e.header.parents() {
+                if !self.is_here(p) {
+                    all_here = false;
+                    children.entry(p).or_default().push(*h);
+                }
             }
-            for hash in ready {
-                let entry = self.waiting.remove(&hash).expect("a waiting entry");
-                match self.check_log(&entry) {
-                    Ok(acts) => {
-                        self.known.insert(hash, Known { entry, acts });
-                        added.push(hash);
+            if all_here {
+                ready.insert(*h);
+            }
+        }
+        let mut added = Vec::new();
+        while let Some(hash) = ready.pop_first() {
+            let entry = self.waiting.remove(&hash).expect("a waiting entry");
+            match self.check_log(&entry) {
+                Ok(acts) => {
+                    self.known.insert(hash, Known { entry, acts });
+                    added.push(hash);
+                    for c in children.remove(&hash).unwrap_or_default() {
+                        if self
+                            .waiting
+                            .get(&c)
+                            .is_some_and(|e| e.header.parents().all(|p| self.is_here(p)))
+                        {
+                            ready.insert(c);
+                        }
                     }
-                    Err(e) => {
-                        first_error.get_or_insert(e);
-                    }
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
                 }
             }
         }
-        if !added.is_empty() {
+        // Step by step while each new entry comes after every entry here,
+        // else all again. `extend` changes nothing when it gives back false.
+        if !added.iter().all(|h| self.extend(*h)) {
             self.work_out();
         }
         (added, first_error)
@@ -658,81 +699,7 @@ impl Space {
                 });
             }
         }
-        for (at, h) in state.order.iter().enumerate() {
-            let k = &self.known[h];
-            for (index, act) in k.acts.iter().enumerate() {
-                if let Some(ver) = version_of(&k.entry, index, act, at) {
-                    state.versions.push(ver);
-                }
-                let id = Id {
-                    entry: *h,
-                    index: index as u32,
-                };
-                match act {
-                    Act::Give {
-                        to,
-                        effect,
-                        permissions,
-                        on,
-                    } => state.gives.push(Giv {
-                        at,
-                        given: Given {
-                            id,
-                            giver: Principal::Key(k.entry.header.author),
-                            to: *to,
-                            effect: *effect,
-                            permissions: permissions.clone(),
-                            on: on.clone(),
-                        },
-                    }),
-                    Act::Take { grant } => state.takes.push((at, *grant)),
-                    Act::Group { owner } => state.groups.push((at, id, *owner)),
-                    Act::Unvouch { revocation } => {
-                        if let Ok(r) = NodeRevocation::from_bytes(&revocation.0)
-                            && let Ok(did) = fileos_id::did_hash(&r.did)
-                        {
-                            state.unvouches.push((at, did, r));
-                        }
-                    }
-                    Act::Vouch { ops, cert } => {
-                        let cert = NodeCert::from_bytes(&cert.0).ok();
-                        if let Some(did) =
-                            cert.as_ref().and_then(|c| fileos_id::did_hash(&c.did).ok())
-                        {
-                            let ops = ops
-                                .iter()
-                                .filter_map(|o| DidOp::from_bytes(&o.0).ok())
-                                .collect();
-                            state.vouches.push((at, did, ops, cert));
-                        }
-                    }
-                    Act::Recipient { key } => {
-                        if let Ok(key) = key.0.as_slice().try_into() {
-                            state.recipients.push((
-                                at,
-                                k.entry.header.author,
-                                key,
-                                k.entry.header.time,
-                            ));
-                        }
-                    }
-                    Act::Keys {
-                        epoch,
-                        sealed,
-                        rewrap,
-                    } => {
-                        if let Some(e) = epoch {
-                            state.epochs.push((at, *e));
-                        }
-                        state.sealed.extend(sealed.iter().map(|x| (at, x.clone())));
-                        state
-                            .rewraps
-                            .extend(rewrap.iter().map(|(f, w)| (at, *f, w.clone())));
-                    }
-                    _ => {}
-                }
-            }
-        }
+        // The base first, then each entry.
         for (index, version) in state.versions.iter().enumerate() {
             state.by_file.entry(version.file).or_default().push(index);
             if !version.old && version.version.content.is_some() {
@@ -742,6 +709,10 @@ impl Space {
                     .or_default()
                     .insert(version.file);
             }
+        }
+        for at in 0..n {
+            let h = state.order[at];
+            record(&mut state, at, &self.known[&h]);
         }
         // Step 1.
         state.stale = vec![false; n];
@@ -778,7 +749,71 @@ impl Space {
         }
         state.causal = causal;
         state.valid = valid;
+        state.heads = state.order.iter().copied().collect();
+        for k in self.known.values() {
+            for p in k.entry.header.parents() {
+                state.heads.remove(&p);
+            }
+        }
+        for (i, h) in state.order.iter().enumerate() {
+            if !state.stale[i] {
+                let header = &self.known[h].entry.header;
+                let last = state.last.entry(header.author).or_insert((header.seq, *h));
+                *last = (*last).max((header.seq, *h));
+            }
+        }
         self.state = state;
+    }
+
+    /// Adds the entry `hash`, which is in `known` but not yet in the state,
+    /// step by step: only when it comes after every entry in the state.
+    /// Then no entry before it changes. It is last in causal order, it is
+    /// not stale, and no take-back or checkpoint is concurrent with it. Gives
+    /// back false, and changes nothing, in any other case.
+    fn extend(&mut self, hash: Hash) -> bool {
+        let n = self.state.order.len();
+        let k = &self.known[&hash];
+        let mut past = Past::default();
+        for p in k.entry.header.parents() {
+            if let Some(&j) = self.state.place.get(&p) {
+                past.add_parent(j, &self.state.past[j]);
+            }
+        }
+        if !past.is_all(n) {
+            return false;
+        }
+        let state = &mut self.state;
+        state.place.insert(hash, n);
+        state.order.push(hash);
+        state.past.push(past);
+        record(state, n, k);
+        // Steps 1 and 3 for the new entry alone; step 2 has nothing to do.
+        state.stale.push(false);
+        state.causal.push(false);
+        state.valid.push(false);
+        let causal = self
+            .check_at(&self.state, n, &self.state.causal, None)
+            .is_ok();
+        self.state.causal[n] = causal;
+        let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
+        let state = &mut self.state;
+        match valid {
+            Ok(()) => state.valid[n] = true,
+            Err(why) => {
+                state.why.insert(hash, why.to_string());
+            }
+        }
+        for p in k.entry.header.parents() {
+            state.heads.remove(&p);
+        }
+        state.heads.insert(hash);
+        let header = &k.entry.header;
+        let last = state
+            .last
+            .entry(header.author)
+            .or_insert((header.seq, hash));
+        *last = (*last).max((header.seq, hash));
+        true
     }
 
     fn is_checkpoint(&self, state: &State, i: usize) -> bool {
@@ -819,22 +854,14 @@ impl Space {
 
     /// The last entry of `author` that is not stale, here or in the base.
     fn last_of(&self, author: PublicKey) -> Option<(Hash, u64)> {
-        let here = self
-            .state
-            .order
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.state.stale[*i])
-            .map(|(_, h)| (*h, &self.known[h].entry.header))
-            .filter(|(_, e)| e.author == author)
-            .map(|(h, e)| (h, e.seq));
+        let here = self.state.last.get(&author).map(|&(s, h)| (h, s));
         let base = self
             .base()
             .into_iter()
             .flat_map(|b| b.summary.logs.iter())
             .filter(|(k, _, _)| *k == author)
             .map(|(_, h, s)| (*h, *s));
-        here.chain(base).max_by_key(|(h, s)| (*s, *h))
+        here.into_iter().chain(base).max_by_key(|(h, s)| (*s, *h))
     }
 
     /// Makes, signs and adds an entry by `author` after every entry here.
@@ -1517,6 +1544,15 @@ impl Space {
             .collect()
     }
 
+    /// Says if the state here, made step by step, is the same as the state
+    /// worked out again from all the entries. Only for tests: it is slow.
+    #[doc(hidden)]
+    pub fn matches_full_work_out(&self) -> bool {
+        let mut full = self.clone();
+        full.work_out();
+        format!("{:?}", full.state) == format!("{:?}", self.state)
+    }
+
     /// A hash of the state that has effect, to compare two nodes. It is the
     /// same before and after compaction.
     pub fn digest(&self) -> Hash {
@@ -1590,6 +1626,90 @@ impl Keyring {
             KeyRef::Root(e) => self.roots.get(e).copied(),
             KeyRef::Prefix(e, p) => self.prefix(*e, p),
             KeyRef::File(id, e) => self.files.get(&(*id, *e)).copied(),
+        }
+    }
+}
+
+/// Puts what the entry at place `at` does into `state`: its versions, grants,
+/// take-backs, groups, keys and vouches.
+fn record(state: &mut State, at: usize, k: &Known) {
+    let h = state.order[at];
+    let first = state.versions.len();
+    for (index, act) in k.acts.iter().enumerate() {
+        if let Some(ver) = version_of(&k.entry, index, act, at) {
+            state.versions.push(ver);
+        }
+        let id = Id {
+            entry: h,
+            index: index as u32,
+        };
+        match act {
+            Act::Give {
+                to,
+                effect,
+                permissions,
+                on,
+            } => state.gives.push(Giv {
+                at,
+                given: Given {
+                    id,
+                    giver: Principal::Key(k.entry.header.author),
+                    to: *to,
+                    effect: *effect,
+                    permissions: permissions.clone(),
+                    on: on.clone(),
+                },
+            }),
+            Act::Take { grant } => state.takes.push((at, *grant)),
+            Act::Group { owner } => state.groups.push((at, id, *owner)),
+            Act::Unvouch { revocation } => {
+                if let Ok(r) = NodeRevocation::from_bytes(&revocation.0)
+                    && let Ok(did) = fileos_id::did_hash(&r.did)
+                {
+                    state.unvouches.push((at, did, r));
+                }
+            }
+            Act::Vouch { ops, cert } => {
+                let cert = NodeCert::from_bytes(&cert.0).ok();
+                if let Some(did) = cert.as_ref().and_then(|c| fileos_id::did_hash(&c.did).ok()) {
+                    let ops = ops
+                        .iter()
+                        .filter_map(|o| DidOp::from_bytes(&o.0).ok())
+                        .collect();
+                    state.vouches.push((at, did, ops, cert));
+                }
+            }
+            Act::Recipient { key } => {
+                if let Ok(key) = key.0.as_slice().try_into() {
+                    state
+                        .recipients
+                        .push((at, k.entry.header.author, key, k.entry.header.time));
+                }
+            }
+            Act::Keys {
+                epoch,
+                sealed,
+                rewrap,
+            } => {
+                if let Some(e) = epoch {
+                    state.epochs.push((at, *e));
+                }
+                state.sealed.extend(sealed.iter().map(|x| (at, x.clone())));
+                state
+                    .rewraps
+                    .extend(rewrap.iter().map(|(f, w)| (at, *f, w.clone())));
+            }
+            _ => {}
+        }
+    }
+    for (index, version) in state.versions.iter().enumerate().skip(first) {
+        state.by_file.entry(version.file).or_default().push(index);
+        if version.version.content.is_some() {
+            state
+                .by_name
+                .entry(version.version.name.clone())
+                .or_default()
+                .insert(version.file);
         }
     }
 }

@@ -447,3 +447,6 @@ mod tests;
 
 #[cfg(test)]
 mod work_tests;
+
+#[cfg(test)]
+mod state_tests;

@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The state of a space is made step by step when new entries come after
+//! every entry, and worked out again from all entries in any other case.
+//! These tests make random histories and check, after every step, that the
+//! state on every node is the same as the state worked out from all its
+//! entries.
+
+use fileos_space::Permission::{
+    AccessGive, AccessTake, DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead,
+    SpaceCheckpoint,
+};
+
+use super::*;
+
+/// A small random number maker (`SplitMix64`), so a seed gives the same
+/// history every time.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).expect("a small number")
+    }
+}
+
+fn all() -> Resource {
+    Resource::Prefix(String::new())
+}
+
+/// Checks the state of the space on every node that has it.
+fn check(world: &World, space: Hash, seed: u64, step: usize) {
+    for n in 0..world.nodes.len() {
+        if let Some(s) = world.space(n, space) {
+            assert!(
+                s.matches_full_work_out(),
+                "seed {seed}, step {step}: node {n} has a state that is not the full one"
+            );
+        }
+    }
+}
+
+/// One random history: an owner and two other nodes that write, give and
+/// take back access, go offline and come back, make checkpoints and compact.
+fn history(seed: u64, steps: usize) {
+    let mut random = Random(seed);
+    let mut world = World::default();
+    let nodes = [world.add(1), world.add(2), world.add(3)];
+    let owner = nodes[0];
+    let space = world.create(owner);
+    for &n in &nodes[1..] {
+        world.connect(owner, n);
+        world.follow(n, space);
+    }
+    world.connect(nodes[1], nodes[2]);
+    let mut grants: Vec<Id> = Vec::new();
+    let mut files: Vec<(Id, String)> = Vec::new();
+    let permissions = [
+        DataKeep,
+        FilesRead,
+        FilesCreate,
+        FilesChange,
+        FilesDelete,
+        AccessGive,
+        AccessTake,
+    ];
+    for step in 0..steps {
+        let node = nodes[random.below(nodes.len())];
+        match random.below(13) {
+            0..=3 => {
+                let name = format!("f{}", random.below(6));
+                if let Ok(id) = world.put(node, space, &name, &step.to_le_bytes()) {
+                    files.push((id, name));
+                }
+            }
+            4 if !files.is_empty() => {
+                let (file, name) = files[random.below(files.len())].clone();
+                let bytes = step.to_le_bytes();
+                let content = (random.below(4) != 0).then_some(&bytes[..]);
+                let _ = world.change(node, space, file, &name, content);
+            }
+            5 => {
+                let to = nodes[random.below(nodes.len())];
+                let count = 1 + random.below(permissions.len());
+                let mut given = permissions[..count].to_vec();
+                if random.below(4) == 0 {
+                    given.push(SpaceCheckpoint);
+                }
+                if let Ok(id) = world.give(node, space, to, &given, all()) {
+                    grants.push(id);
+                }
+            }
+            // Strong removal: a take-back, often while the other side is
+            // offline and still writes.
+            6 | 7 if !grants.is_empty() => {
+                let grant = grants[random.below(grants.len())];
+                let _ = world.take(node, space, grant);
+            }
+            8 => {
+                let other = nodes[random.below(nodes.len())];
+                if other != node {
+                    world.disconnect(node, other);
+                }
+            }
+            9 => {
+                let other = nodes[random.below(nodes.len())];
+                if other != node {
+                    world.connect(node, other);
+                }
+            }
+            10 => {
+                let _ = world.checkpoint(node, space);
+            }
+            11 => {
+                world.compact(node, space);
+            }
+            _ => world.wait(random.next() % 60_000),
+        }
+        check(&world, space, seed, step);
+    }
+    // Everyone online again. The state on every node is still the full one.
+    for (i, &a) in nodes.iter().enumerate() {
+        for &b in &nodes[i + 1..] {
+            world.connect(a, b);
+        }
+    }
+    check(&world, space, seed, steps);
+}
+
+#[test]
+fn the_state_made_step_by_step_is_the_full_state_for_random_histories() {
+    for seed in 0..64 {
+        history(seed, 120);
+    }
+}
+
+#[test]
+fn a_take_back_at_the_same_time_as_a_write_undoes_the_write_on_both_ways() {
+    let mut world = World::default();
+    let (ming, mom) = (world.add(1), world.add(2));
+    let space = world.create(ming);
+    let grant = world
+        .give(
+            ming,
+            space,
+            mom,
+            &[DataKeep, FilesRead, FilesCreate, FilesChange],
+            all(),
+        )
+        .unwrap();
+    world.connect(ming, mom);
+    world.follow(mom, space);
+    world.disconnect(ming, mom);
+    // Mom writes on top of what she has: step by step on her node.
+    world.put(mom, space, "a", b"mom").unwrap();
+    world.put(mom, space, "b", b"mom").unwrap();
+    check(&world, space, 0, 0);
+    // Ming takes her access back at the same time.
+    world.take(ming, space, grant).unwrap();
+    world.checkpoint(ming, space).unwrap();
+    check(&world, space, 0, 1);
+    world.connect(ming, mom);
+    check(&world, space, 0, 2);
+    // On the owner's node, what Mom wrote has no effect. Her node gets no
+    // more entries, as she may no longer read.
+    assert_eq!(world.find(ming, space, "a"), []);
+    assert_eq!(world.find(ming, space, "b"), []);
+}

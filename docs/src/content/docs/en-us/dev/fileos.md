@@ -129,7 +129,9 @@ A node makes a checkpoint of a space it owns after 1000 entries (a policy).
 
 A node has a **home space**. Other spaces are mounted in it at names, so
 `/photos/2026/a.jpg` is the name `2026/a.jpg` in the space mounted at
-`photos`. A mount is a small file in the home space, under `.mounts/`.
+`photos`. A mount is a small file in the home space, under `.mounts/`. The
+node keeps the mounts in memory, and reads them again only when the home
+space changes.
 
 ```
 /photos/...            a space, mounted
@@ -272,6 +274,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | Files with fixed IDs, versions side by side, content in chunks    | Yes                                          |
 | Grants: permissions, prefixes and files, give on, take back, deny | Yes                                          |
 | Strong removal                                                    | Yes                                          |
+| The state made step by step for new entries on top                | Yes (`fileos-space`, tested in `fileos-sim`) |
 | Groups, owned by keys or by groups                                | Yes                                          |
 | Checkpoints, compaction, snapshots, retention                     | Yes                                          |
 | The node, store, network and gateway on the new kernel            | Yes                                          |
@@ -292,16 +295,24 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 ## Costs and open questions
 
-1. **The state is worked out again** from all entries after each change. It
-   is simple and right, and slow for large spaces; checkpoints keep spaces
-   small, and the work can be made step by step later.
+1. **The state is made step by step** when new entries come after every
+   entry that a node has: that is the common case, when a node writes on top
+   of what it has. Entries made at the same time as others (after a node was
+   offline) make the node work the state out again from all entries;
+   checkpoints keep that small. A test in `fileos-sim` makes sure that the
+   two ways give the same state for random histories. With 5000 files, 5000
+   writes take 0.7 s (they took 17 s when every change worked out all of the
+   state).
 2. **Names and sizes are not encrypted.** Content is; names, sizes and who
    wrote what are in the open, because every node checks every entry. Each
    device gets keys with a recipient key that it changes every 30 days (see
    [Data](../data/)).
 3. **Reading part of a space** (one prefix or one file) is not yet sent to
    other nodes: a node keeps a whole space or none.
-4. Speed of WASM and of the kernel on home hardware is not measured yet.
+4. **Asking for content** looks over all the content of a space each time
+   content comes, so the first sync of a large space is slow (5000 files:
+   2.4 s).
+5. Speed of WASM and of the kernel on home hardware is not measured yet.
 
 ## Next steps
 

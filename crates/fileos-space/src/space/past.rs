@@ -21,6 +21,11 @@ impl Past {
                 .is_some_and(|run| run.start <= position)
     }
 
+    /// Says if every position before `n` is here.
+    pub(super) fn is_all(&self, n: usize) -> bool {
+        self.prefix >= n
+    }
+
     pub(super) fn add_parent(&mut self, position: usize, past: &Self) {
         if past.prefix != 0 {
             self.add(0..past.prefix);

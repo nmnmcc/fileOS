@@ -1384,13 +1384,15 @@ impl Node {
                     }
                     // The peer has entries we do not have: say what we have,
                     // so that it sends them. We take entries from anyone;
-                    // they prove themselves.
-                    let ours = s.logs();
+                    // they prove themselves. Entries that came and wait
+                    // count as had, or two nodes would ask and send the
+                    // same entries again and again.
+                    let seen = s.logs_with_waiting();
                     if logs
                         .iter()
-                        .any(|(k, n)| ours.get(k).copied().unwrap_or(0) < *n)
+                        .any(|(k, n)| seen.get(k).copied().unwrap_or(0) < *n)
                     {
-                        ask.push((id, ours));
+                        ask.push((id, s.logs()));
                     }
                     self.ask_contents(from, id, contents, &mut step);
                 }

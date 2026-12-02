@@ -20,6 +20,7 @@
 //! key of the identity, so only the node that holds that key can add or take
 //! away nodes.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::path::Path;
@@ -208,6 +209,16 @@ struct Inner {
     /// The identity space that is mounted, and the one the identity moved
     /// to from it with a new signing key, while the mount is not changed yet.
     identity_moved: Option<(Hash, Hash)>,
+    /// The mounts in memory, with the home space and its heads they come
+    /// from. They are read again when the home space changes.
+    mounts: RefCell<Option<MountsAt>>,
+}
+
+/// The mounts, as read from a home space at some heads.
+struct MountsAt {
+    home: Hash,
+    heads: Vec<Hash>,
+    mounts: Vec<(String, Hash)>,
 }
 
 /// A file version ready to read in chunks.
@@ -491,6 +502,7 @@ impl Node {
             looks: BTreeMap::new(),
             rendezvous_tag: 0,
             rendezvous_sent: None,
+            mounts: RefCell::new(None),
         };
         // Follow the mounted spaces that are not here yet.
         for (_, id) in inner.mounts() {
@@ -808,20 +820,42 @@ fn newest_version(file: &File) -> Option<&fileos_space::Version> {
 
 impl Inner {
     /// Every mount: (the name it is mounted at, without `/`, and the space).
+    /// They are kept in memory, and read again from the home space only
+    /// when its heads change.
     fn mounts(&self) -> Vec<(String, Hash)> {
         let Some(home) = self.node.space(self.home) else {
             return Vec::new();
         };
-        home.files()
+        let heads = home.heads();
+        if let Some(m) = &*self.mounts.borrow()
+            && m.home == self.home
+            && m.heads == heads
+        {
+            return m.mounts.clone();
+        }
+        let mut all_read = true;
+        let mounts: Vec<(String, Hash)> = home
+            .files()
             .into_iter()
             .filter_map(|f| {
                 let v = f.versions.iter().find(|v| v.name.starts_with(MOUNTS))?;
                 let at = v.name[MOUNTS.len()..].to_string();
-                let bytes = self.bytes(self.home, &f)?;
+                let Some(bytes) = self.bytes(self.home, &f) else {
+                    all_read = false;
+                    return None;
+                };
                 let id = String::from_utf8(bytes).ok()?.trim().parse().ok()?;
                 Some((at, id))
             })
-            .collect()
+            .collect();
+        // A mount whose content or key is not here yet may come with no new
+        // entry, so the mounts are kept only when every one was read.
+        *self.mounts.borrow_mut() = all_read.then(|| MountsAt {
+            home: self.home,
+            heads,
+            mounts: mounts.clone(),
+        });
+        mounts
     }
 
     /// The space and the name in it of a node path. Names are in the home
