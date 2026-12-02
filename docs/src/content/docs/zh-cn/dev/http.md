@@ -81,7 +81,7 @@ App 的用法：
 - 用同样的方式发 **`POST /links/revoke`**，带上 `id`。App 只能撤销自己的链接。
 - 带着有效签名 URL、没有 `Authorization` 的请求到达 App 时，会带上 `FileOS-User: <DID>` 和 `FileOS-Link: <id>`，URL 保持原样（含签名包），和 RFC 9246 的要求一致。无效、过期或已撤销的链接得到 `403`。
 
-还没有实现的：这个参数以外的路径参数、签名令牌的续期（`cdniets`、`cdnistt`），以及让 App 在节点上的代码（WebAssembly 组件）自己签发链接的方法：目前由 App 的页面来申请。
+还没有实现的：签名令牌的续期（`cdniets`、`cdnistt`），以及让 App 在节点上的代码（WebAssembly 组件）自己签发链接的方法：目前由 App 的页面来申请。
 
 ## 网关做什么
 

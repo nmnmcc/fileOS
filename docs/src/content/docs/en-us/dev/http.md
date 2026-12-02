@@ -159,8 +159,7 @@ How an app uses them:
   (with the package), as RFC 9246 says. A link that is not good, has ended
   or was taken back gets `403`.
 
-Not built yet: path parameters other than this one, renewal of signed
-tokens (`cdniets`, `cdnistt`), and a way for the app's own code on the node
+Not built yet: renewal of signed tokens (`cdniets`, `cdnistt`), and a way for the app's own code on the node
 (the WebAssembly component) to make links: today the app's page asks for
 them.
 
