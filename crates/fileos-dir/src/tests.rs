@@ -306,6 +306,122 @@ fn a_file_in_two_dirs_is_covered_by_a_grant_on_either() {
 }
 
 #[test]
+fn a_link_into_a_dir_of_ones_own_gives_no_more_than_reading() {
+    let (owner, bob, eve) = (key(1), key(2), key(3));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    let private = mkdir(&mut log, &owner, top, "Private");
+    let mine = mkdir(&mut log, &owner, top, "Bob");
+    let cat = put(&mut log, &owner, private, "cat.jpg");
+    let every: Vec<Permission> = WRITE
+        .into_iter()
+        .chain([Permission::AccessGive, Permission::FilesList])
+        .collect();
+    log.write(
+        &owner,
+        0,
+        vec![
+            give(&bob, &[Permission::FilesRead], node(cat)),
+            give(&bob, &every, node(mine)),
+        ],
+    )
+    .unwrap();
+    // Bob may read the cat, so he may link it into his own dir.
+    log.write(&bob, 0, vec![link(mine, cat)]).unwrap();
+    assert_eq!(log.dirs_of(cat), {
+        let mut d = vec![private, mine];
+        d.sort();
+        d
+    });
+    // But the cat's home dir is still Private: Bob's grant on his dir gives
+    // him reading only, which he had.
+    assert!(log.may_read(who(&bob), cat));
+    assert!(!log.may(who(&bob), Permission::FilesChange, &node(cat)));
+    let change = Act::Change {
+        file: cat,
+        parents: log
+            .file(cat)
+            .unwrap()
+            .versions
+            .iter()
+            .map(|v| v.id)
+            .collect(),
+        name: "cat.jpg".into(),
+        content: Content::of(b"not a cat"),
+        key: None,
+    };
+    log.write(&bob, 0, vec![change]).unwrap_err();
+    // A grant from Bob on his dir gives Eve no more on the cat than reading.
+    log.write(&bob, 0, vec![give(&eve, &every, node(mine))])
+        .unwrap();
+    assert!(!log.may(who(&eve), Permission::FilesChange, &node(cat)));
+    assert!(!log.may(who(&eve), Permission::AccessGive, &node(cat)));
+    log.write(
+        &bob,
+        0,
+        vec![give(&eve, &[Permission::FilesChange], node(cat))],
+    )
+    .unwrap_err();
+    // Reading through the second link works: Bob's grant gives Eve reading.
+    assert!(log.may_read(who(&eve), cat));
+    // When the cat is taken out of Private, Bob's dir is its home.
+    log.write(
+        &owner,
+        0,
+        vec![Act::Unlink {
+            dir: private,
+            child: cat,
+        }],
+    )
+    .unwrap();
+    assert!(log.may(who(&bob), Permission::FilesChange, &node(cat)));
+    assert!(log.matches_full_work_out());
+}
+
+#[test]
+fn a_read_through_a_second_link_works() {
+    let (owner, mom) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    let photos = mkdir(&mut log, &owner, top, "Photos");
+    let shared = mkdir(&mut log, &owner, top, "Shared");
+    let cat = put(&mut log, &owner, photos, "cat.jpg");
+    log.write(&owner, 0, vec![link(shared, cat)]).unwrap();
+    log.write(&owner, 0, vec![give(&mom, &WRITE, node(shared))])
+        .unwrap();
+    assert!(log.may_read(who(&mom), cat));
+    assert!(!log.may(who(&mom), Permission::FilesChange, &node(cat)));
+    assert!(!log.may(who(&mom), Permission::FilesDelete, &node(cat)));
+    // She may take it out of the dir she has, but not out of its home.
+    log.write(
+        &mom,
+        0,
+        vec![Act::Unlink {
+            dir: shared,
+            child: cat,
+        }],
+    )
+    .unwrap();
+    assert_eq!(log.dirs_of(cat), [photos]);
+}
+
+#[test]
+fn one_entry_cannot_put_a_dir_in_two_dirs() {
+    let owner = key(1);
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    let (a, b) = (
+        mkdir(&mut log, &owner, top, "a"),
+        mkdir(&mut log, &owner, top, "b"),
+    );
+    let x = mkdir(&mut log, &owner, top, "x");
+    let mut acts = mv(top, x, a);
+    acts.push(link(b, x));
+    log.write(&owner, 0, acts).unwrap_err();
+    assert_eq!(log.parent(x), Some(top));
+}
+
+#[test]
 fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     let ming = key(1);
     let (mut log, _) = Log::create(who(&ming), &ming, 0, 1);

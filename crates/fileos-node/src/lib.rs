@@ -1194,6 +1194,18 @@ impl Inner {
             .next()
             .ok_or_else(|| Error::not_found(format!("{from:?} is not there")))?;
         let old = s.dir_of_path(file.id, from);
+        // A dir is in one dir only: a move takes it out of every dir it has
+        // a live link in (after moves at the same time there can be two).
+        let out_of: Vec<Id> = match old {
+            Some(_) if file.is_dir() => s.linked_in(file.id),
+            Some(old) => vec![old],
+            None => Vec::new(),
+        };
+        let others: Vec<Id> = s
+            .dirs_of(file.id)
+            .into_iter()
+            .filter(|d| Some(*d) != old)
+            .collect();
         let (to_dir, last) = space::split(to);
         let last = last.to_string();
         let new = self.mkdir_p(author, space, to_dir, changed)?;
@@ -1201,17 +1213,23 @@ impl Inner {
         let dirs = match old {
             Some(old) if old != new => {
                 let key = self.node.link_key(space, file.id, new)?;
-                acts.push(Act::Unlink {
-                    dir: old,
-                    child: file.id,
-                });
+                for dir in out_of {
+                    acts.push(Act::Unlink {
+                        dir,
+                        child: file.id,
+                    });
+                }
                 acts.push(Act::Link {
                     dir: new,
                     child: file.id,
                     log: None,
                     key,
                 });
-                vec![new]
+                // The new content is wrapped under the new dir first (in the
+                // change), then under the other dirs it is still in.
+                let mut dirs = vec![new];
+                dirs.extend(others.into_iter().filter(|d| *d != new));
+                dirs
             }
             _ => self
                 .node

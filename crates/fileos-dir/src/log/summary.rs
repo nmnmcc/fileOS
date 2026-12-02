@@ -17,6 +17,9 @@ pub struct Summary {
     /// Every live link: (the act that made it, the dir, the child). Links
     /// with no effect by the tree rule are here too.
     pub links: Vec<(Id, Id, Id)>,
+    /// The live links of files that can be the home dir of the file (see
+    /// the docs page "Files and dirs"), by the ID of the act that made them.
+    pub full_links: Vec<Id>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

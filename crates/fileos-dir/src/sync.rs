@@ -544,9 +544,11 @@ impl Node {
                 }
             }
         }
-        let Some(s) = self.logs.get(&log) else {
+        if !self.logs.contains_key(&log) {
             return;
-        };
+        }
+        self.wrap_again(log, time, step);
+        let s = &self.logs[&log];
         let whole = Resource::Node(s.top());
         let mine = self.mine();
         if s.needs_new_epoch(time)
@@ -564,27 +566,36 @@ impl Node {
             let root = self.random.key();
             let top = s.top();
             // A new key for each dir, wrapped under the new key of its
-            // parent; dirs in the trash under the top dir.
+            // parent, each parent first; dirs in the trash with no parent
+            // under the top dir.
             let mut keys: BTreeMap<Id, Key> = BTreeMap::from([(top, root)]);
             let mut rewrap = Vec::new();
             let trash = s.trash();
-            let dirs = s
+            let mut todo: Vec<(Id, Id)> = s
                 .dirs()
                 .into_iter()
-                .skip(1)
-                .map(|d| (d, s.parent(d)))
-                .chain(
-                    trash
-                        .iter()
-                        .filter(|(f, _)| f.is_dir())
-                        .map(|(f, _)| (f.id, None)),
-                );
-            for (dir, parent) in dirs {
-                let parent = parent.filter(|p| keys.contains_key(p)).unwrap_or(top);
-                let key = self.random.key();
-                let w = crypto::wrap(&keys[&parent], epoch, parent, &key, &mut self.random);
-                rewrap.push((dir, w));
-                keys.insert(dir, key);
+                .chain(trash.iter().filter(|(f, _)| f.is_dir()).map(|(f, _)| f.id))
+                .filter_map(|d| Some((d, s.key_dirs(d).first().copied()?)))
+                .collect();
+            while !todo.is_empty() {
+                let before = todo.len();
+                let mut later = Vec::new();
+                for (dir, parent) in todo {
+                    let Some(kek) = keys.get(&parent).copied() else {
+                        later.push((dir, parent));
+                        continue;
+                    };
+                    let key = self.random.key();
+                    rewrap.push((
+                        dir,
+                        crypto::wrap(&kek, epoch, parent, &key, &mut self.random),
+                    ));
+                    keys.insert(dir, key);
+                }
+                if later.len() == before {
+                    break;
+                }
+                todo = later;
             }
             // The data key of each file, under each dir it is in.
             let files = s
@@ -602,14 +613,11 @@ impl Node {
                 let Some(dk) = s.data_keys(&ring, f.id, v).into_iter().next() else {
                     continue;
                 };
-                let mut dirs: Vec<Id> = s
-                    .dirs_of(f.id)
+                let dirs: Vec<Id> = s
+                    .key_dirs(f.id)
                     .into_iter()
                     .filter(|d| keys.contains_key(d))
                     .collect();
-                if dirs.is_empty() {
-                    dirs.push(top);
-                }
                 for dir in dirs {
                     let w = crypto::wrap(&keys[&dir], epoch, dir, &dk, &mut self.random);
                     rewrap.push((f.id, w));
@@ -691,6 +699,51 @@ impl Node {
                 epoch: None,
                 sealed,
                 rewrap: Vec::new(),
+            };
+            if let Ok(more) = self.write_inner(log, author, time, vec![act]) {
+                step.out.extend(more.out);
+                step.events.extend(more.events);
+            }
+            break;
+        }
+    }
+
+    /// Wraps keys again in the newest epoch under the dirs they are in now,
+    /// where they are not (see [`Log::wrap_gaps`]), with the keys this node
+    /// holds, as a key that may change the file or dir.
+    fn wrap_again(&mut self, log: Hash, time: u64, step: &mut Step) {
+        let s = &self.logs[&log];
+        let gaps = s.wrap_gaps();
+        let Some(epoch) = s.epoch() else {
+            return;
+        };
+        if gaps.is_empty() {
+            return;
+        }
+        let ring = self.keyring(log);
+        let mine = self.mine();
+        for author in &mine {
+            let s = &self.logs[&log];
+            let who = Principal::Key(author.public());
+            let mut rewrap = Vec::new();
+            for (id, dir) in &gaps {
+                if !s.may(who, Permission::FilesChange, &Resource::Node(*id)) {
+                    continue;
+                }
+                let (Some(kek), Some(key)) =
+                    (ring.dir(epoch, *dir), s.key_moved(&ring, *id, epoch))
+                else {
+                    continue;
+                };
+                rewrap.push((*id, crypto::wrap(&kek, epoch, *dir, &key, &mut self.random)));
+            }
+            if rewrap.is_empty() {
+                continue;
+            }
+            let act = Act::Keys {
+                epoch: None,
+                sealed: Vec::new(),
+                rewrap,
             };
             if let Ok(more) = self.write_inner(log, author, time, vec![act]) {
                 step.out.extend(more.out);

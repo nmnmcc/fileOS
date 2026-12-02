@@ -20,8 +20,9 @@ use super::{BASE, Given, Lnk, Log, State, Summary, Tree, Ver, Version};
 #[derive(Clone, Debug)]
 pub(super) enum Target {
     /// A file or a dir, with itself and every dir above it at that point
-    /// (through every dir a file is in).
-    Node(Id, BTreeSet<Id>),
+    /// through its home dir; and the same through every dir a file is in,
+    /// which counts for `files.read` only.
+    Node(Id, BTreeSet<Id>, BTreeSet<Id>),
     /// A group: who is in it, and who manages it.
     Group(Id),
 }
@@ -29,15 +30,21 @@ pub(super) enum Target {
 impl std::fmt::Display for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Node(id, _) => write!(f, "{id}"),
+            Self::Node(id, ..) => write!(f, "{id}"),
             Self::Group(id) => write!(f, "group {id}"),
         }
     }
 }
 
-fn covers(on: &Resource, target: &Target) -> bool {
+/// Says if a grant on `on` of `permission` reaches `target`. A grant on a
+/// dir reaches a file fully only through the file's home dir. Through its
+/// other dirs it gives `files.read` only: reading is the same as making a
+/// copy, so a link to a file in a dir of one's own gives nothing more.
+fn covers(on: &Resource, permission: Permission, target: &Target) -> bool {
     match (on, target) {
-        (Resource::Node(n), Target::Node(_, above)) => above.contains(n),
+        (Resource::Node(n), Target::Node(_, home, all)) => {
+            home.contains(n) || (permission == Permission::FilesRead && all.contains(n))
+        }
         (Resource::Group(a), Target::Group(b)) => a == b,
         _ => false,
     }
@@ -217,7 +224,119 @@ impl View<'_> {
         }
     }
 
-    /// A file or dir, and every dir above it.
+    /// The home dir of a file or dir. For a dir, its parent. For a file,
+    /// the dir of its first live link, of those that can be a home: the
+    /// `Create`, and a `Link` in an entry that takes the file out of its
+    /// home dir at that point (a move). A `Link` that only adds the file to
+    /// one more dir does not take its home. First means: no other such link
+    /// is in its causal past, and then the lowest act ID. When no link that
+    /// can be a home is live, the first live link is the home dir.
+    pub(super) fn home(&self, id: Id) -> Option<Id> {
+        match self.kind(id) {
+            Some(FileKind::Dir) => self.tree().parent(id),
+            Some(FileKind::File) => self.file_home(id, &mut BTreeMap::new()),
+            None => None,
+        }
+    }
+
+    /// The home dir of a file, with `full` to keep which links can be a
+    /// home (by their place in `state.links`).
+    fn file_home(&self, file: Id, full: &mut BTreeMap<usize, bool>) -> Option<Id> {
+        let links: Vec<usize> = self
+            .state
+            .by_child
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| {
+                let l = &self.state.links[i];
+                self.is_dir(l.dir) && self.live(l)
+            })
+            .collect();
+        let homes: Vec<usize> = links
+            .iter()
+            .copied()
+            .filter(|&i| self.full_link(i, full))
+            .collect();
+        let pool = if homes.is_empty() { links } else { homes };
+        let earlier = |a: usize, b: usize| b != BASE && (a == BASE || self.state.past[b].has(a));
+        pool.iter()
+            .copied()
+            .filter(|&i| {
+                let at = self.state.links[i].at;
+                !pool.iter().any(|&j| earlier(self.state.links[j].at, at))
+            })
+            .min_by_key(|&i| self.state.links[i].id)
+            .map(|i| self.state.links[i].dir)
+    }
+
+    /// Says if the link at place `i` can be the home of its file: it is the
+    /// `Create` of the file, or its entry took the file out of the home dir
+    /// it had then.
+    fn full_link(&self, i: usize, full: &mut BTreeMap<usize, bool>) -> bool {
+        if let Some(&x) = full.get(&i) {
+            return x;
+        }
+        let l = &self.state.links[i];
+        let x = if l.id == l.child {
+            true
+        } else if l.at == BASE {
+            self.state.full_links.contains(&l.id)
+        } else {
+            let then = View {
+                log: self.log,
+                state: self.state,
+                at: Some(l.at),
+                valid: self.valid,
+                causal: self.causal,
+                known_tree: None,
+                tree: OnceCell::new(),
+            };
+            then.file_home(l.child, full).is_some_and(|home| {
+                self.state
+                    .by_pair
+                    .get(&(home, l.child))
+                    .into_iter()
+                    .flatten()
+                    .any(|&u| self.state.unlinks[u].0 == l.at)
+            })
+        };
+        full.insert(i, x);
+        x
+    }
+
+    /// The dirs whose keys the key of a file or dir is wrapped under now:
+    /// for a dir, its parent; for a file, each dir it is in. One in the
+    /// trash with no dir is under the top dir. The top dir has none: its
+    /// key is the root key.
+    pub(super) fn key_dirs(&self, id: Id) -> Vec<Id> {
+        let top = self.log.top();
+        if id == top {
+            return Vec::new();
+        }
+        let dirs = match self.kind(id) {
+            Some(FileKind::Dir) => self.tree().parent(id).into_iter().collect(),
+            Some(FileKind::File) => self.dirs_of(id),
+            None => return Vec::new(),
+        };
+        if dirs.is_empty() { vec![top] } else { dirs }
+    }
+
+    /// A file or dir, and every dir above it through its home dir.
+    pub(super) fn above_home(&self, id: Id) -> BTreeSet<Id> {
+        let mut out = BTreeSet::from([id]);
+        let start = match self.kind(id) {
+            Some(FileKind::File) => self.home(id),
+            _ => Some(id),
+        };
+        if let Some(dir) = start {
+            out.extend(self.tree().above(dir));
+        }
+        out
+    }
+
+    /// A file or dir, and every dir above it, through every dir it is in.
     pub(super) fn above(&self, id: Id) -> BTreeSet<Id> {
         let mut out = BTreeSet::from([id]);
         let starts = match self.kind(id) {
@@ -302,14 +421,14 @@ impl View<'_> {
 
     pub(super) fn target(&self, on: &Resource) -> Target {
         match on {
-            Resource::Node(id) => Target::Node(*id, self.above(*id)),
+            Resource::Node(id) => Target::Node(*id, self.above_home(*id), self.above(*id)),
             Resource::Group(id) => Target::Group(*id),
         }
     }
 
     /// Says if `who` has `permission` on `target` at this point.
     pub(super) fn holds(&self, who: Principal, permission: Permission, target: &Target) -> bool {
-        self.holds_inner(who, permission, target, 0)
+        self.holds_inner(who, permission, permission, target, 0)
     }
 
     /// Says if `who` acts as `as_`: it is `as_`, or `as_` is a group that
@@ -318,7 +437,8 @@ impl View<'_> {
         who == as_
             || match as_ {
                 Principal::Group(g) => {
-                    self.holds_inner(who, Permission::Member, &Target::Group(g), depth + 1)
+                    let member = Permission::Member;
+                    self.holds_inner(who, member, member, &Target::Group(g), depth + 1)
                 }
                 Principal::Identity(d) => match who {
                     Principal::Key(k) => self.vouched(k, d),
@@ -386,10 +506,14 @@ impl View<'_> {
     /// owner in fewer steps.
     const DEPTH: u32 = 12;
 
+    /// [`holds`](Self::holds), where grants on dirs reach a file through
+    /// its other dirs as for `reach` (see `covers`): a giver of `files.read`
+    /// needs `access.give` only as far as reading reaches.
     fn holds_inner(
         &self,
         who: Principal,
         permission: Permission,
+        reach: Permission,
         target: &Target,
         depth: u32,
     ) -> bool {
@@ -411,7 +535,7 @@ impl View<'_> {
         for g in &self.state.gives {
             let given = &g.given;
             if !given.permissions.contains(&permission)
-                || !covers(&given.on, target)
+                || !covers(&given.on, reach, target)
                 || !self.counts(g.at)
                 || !self.acts_as(who, given.to, depth)
                 || self.taken(given.id)
@@ -419,9 +543,14 @@ impl View<'_> {
                 continue;
             }
             // A grant gives only what its giver still has.
-            let giver = self.holds_inner(given.giver, Permission::AccessGive, target, depth + 1)
-                && (given.effect == Effect::Deny
-                    || self.holds_inner(given.giver, permission, target, depth + 1));
+            let giver = self.holds_inner(
+                given.giver,
+                Permission::AccessGive,
+                reach,
+                target,
+                depth + 1,
+            ) && (given.effect == Effect::Deny
+                || self.holds_inner(given.giver, permission, reach, target, depth + 1));
             if giver {
                 match given.effect {
                     Effect::Allow => allowed = true,
@@ -485,6 +614,20 @@ impl View<'_> {
             .collect();
         links.sort();
         links.dedup();
+        let mut memo = BTreeMap::new();
+        let mut full_links: Vec<Id> = (0..self.state.links.len())
+            .filter(|&i| {
+                let l = &self.state.links[i];
+                self.kind(l.child) == Some(FileKind::File)
+                    && kept.contains(&l.dir)
+                    && kept.contains(&l.child)
+                    && self.live(l)
+                    && self.full_link(i, &mut memo)
+            })
+            .map(|i| self.state.links[i].id)
+            .collect();
+        full_links.sort();
+        full_links.dedup();
         let unlinked: Vec<(Id, u64)> = self
             .unlinked()
             .into_iter()
@@ -613,6 +756,7 @@ impl View<'_> {
         Summary {
             files,
             links,
+            full_links,
             unlinked,
             grants,
             groups,
@@ -782,6 +926,15 @@ impl View<'_> {
                                 matches!(a, Act::Unlink { dir: d, child: c } if *d == from && c == child)
                             })
                         };
+                        let links = acts
+                            .iter()
+                            .filter(|a| matches!(a, Act::Link { child: c, .. } if c == child))
+                            .count();
+                        if links > 1 {
+                            return Err(Error::invalid(format!(
+                                "{child} is put in two dirs: a dir is in one dir only"
+                            )));
+                        }
                         if self.links_of(*child).any(|l| !unlinked(l.dir)) {
                             return Err(Error::invalid(format!(
                                 "{child} is in a dir already: a dir is in one dir only"
@@ -804,7 +957,7 @@ impl View<'_> {
                     ..
                 } => {
                     let target = self.target(on);
-                    if let Target::Node(id, _) = &target
+                    if let Target::Node(id, ..) = &target
                         && self.kind(*id).is_none()
                     {
                         return Err(Error::invalid("a grant on a file that is not there".into()));
@@ -917,13 +1070,22 @@ impl View<'_> {
                     if epoch.is_some() {
                         need(Permission::DataCheckpoint, &whole)?;
                     } else {
-                        // With no new epoch, only the data keys of files, for
-                        // more of the dirs they are in.
-                        for (id, _) in rewrap {
-                            if self.kind(*id) != Some(FileKind::File) {
-                                return Err(Error::invalid(
-                                    "wraps the key of a dir again with no new epoch".into(),
-                                ));
+                        // With no new epoch, a key is wrapped again only
+                        // under a dir it is in now: the data key of a file
+                        // for more of the dirs it is in, or a key that was
+                        // wrapped under a dir it was moved out of at the same
+                        // time as a new epoch.
+                        for (id, w) in rewrap {
+                            if self.kind(*id).is_none() || *id == top {
+                                return Err(Error::invalid(format!(
+                                    "wraps the key of {id} again, which is not a file or a dir here"
+                                )));
+                            }
+                            if !self.key_dirs(*id).contains(&w.dir) {
+                                return Err(Error::invalid(format!(
+                                    "wraps the key of {id} under {}, which it is not in",
+                                    w.dir
+                                )));
                             }
                             need(Permission::FilesChange, &self.target(&Resource::Node(*id)))?;
                         }

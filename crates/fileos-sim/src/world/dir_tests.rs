@@ -200,3 +200,141 @@ fn the_key_of_a_dir_opens_what_is_moved_in_and_not_what_is_moved_out_after_a_new
     assert_eq!(world.read_id(chat, space, h), [b"still shared".to_vec()]);
     agree(&world, &[ming, chat], space);
 }
+
+#[test]
+fn a_dir_moved_out_of_a_shared_dir_gets_new_keys() {
+    let mut world = World::default();
+    let (ming, eve) = (world.add(1), world.add(5));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let a = world.mkdir(ming, space, "a").unwrap();
+    let b = world.mkdir(ming, space, "b").unwrap();
+    let x = world.mkdir(ming, space, "a/x").unwrap();
+    world
+        .give(ming, space, eve, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, eve, &[FilesRead], Resource::Node(a))
+        .unwrap();
+    world.connect(ming, eve);
+    world.follow(eve, space);
+    let before = world.put(ming, space, "a/x/before", b"before").unwrap();
+    assert_eq!(world.read_id(eve, space, before), [b"before".to_vec()]);
+    let epoch = world.log(ming, space).unwrap().epoch();
+
+    // X goes out of A, which Eve reads, into B, which she does not. She
+    // holds the key of X in this epoch, so the keys change.
+    world.mv(ming, space, x, b).unwrap();
+    assert_ne!(world.log(ming, space).unwrap().epoch(), epoch);
+    let after = world.put(ming, space, "b/x/after", b"after").unwrap();
+    assert_eq!(world.read_id(ming, space, after), [b"after".to_vec()]);
+    assert_eq!(world.read_id(eve, space, after).len(), 0);
+    // No key of the new file is wrapped in a way her keys open.
+    let s = world.log(eve, space).unwrap();
+    let ring = s.keyring(&[&world.nodes[eve].key]);
+    let v = s.file(after).unwrap().versions[0].clone();
+    assert_eq!(s.data_keys(&ring, after, &v).len(), 0);
+}
+
+#[test]
+fn a_move_at_the_same_time_as_a_new_epoch_is_keyed_under_the_new_dir() {
+    let (mut world, ming, mom, space, _) = family();
+    let top = World::top(space);
+    let (bea, other) = (world.add(4), world.add(9));
+    let _a = world.mkdir(ming, space, "a").unwrap();
+    let b = world.mkdir(ming, space, "b").unwrap();
+    let x = world.mkdir(ming, space, "a/x").unwrap();
+    let f = world.put(ming, space, "a/x/f", b"f").unwrap();
+    world
+        .give(ming, space, bea, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, bea, &[FilesRead], Resource::Node(b))
+        .unwrap();
+    world.connect(ming, bea);
+    world.follow(bea, space);
+    let grant = world
+        .give(
+            ming,
+            space,
+            other,
+            &[DataKeep, FilesRead],
+            Resource::Node(top),
+        )
+        .unwrap();
+    world.connect(ming, other);
+    world.follow(other, space);
+    let epoch = world.log(ming, space).unwrap().epoch();
+
+    // Ming starts a new epoch (X under A), and Mom moves X into B in the
+    // old epoch, at the same time.
+    world.disconnect(ming, mom);
+    world.disconnect(mom, bea);
+    world.take(ming, space, grant).unwrap();
+    let new_epoch = world.log(ming, space).unwrap().epoch();
+    assert_ne!(new_epoch, epoch);
+    world.mv(mom, space, x, b).unwrap();
+    world.connect(ming, mom);
+    world.connect(mom, bea);
+    // No one who read A lost X, so the key of X is wrapped again under B
+    // in the same epoch: no new epoch is needed.
+    assert_eq!(world.log(ming, space).unwrap().epoch(), new_epoch);
+
+    for n in [ming, mom, bea] {
+        let s = world.log(n, space).unwrap();
+        assert_eq!(s.parent(x), Some(b));
+        assert_eq!(s.wrap_gaps(), [], "node {n}: every key is under its dir");
+        assert!(!s.needs_new_epoch(world.time), "node {n}");
+    }
+    // Bea, who reads B, reads what is in X, also what is written now.
+    assert_eq!(world.read_id(bea, space, f), [b"f".to_vec()]);
+    let g = world.put(ming, space, "b/x/g", b"g").unwrap();
+    assert_eq!(world.read_id(bea, space, g), [b"g".to_vec()]);
+    agree(&world, &[ming, mom, bea], space);
+}
+
+#[test]
+fn a_move_out_of_a_shared_dir_at_the_same_time_as_a_new_epoch_gets_new_keys() {
+    let (mut world, ming, mom, space, _) = family();
+    let top = World::top(space);
+    let (ann, other) = (world.add(4), world.add(9));
+    let a = world.mkdir(ming, space, "a").unwrap();
+    let b = world.mkdir(ming, space, "b").unwrap();
+    let x = world.mkdir(ming, space, "a/x").unwrap();
+    world
+        .give(ming, space, ann, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, ann, &[FilesRead], Resource::Node(a))
+        .unwrap();
+    world.connect(ming, ann);
+    world.follow(ann, space);
+    let grant = world
+        .give(
+            ming,
+            space,
+            other,
+            &[DataKeep, FilesRead],
+            Resource::Node(top),
+        )
+        .unwrap();
+    world.connect(ming, other);
+    world.follow(other, space);
+
+    // A new epoch wraps the key of X under A, while Mom moves X into B.
+    world.disconnect(ming, mom);
+    world.disconnect(mom, ann);
+    world.take(ming, space, grant).unwrap();
+    let new_epoch = world.log(ming, space).unwrap().epoch();
+    world.mv(mom, space, x, b).unwrap();
+    world.connect(ming, mom);
+    world.connect(mom, ann);
+
+    // Ann holds the key of X in that epoch, and may not read X now: one
+    // more epoch.
+    assert_ne!(world.log(ming, space).unwrap().epoch(), new_epoch);
+    let g = world.put(ming, space, "b/x/g", b"g").unwrap();
+    assert_eq!(world.read_id(mom, space, g), [b"g".to_vec()]);
+    assert_eq!(world.read_id(ann, space, g).len(), 0);
+    agree(&world, &[ming, mom, ann], space);
+}

@@ -326,7 +326,6 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
 /// Says if `log` has a checkpoint that was made at the same time as the
 /// checkpoint `checkpoint`: neither is in the past of the other.
 fn concurrent_checkpoint(log: &Log, checkpoint: Hash) -> bool {
-    use std::collections::{BTreeMap, BTreeSet};
     let entries = log.entries();
     let by: BTreeMap<Hash, &fileos_dir::Entry> = entries.iter().map(|e| (e.hash(), e)).collect();
     let past = |from: Hash| {

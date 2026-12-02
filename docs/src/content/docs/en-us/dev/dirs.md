@@ -258,7 +258,8 @@ same time is valid, if it was valid where the dir was when it was written.
 These writes are not valid:
 
 - A `Link` of a dir that does not, in the same entry, `Unlink` every live
-  link of that dir (a dir has one parent).
+  link of that dir (a dir has one parent), and an entry with two `Link`s of
+  one dir.
 - A `Link` of a dir that makes a cycle in the tree of its causal past.
 - A `Link` whose child is the top dir of the log.
 - A `Create` or `Change` of a dir with content that is not empty, or a
@@ -290,6 +291,23 @@ pub enum Resource {
   that take effect, **in the tree of the same log**. It does not follow links
   to other logs: those have their own grants.
 - A grant on a **file** covers only that file, in every dir it is in.
+- A file in many dirs has one **home dir**. A grant on a dir covers a file
+  fully only when the dir is the file's home dir or above it. Through the
+  other dirs of the file, a grant on a dir gives only `files.read`. Reading
+  is the same as making a copy, so this gives nothing more; and a person who
+  may only read a file cannot link it into a dir of their own and get the
+  right to change it, or give that right to others.
+- The home dir is chosen as the parent of a dir is: from the live links of
+  the file that can be a home, the first one. A link can be a home when it
+  is the `Create` of the file, or when its entry also takes the file out of
+  its home dir at that point (a move). A `Link` that only puts the file in
+  one more dir is never its home while such a link is live. First means: no
+  other such link is in its causal past; then the lowest act ID. When no link
+  that can be a home is live (the file was taken out of its home), the first
+  live link is the home dir. Checkpoints keep which links can be a home
+  (`Summary.full_links`).
+- A giver of `files.read` needs `access.give` only as far as reading
+  reaches, so a grant on a dir can give reading of files linked into it.
 - A `Give` on a node that is not in this log is not valid.
 - The old bug where the prefix `2026` also matched `2026x/…` goes away,
   because grants no longer match text.
@@ -307,7 +325,8 @@ Permissions for the acts of files:
 | Reading a file                   | `files.read` on the file, and a key for it                      |
 
 `Link` needs `files.read` on the child, so that a link cannot be used to
-get access to a file that the writer cannot read. The node still lets
+get access to a file that the writer cannot read. And a `Link` does not
+change the home dir of a file, so it gives the writer no more than reading. The node still lets
 `files.read` stand in for `files.list` when it lists a dir.
 
 Strong removal, deny wins, giving on only the same or smaller, and taking
@@ -356,10 +375,25 @@ their parent) and the data keys of files (under each dir they are in).
   of the `Link`).
 - When a `Change` gives a file that is in many dirs a new data key, the
   `Change` wraps it under one dir, and a `Keys { epoch: None, rewrap }` act in
-  the same entry wraps it under the others. A rewrap with no epoch is only
-  for files, and needs `files.change` on the file.
-- When a dir has no key in the newest epoch (for example, it was made by a
-  writer who had no key), the node starts a new epoch.
+  the same entry wraps it under the others. A rewrap with no epoch wraps a
+  key only under a dir that the file or dir is in at that point, and needs
+  `files.change` on it.
+- **A key counts only under the dirs a file or dir is in now**: for a dir,
+  a wrap under its parent; for a file, a wrap under each dir it is in (the
+  top dir for one in the trash with no dir). Keyrings follow only these
+  wraps. A move made at the same time as a new epoch can leave the key of a
+  dir in the new epoch only under the dir it left. `Log::wrap_gaps` lists
+  such keys, and a node that holds both keys and may change the file or dir
+  wraps them again under the dir they are in now, with
+  `Keys { epoch: None, rewrap }`.
+- When a dir has no key under its parent in the newest epoch (for example,
+  it was made by a writer who had no key, and no node could wrap it again),
+  the node starts a new epoch.
+- **Moving a file or dir out of a dir can start a new epoch.** When a key of
+  the newest epoch is wrapped under a dir that its file or dir is no longer
+  in, and a device that holds the key of that dir (sealed to it, or under a
+  key sealed to it) may not read the file or dir now, the node starts a new
+  epoch. Else that device could open what is written there from then on.
 
 HPKE recipients, epochs, a new epoch when someone loses access, and
 destroying keys at checkpoints: no change.

@@ -208,6 +208,8 @@ struct State {
     /// From the base: for each file and dir that was taken out of a dir,
     /// the time of the latest entry that did it.
     unlinked: BTreeMap<Id, u64>,
+    /// From the base: the links of files that can be their home dir.
+    full_links: BTreeSet<Id>,
     gives: Vec<Giv>,
     /// (place of the entry, the grant taken back)
     takes: Vec<(usize, Id)>,
@@ -733,6 +735,9 @@ impl Log {
             state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
+            state
+                .full_links
+                .extend(base.snapshot.summary.full_links.iter().copied());
             for (id, owner) in &base.snapshot.summary.groups {
                 state.groups.push((BASE, *id, *owner));
             }
@@ -1257,10 +1262,18 @@ impl Log {
             }
         }
         // The keys of dirs below: each is wrapped under the key of the dir
-        // it is in, in the same epoch.
+        // it is in now, in the same epoch. Wraps under a dir that a dir was
+        // moved out of are not followed.
+        let mut parents: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         let mut under: BTreeMap<(Hash, Id), Vec<(Id, &Wrapped)>> = BTreeMap::new();
         for (at, id, w) in &self.state.wraps {
-            if view.counts(*at) && view.kind(*id) == Some(FileKind::Dir) {
+            if view.counts(*at)
+                && view.kind(*id) == Some(FileKind::Dir)
+                && parents
+                    .entry(*id)
+                    .or_insert_with(|| view.key_dirs(*id))
+                    .contains(&w.dir)
+            {
                 under.entry((w.epoch, w.dir)).or_default().push((*id, w));
             }
         }
@@ -1280,14 +1293,165 @@ impl Log {
         ring
     }
 
-    /// The counted wraps of the key of a file or dir.
+    /// The counted wraps of the key of a file or dir under the dirs it is
+    /// in now.
     fn wraps_of(&self, id: Id) -> impl Iterator<Item = &Wrapped> {
         let view = self.now();
+        let dirs = view.key_dirs(id);
         self.state
             .wraps
             .iter()
-            .filter(move |(at, f, _)| *f == id && view.counts(*at))
+            .filter(move |(at, f, w)| *f == id && view.counts(*at) && dirs.contains(&w.dir))
             .map(|(_, _, w)| w)
+    }
+
+    /// The dirs whose keys the key of a file or dir is wrapped under now:
+    /// for a dir, its parent; for a file, each dir it is in; the top dir for
+    /// one in the trash with no dir.
+    pub fn key_dirs(&self, id: Id) -> Vec<Id> {
+        self.now().key_dirs(id)
+    }
+
+    /// The keys of files and dirs that are not wrapped in the newest epoch
+    /// under a dir they are in now, as (the file or dir, the dir): a dir
+    /// that has a key in the epoch only under a dir it was moved out of at
+    /// the same time, and a file with content that is not under each of its
+    /// dirs. A node that holds both keys wraps them again with
+    /// [`Act::Keys`] (no new epoch). Until then, and for a dir with no key
+    /// at all in the epoch, [`needs_new_epoch`](Self::needs_new_epoch) is
+    /// true for a dir.
+    pub fn wrap_gaps(&self) -> Vec<(Id, Id)> {
+        let Some(epoch) = self.epoch() else {
+            return Vec::new();
+        };
+        let view = self.now();
+        let mut have: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+        for (at, id, w) in &self.state.wraps {
+            if w.epoch == epoch && view.counts(*at) {
+                have.entry(*id).or_default().insert(w.dir);
+            }
+        }
+        for v in &self.state.versions {
+            if let Some(w) = &v.version.key
+                && w.epoch == epoch
+                && view.counts(v.at)
+            {
+                have.entry(v.file).or_default().insert(w.dir);
+            }
+        }
+        let mut out = Vec::new();
+        let ids: Vec<Id> = self.state.kinds.keys().copied().collect();
+        for id in ids {
+            let Some(kind) = view.kind(id) else {
+                continue;
+            };
+            let keyed = have.get(&id);
+            match kind {
+                FileKind::Dir if keyed.is_none() => continue,
+                FileKind::File => {
+                    let sealed = view
+                        .heads(id)
+                        .iter()
+                        .max_by_key(|v| (v.time, v.id))
+                        .is_some_and(|v| v.key.is_some());
+                    if !sealed {
+                        continue;
+                    }
+                }
+                FileKind::Dir => {}
+            }
+            for dir in view.key_dirs(id) {
+                if !keyed.is_some_and(|k| k.contains(&dir)) {
+                    out.push((id, dir));
+                }
+            }
+        }
+        out
+    }
+
+    /// Says if, in the newest epoch, a key is wrapped under a dir that its
+    /// file or dir is no longer in, and a device that holds the key of that
+    /// dir may not read the file or dir now. Then that device could open
+    /// what is written there from now on, so the keys must change.
+    fn moved_out_of_reach(&self, view: &View<'_>, epoch: Hash) -> bool {
+        // The wraps in the epoch, and the keys of versions.
+        let mut wraps: Vec<(Id, Id)> = self
+            .state
+            .wraps
+            .iter()
+            .filter(|(at, _, w)| w.epoch == epoch && view.counts(*at))
+            .map(|(_, id, w)| (*id, w.dir))
+            .collect();
+        wraps.extend(
+            self.state
+                .versions
+                .iter()
+                .filter(|v| view.counts(v.at))
+                .filter_map(|v| {
+                    let w = v.version.key.as_ref()?;
+                    (w.epoch == epoch).then_some((v.file, w.dir))
+                }),
+        );
+        let mut key_dirs: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let moved: Vec<(Id, Id)> = wraps
+            .iter()
+            .copied()
+            .filter(|(id, dir)| {
+                view.kind(*id).is_some()
+                    && !key_dirs
+                        .entry(*id)
+                        .or_insert_with(|| view.key_dirs(*id))
+                        .contains(dir)
+            })
+            .collect();
+        if moved.is_empty() {
+            return false;
+        }
+        // The dir keys a device holds: those sealed to it, and every key
+        // wrapped under them, also under dirs that keys left.
+        let mut below: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        for (id, dir) in &wraps {
+            if view.kind(*id) == Some(FileKind::Dir) {
+                below.entry(*dir).or_default().push(*id);
+            }
+        }
+        let mut devices: BTreeMap<PublicKey, BTreeSet<Id>> = BTreeMap::new();
+        for (at, x) in &self.state.sealed {
+            if !view.counts(*at) {
+                continue;
+            }
+            for r in &x.refs {
+                if let KeyRef::Dir(e, dir) = r
+                    && *e == epoch
+                {
+                    devices.entry(x.to).or_default().insert(*dir);
+                }
+            }
+        }
+        let whole = view.target(&Resource::Node(self.top()));
+        devices.into_iter().any(|(device, sealed)| {
+            let who = Principal::Key(device);
+            if view.holds(who, Permission::DataCheckpoint, &whole) {
+                return false;
+            }
+            let mut held = sealed.clone();
+            let mut todo: Vec<Id> = sealed.into_iter().collect();
+            while let Some(dir) = todo.pop() {
+                for child in below.get(&dir).into_iter().flatten() {
+                    if held.insert(*child) {
+                        todo.push(*child);
+                    }
+                }
+            }
+            moved.iter().any(|(id, dir)| {
+                held.contains(dir)
+                    && !view.holds(
+                        who,
+                        Permission::FilesRead,
+                        &view.target(&Resource::Node(*id)),
+                    )
+            })
+        })
     }
 
     /// The data keys that may open `version` of `file`, with `ring`: from
@@ -1345,6 +1509,21 @@ impl Log {
             return Some(key);
         }
         self.data_keys(ring, child, newest).into_iter().next()
+    }
+
+    /// [`key_of`](Self::key_of), and for a dir also through a wrap under a
+    /// dir it was moved out of at the same time as the epoch began: to wrap
+    /// it again under the dir it is in now.
+    pub fn key_moved(&self, ring: &Keyring, child: Id, epoch: Hash) -> Option<Key> {
+        if let Some(key) = self.key_of(ring, child, epoch) {
+            return Some(key);
+        }
+        let view = self.now();
+        self.state
+            .wraps
+            .iter()
+            .filter(|(at, id, w)| *id == child && w.epoch == epoch && view.counts(*at))
+            .find_map(|(_, _, w)| crypto::unwrap(&ring.dir(epoch, w.dir)?, w))
     }
 
     /// The keys of the principal `who` acts for, as device keys: a key is
@@ -1479,7 +1658,9 @@ impl Log {
 
     /// Says if the keys should change: there is no epoch yet, the epoch is
     /// older than [`EPOCH_MAX_AGE`] at `now`, a dir in the tree has no key
-    /// in the newest epoch (it was made at the same time as the epoch), or
+    /// in the newest epoch (it was made at the same time as the epoch), a
+    /// file or dir was moved out of a dir whose key a device holds that may
+    /// not read it now, or
     /// a device that was given a key of the newest epoch may no longer read
     /// what that key opens. This covers every way a device loses access: a
     /// take-back, a device taken away from an identity, a new signing key
@@ -1493,11 +1674,14 @@ impl Log {
         }
         let view = self.now();
         let top = self.top();
+        // A dir is keyed in the epoch by a wrap under its parent now.
         let keyed: BTreeSet<Id> = self
             .state
             .wraps
             .iter()
-            .filter(|(at, _, w)| w.epoch == epoch && view.counts(*at))
+            .filter(|(at, id, w)| {
+                w.epoch == epoch && view.counts(*at) && view.key_dirs(*id).contains(&w.dir)
+            })
             .map(|(_, id, _)| *id)
             .collect();
         if view
@@ -1506,6 +1690,9 @@ impl Log {
             .into_iter()
             .any(|dir| dir != top && !keyed.contains(&dir))
         {
+            return true;
+        }
+        if self.moved_out_of_reach(&view, epoch) {
             return true;
         }
         let whole = view.target(&Resource::Node(top));
