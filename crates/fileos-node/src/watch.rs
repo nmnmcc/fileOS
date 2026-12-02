@@ -22,6 +22,7 @@ use fileos_runtime::{ChangeKind, FsError, Meta, Watch};
 use fileos_dir::Permission;
 use fileos_dir::work::{self, Kind as EventKind};
 
+use crate::space::Spaces as _;
 use super::{Inner, Node, Shared, ViewMount, grant_text, lock, newest_version};
 
 /// How long to wait before the same changes come again, after the app
@@ -368,13 +369,11 @@ impl Inner {
                 {
                     continue;
                 }
-                let ready = v
-                    .content
-                    .is_none_or(|c| fileos_dir::content::complete(&c, &self.store));
+                let ready = fileos_dir::content::complete(&v.content, &self.store);
                 for path in paths_in(&views, data, space, &v.name) {
                     if any.wants(&path, ChangeKind::Made) {
                         let meta = Meta {
-                            size: v.content.map_or(0, |c| c.size),
+                            size: v.content.size,
                             version: grant_text(v.id),
                             author: v.author.to_string(),
                             time: v.time,

@@ -7,8 +7,9 @@ use std::fmt::{self, Write as _};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
-use fileos_dir::{Act, Id, Principal, Space};
+use fileos_dir::{Act, Id, Principal};
 
+use crate::space::Spaces as _;
 use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
 
 /// Where the identity space is mounted in the home space.
@@ -627,7 +628,10 @@ impl Inner {
                             to: Principal::Key(node),
                             effect: fileos_dir::Effect::Allow,
                             permissions: READ.to_vec(),
-                            on: fileos_dir::Resource::Prefix(String::new()),
+                            on: fileos_dir::Resource::Node(Id {
+                                entry: new,
+                                index: 0,
+                            }),
                         }],
                         changed,
                     )?;
@@ -649,7 +653,7 @@ impl Inner {
             // The nodes that still read the old space learn of the move there,
             // when this node held the old key. Others learn of it from peers.
             if let Some(old) = &old_signing
-                && self.node.space(space).map(Space::owner) == Some(Principal::Key(old.public()))
+                && self.node.space(space).map(|s| s.owner()) == Some(Principal::Key(old.public()))
             {
                 let name = fileos_id::op_path(&op);
                 let _ = self.put_name(
@@ -976,7 +980,7 @@ impl Inner {
         let ours: Vec<(String, Vec<u8>)> = self
             .node
             .space(old)
-            .map(Space::files)
+            .map(|s| s.files())
             .unwrap_or_default()
             .iter()
             .filter_map(|f| Some((f.versions.first()?.name.clone(), self.bytes(old, f)?)))
@@ -988,7 +992,7 @@ impl Inner {
         let theirs: BTreeMap<String, bool> = self
             .node
             .space(target)
-            .map(Space::files)
+            .map(|s| s.files())
             .unwrap_or_default()
             .iter()
             .filter_map(|f| {

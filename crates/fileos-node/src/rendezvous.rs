@@ -135,7 +135,7 @@ impl Inner {
                 if theirs.is_some() && theirs == self.node.identity() {
                     return true;
                 }
-                self.node.spaces().any(|s| {
+                self.node.logs().any(|s| {
                     s.grants().iter().any(|g| {
                         g.given.to == Principal::Key(peer)
                             || theirs.is_some_and(|did| g.given.to == Principal::Identity(did))

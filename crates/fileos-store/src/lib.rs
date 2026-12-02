@@ -27,7 +27,7 @@ use std::io::{self, BufReader, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use fileos_core::{Bytes, Error, Hash, SecretKey, decode, encode};
-use fileos_dir::{Contents, Entry, Snapshot, Space};
+use fileos_dir::{Contents, Entry, Log, Snapshot};
 
 mod cache;
 
@@ -355,7 +355,7 @@ impl Store {
     /// # Errors
     ///
     /// When the log cannot be written.
-    pub fn save_space(&self, space: &Space) -> Result<(), Error> {
+    pub fn save_space(&self, space: &Log) -> Result<(), Error> {
         let _lock = self.lock_logs()?;
         let mut out = Vec::from(LOG_HEADER);
         let base = space.base().map(encode).unwrap_or_default();
@@ -372,7 +372,7 @@ impl Store {
     /// # Errors
     ///
     /// When a file cannot be read, or a complete frame is broken.
-    pub fn load_spaces(&self) -> Result<Vec<Space>, Error> {
+    pub fn load_spaces(&self) -> Result<Vec<Log>, Error> {
         let _lock = self.lock_logs()?;
         let dir = self.dir.join("spaces");
         let mut paths = fs::read_dir(&dir)
@@ -388,9 +388,9 @@ impl Store {
             let (base, entries) = read_log(&bytes).map_err(|e| e.context(path.display()))?;
             let mut entries = entries.into_iter();
             let mut space = if let Some(snapshot) = base {
-                Space::restore_local_snapshot(snapshot)?
+                Log::restore_local_snapshot(snapshot)?
             } else if let Some(genesis) = entries.next() {
-                Space::from_genesis(&genesis)?
+                Log::from_genesis(&genesis)?
             } else {
                 continue;
             };
@@ -622,19 +622,21 @@ fn write_replacement(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use fileos_dir::{Act, Content, Principal};
+    use fileos_dir::{Act, Content, FileKind, Principal};
 
     use super::*;
 
     #[test]
     fn a_cut_log_accepts_new_writes_after_restart() {
         let key = SecretKey::from_seed(&[7; 32]);
-        let (mut space, genesis) = Space::create(Principal::Key(key.public()), &key, 0, 1);
+        let (mut space, genesis) = Log::create(Principal::Key(key.public()), &key, 0, 1);
         let entry = space
             .write(
                 &key,
                 1,
                 vec![Act::Create {
+                    kind: FileKind::File,
+                    dir: space.top(),
                     name: "first".into(),
                     content: Content::of(b"first"),
                     key: None,
@@ -658,12 +660,14 @@ mod tests {
 
             let mut spaces = store.load_spaces().unwrap();
             let restored = &mut spaces[0];
-            assert_eq!(restored.find("first"), []);
+            assert_eq!(restored.lookup("first"), []);
             let next = restored
                 .write(
                     &key,
                     2,
                     vec![Act::Create {
+                        kind: FileKind::File,
+                        dir: restored.top(),
                         name: "next".into(),
                         content: Content::of(b"next"),
                         key: None,
@@ -685,13 +689,15 @@ mod tests {
         let token = store.token().unwrap();
         assert_eq!(store.token().unwrap(), token);
 
-        let (mut space, genesis) = Space::create(Principal::Key(key.public()), &key, 0, 1);
+        let (mut space, genesis) = Log::create(Principal::Key(key.public()), &key, 0, 1);
         store.put_piece(Hash::of(b"hello"), b"hello").unwrap();
         let entry = space
             .write(
                 &key,
                 1,
                 vec![Act::Create {
+                    kind: FileKind::File,
+                    dir: space.top(),
                     name: "a".into(),
                     content: Content::of(b"hello"),
                     key: None,

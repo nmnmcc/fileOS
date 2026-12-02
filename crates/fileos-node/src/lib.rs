@@ -30,8 +30,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_runtime::{ChangeKind, FsError, HttpApp, Manifest, Runtime};
 use fileos_dir::{
-    Act, Content, Contents as _, Effect, Event, File, Id, Msg, Permission, Resource, Retention,
-    Space, Step,
+    Act, Content, Contents as _, Effect, Event, File, FileKind, Id, Log, Msg, Permission, Resource,
+    Retention, Step,
 };
 use fileos_store::Store;
 
@@ -43,7 +43,10 @@ mod identity;
 mod names;
 mod net;
 mod rendezvous;
+mod space;
 mod watch;
+
+use space::{Space, Spaces as _};
 mod work;
 
 #[doc(inline)]
@@ -412,7 +415,7 @@ const MANAGE: [Permission; 6] = [
     Permission::AccessTake,
     Permission::RulesSet,
     Permission::ShareSend,
-    Permission::SpaceCheckpoint,
+    Permission::DataCheckpoint,
 ];
 
 /// Reads permissions: exact names such as `files.read`, or the templates
@@ -468,7 +471,7 @@ impl Node {
         }
         let key = store.key()?;
         let seed = store.seed()?;
-        let (space, genesis) = Space::create(
+        let (space, genesis) = Log::create(
             Principal::Key(key.public()),
             &key,
             (sources.clock)(),
@@ -552,7 +555,7 @@ impl Node {
         for (_, id) in inner.mounts() {
             let _ = inner.node.follow(id);
         }
-        for id in inner.node.spaces().map(Space::id).collect::<Vec<_>>() {
+        for id in inner.node.logs().map(Log::id).collect::<Vec<_>>() {
             inner.note(id, &Mutex::new(VecDeque::new()));
         }
         inner.update_proof(&Mutex::new(VecDeque::new()))?;
@@ -802,7 +805,7 @@ impl Node {
         let mounts = inner.mounts();
         let spaces = inner
             .node
-            .spaces()
+            .logs()
             .map(|s| SpaceStatus {
                 id: s.id(),
                 owner: s.owner(),
@@ -852,14 +855,11 @@ pub fn parse_grant(text: &str) -> Result<Id, Error> {
 /// The newest version of a file that has content: when there are more, the
 /// one made last (by its time, then its ID).
 fn newest(file: &File) -> Option<Content> {
-    newest_version(file).and_then(|v| v.content)
+    newest_version(file).map(|v| v.content)
 }
 
 fn newest_version(file: &File) -> Option<&fileos_dir::Version> {
-    file.versions
-        .iter()
-        .filter(|v| v.content.is_some())
-        .max_by_key(|v| (v.time, v.id))
+    file.versions.iter().max_by_key(|v| (v.time, v.id))
 }
 
 impl Inner {
@@ -1079,7 +1079,8 @@ impl Inner {
     }
 
     /// Puts a file as [`Inner::put_name`] does. With `new`, it is always a
-    /// new file, also when a file has the name already.
+    /// new file, also when a file has the name already. The dirs on the way
+    /// that are not there are made.
     fn put_name_as(
         &mut self,
         author: Option<&SecretKey>,
@@ -1098,31 +1099,86 @@ impl Inner {
         } else {
             s.find(name).into_iter().next()
         };
-        let (content, key, pieces) =
-            self.node
-                .seal(space, name, file.as_ref().map(|f| f.id), data)?;
-        for (hash, bytes) in pieces {
-            self.store.put_piece(hash, &bytes)?;
-        }
-        let act = match file {
-            Some(file) => Act::Change {
-                file: file.id,
-                parents: file.versions.iter().map(|v| v.id).collect(),
-                name: name.to_string(),
-                content: Some(content),
-                key,
-            },
-            None => Act::Create {
-                name: name.to_string(),
-                content,
-                key,
-            },
+        let (dir_path, last) = space::split(name);
+        let last = last.to_string();
+        let acts = match file {
+            Some(file) => {
+                let dirs = s.dirs_of(file.id);
+                let (content, wraps, pieces) =
+                    self.node.seal(space, &dirs, Some(file.id), data)?;
+                for (hash, bytes) in pieces {
+                    self.store.put_piece(hash, &bytes)?;
+                }
+                let mut wraps = wraps.into_iter();
+                let mut acts = vec![Act::Change {
+                    file: file.id,
+                    parents: file.versions.iter().map(|v| v.id).collect(),
+                    name: last,
+                    content,
+                    key: wraps.next(),
+                }];
+                more_wraps(&mut acts, file.id, wraps);
+                acts
+            }
+            None => {
+                let dir = self.mkdir_p(author, space, dir_path, changed)?;
+                let (content, wraps, pieces) = self.node.seal(space, &[dir], None, data)?;
+                for (hash, bytes) in pieces {
+                    self.store.put_piece(hash, &bytes)?;
+                }
+                vec![Act::Create {
+                    kind: FileKind::File,
+                    dir,
+                    name: last,
+                    content,
+                    key: wraps.into_iter().next(),
+                }]
+            }
         };
-        self.write(author, space, vec![act], changed).map(drop)
+        self.write(author, space, acts, changed).map(drop)
+    }
+
+    /// The dir at `path` in `space`, made with the dirs above it when it is
+    /// not there (as `mkdir -p`).
+    fn mkdir_p(
+        &mut self,
+        author: Option<&SecretKey>,
+        space: Hash,
+        path: &str,
+        changed: &Changed,
+    ) -> Result<Id, Error> {
+        let s = self
+            .node
+            .space(space)
+            .ok_or_else(|| Error::unavailable(format!("space {space} is not here yet")))?;
+        let mut dir = s.top();
+        let mut at = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            let s = self.node.space(space).expect("the space was here");
+            if let Some(found) = s.dir(&at) {
+                dir = found;
+                continue;
+            }
+            let key = self.node.new_dir_key(space, dir)?;
+            let act = Act::Create {
+                kind: FileKind::Dir,
+                dir,
+                name: part.to_string(),
+                content: Content::empty(),
+                key,
+            };
+            dir = self.write(author, space, vec![act], changed)?;
+        }
+        Ok(dir)
     }
 
     /// Gives the file `from` in `space` the name `to`, with `data` as its
-    /// content. It keeps its ID.
+    /// content. It keeps its ID. When the dir changes, it is a move: out of
+    /// the old dir and into the new one, in one entry.
     fn rename_name(
         &mut self,
         author: Option<&SecretKey>,
@@ -1141,20 +1197,49 @@ impl Inner {
             .into_iter()
             .next()
             .ok_or_else(|| Error::not_found(format!("{from:?} is not there")))?;
-        // The key of a file is wrapped for its directory, so the content is
-        // sealed again for the new name.
-        let (content, key, pieces) = self.node.seal(space, to, Some(file.id), data)?;
+        let old = s.dir_of_path(file.id, from);
+        let (to_dir, last) = space::split(to);
+        let last = last.to_string();
+        let new = self.mkdir_p(author, space, to_dir, changed)?;
+        let mut acts = Vec::new();
+        let dirs = match old {
+            Some(old) if old != new => {
+                let key = self.node.link_key(space, file.id, new)?;
+                acts.push(Act::Unlink {
+                    dir: old,
+                    child: file.id,
+                });
+                acts.push(Act::Link {
+                    dir: new,
+                    child: file.id,
+                    log: None,
+                    key,
+                });
+                vec![new]
+            }
+            _ => self
+                .node
+                .log(space)
+                .map(|s| s.dirs_of(file.id))
+                .unwrap_or_default(),
+        };
+        let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
         for (hash, bytes) in pieces {
             self.store.put_piece(hash, &bytes)?;
         }
-        let act = Act::Change {
-            file: file.id,
-            parents: file.versions.iter().map(|v| v.id).collect(),
-            name: to.to_string(),
-            content: Some(content),
-            key,
-        };
-        self.write(author, space, vec![act], changed).map(drop)
+        let mut wraps = wraps.into_iter();
+        acts.insert(
+            0,
+            Act::Change {
+                file: file.id,
+                parents: file.versions.iter().map(|v| v.id).collect(),
+                name: last,
+                content,
+                key: wraps.next(),
+            },
+        );
+        more_wraps(&mut acts, file.id, wraps);
+        self.write(author, space, acts, changed).map(drop)
     }
 
     fn append(
@@ -1214,6 +1299,8 @@ impl Inner {
         self.delete_file(author, space, name, &file, changed)
     }
 
+    /// Takes the file at `name` out of its dir. When it was in no other
+    /// dir, it goes to the trash.
     fn delete_file(
         &mut self,
         author: Option<&SecretKey>,
@@ -1222,24 +1309,18 @@ impl Inner {
         file: &File,
         changed: &Changed,
     ) -> Result<(), Error> {
-        let act = Act::Change {
-            file: file.id,
-            parents: file.versions.iter().map(|v| v.id).collect(),
-            name: name.to_string(),
-            content: None,
-            key: None,
+        let s = self
+            .node
+            .space(space)
+            .ok_or_else(|| Error::unavailable(format!("space {space} is not here yet")))?;
+        let dir = s
+            .dir_of_path(file.id, name)
+            .ok_or_else(|| Error::not_found(format!("{name:?} is not there")))?;
+        let act = Act::Unlink {
+            dir,
+            child: file.id,
         };
         self.write(author, space, vec![act], changed).map(drop)
-    }
-
-    /// What a grant on `name` in `space` is on: the file with that name, or
-    /// every name under it.
-    fn resource(s: &Space, name: &str) -> Resource {
-        match s.find(name).first() {
-            Some(file) => Resource::File(file.id),
-            None if name.is_empty() => Resource::Prefix(String::new()),
-            None => Resource::Prefix(format!("{name}/")),
-        }
     }
 
     fn grant(
@@ -1255,7 +1336,12 @@ impl Inner {
             .node
             .space(space)
             .ok_or_else(|| Error::unavailable(format!("space {space} is not here yet")))?;
-        let on = Self::resource(s, &name);
+        // A grant on a path that is not there is on a new dir at that path.
+        let on = if s.find(&name).is_empty() && s.dir(&name).is_none() {
+            Resource::Node(self.mkdir_p(author, space, &name, changed)?)
+        } else {
+            s.resource(&name)
+        };
         self.write(
             author,
             space,
@@ -1280,8 +1366,8 @@ impl Inner {
     }
 
     /// Says if `who` may do `permission` on `name` in `space`.
-    fn may(s: &Space, who: PublicKey, permission: Permission, name: &str) -> bool {
-        let on = Self::resource(s, name);
+    fn may(s: Space<'_>, who: PublicKey, permission: Permission, name: &str) -> bool {
+        let on = s.resource(name);
         s.may(Principal::Key(who), permission, &on)
     }
 
@@ -1344,35 +1430,15 @@ impl Inner {
     }
 
     fn list_in(&self, who: PublicKey, space: Hash, name: &str) -> Result<Vec<String>, FsError> {
-        let path = name;
         let s = self.node.space(space).ok_or(FsError::NotFound)?;
-        let prefix = if name.is_empty() {
-            String::new()
-        } else {
-            format!("{name}/")
-        };
-        if !s.may(
-            Principal::Key(who),
-            Permission::FilesList,
-            &Resource::Prefix(prefix.clone()),
-        ) && !s.may(
-            Principal::Key(who),
-            Permission::FilesRead,
-            &Resource::Prefix(prefix.clone()),
-        ) {
-            return Err(FsError::Denied(format!("{who} may not list {path}")));
+        let dir = Resource::Node(s.nearest_dir(name));
+        // `files.list` on the dir; `files.read` lets one list too, as before.
+        if !s.may(Principal::Key(who), Permission::FilesList, &dir)
+            && !s.may(Principal::Key(who), Permission::FilesRead, &dir)
+        {
+            return Err(FsError::Denied(format!("{who} may not list {name}")));
         }
-        let names: BTreeSet<String> = s
-            .files()
-            .iter()
-            .flat_map(|f| f.versions.iter().map(|v| v.name.clone()))
-            .filter_map(|n| {
-                let rest = n.strip_prefix(&prefix)?;
-                Some(rest.split('/').next()?.to_string())
-            })
-            .filter(|n| !n.is_empty())
-            .collect();
-        Ok(names.into_iter().collect())
+        Ok(s.names_in(name).unwrap_or_default())
     }
 
     /// The requests of apps that wait for the person.
@@ -1420,7 +1486,7 @@ impl Inner {
         let base = s.base().map(|b| b.checkpoint.hash());
         let saved = self.saved.entry(space).or_default();
         if saved.1 != base {
-            self.store.save_space(s)?;
+            self.store.save_space(&s)?;
             *saved = (s.iter().map(fileos_dir::Entry::hash).collect(), base);
             return Ok(());
         }
@@ -1521,7 +1587,7 @@ impl Inner {
                         .copied()
                         .filter(|h| {
                             self.store.has(*h)
-                                && self.node.spaces().any(|s| {
+                                && self.node.logs().any(|s| {
                                     s.contents().iter().any(|c| {
                                         c.hash == *h
                                             && fileos_dir::content::complete(c, &self.store)
@@ -1549,7 +1615,10 @@ impl Inner {
                         }
                     }
                 }
-                Event::Again { space, entries } => {
+                Event::Again {
+                    log: space,
+                    entries,
+                } => {
                     tracing::info!(name: "node.space.rebased", %space, entries, "offline changes were written again");
                     self.log(format!(
                         "{entries} changes made at the same time as a checkpoint of space \
@@ -1749,5 +1818,22 @@ mod tests {
         let names = settle_names(&files);
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
+    }
+}
+
+/// Wraps of the data key of `file` under more dirs it is in, in a `Keys`
+/// act after `acts`.
+fn more_wraps(
+    acts: &mut Vec<Act>,
+    file: Id,
+    wraps: impl Iterator<Item = fileos_dir::crypto::Wrapped>,
+) {
+    let rewrap: Vec<_> = wraps.map(|w| (file, w)).collect();
+    if !rewrap.is_empty() {
+        acts.push(Act::Keys {
+            epoch: None,
+            sealed: Vec::new(),
+            rewrap,
+        });
     }
 }
