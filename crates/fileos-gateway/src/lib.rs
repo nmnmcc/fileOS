@@ -44,7 +44,6 @@
 //! | `GET /v0/requests`                           | Requests of apps for access          |
 //! | `POST /v0/requests/<id>?path=<path>`         | Answer a request with a path         |
 //! | `DELETE /v0/requests/<id>`                   | Say no to a request                  |
-//! | `GET /v0/kv/<app>`                           | An app's cache on this node, as text |
 //! | `POST /v0/dial`                              | Connect to a multiaddr (the body)    |
 //! | `POST /v0/auth/setup`                        | A link to add a passkey (one use)    |
 //! | `GET /v0/apps/<app>/nodes/<kind>`            | The list of nodes for an event       |
@@ -781,14 +780,6 @@ fn route(
             Method::DELETE => node.refuse(id).and_then(|()| ok(String::new())),
             _ => Ok(reply(StatusCode::METHOD_NOT_ALLOWED, "")),
         };
-    }
-    if let Some(app) = path.strip_prefix("/v0/kv/") {
-        let lines: String = node
-            .kv(app)
-            .iter()
-            .map(|(k, v)| format!("{k}\t{}\n", String::from_utf8_lossy(v)))
-            .collect();
-        return ok(lines);
     }
     match (method, path) {
         (&Method::GET, "/v0/status") => ok(node.status().to_string()),

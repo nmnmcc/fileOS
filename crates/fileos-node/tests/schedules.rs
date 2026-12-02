@@ -22,8 +22,8 @@ async fn the_kernel_runs_the_schedules_of_an_app() {
 
     assert_eq!(node.run_schedule(&id, "reindex").await.unwrap(), 200);
     assert_eq!(
-        node.kv("photos")
-            .get("photo:/photos/a.png")
+        node.cache_files("photos")
+            .get("sizes/photos/a.png")
             .map(Vec::as_slice),
         Some(&b"7x9"[..])
     );

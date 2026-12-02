@@ -54,7 +54,8 @@ fn png() -> Vec<u8> {
 /// Says if the photos app indexed `path` on this node. Its index is a
 /// cache on each node, so it shows which node handled the change.
 fn indexed(node: &Node, path: &str) -> bool {
-    node.kv("photos").contains_key(&format!("photo:{path}"))
+    node.cache_files("photos")
+        .contains_key(&format!("sizes{path}"))
 }
 
 fn get(path: &str) -> Fetch {
@@ -132,7 +133,11 @@ async fn done_marks_are_no_events_and_lists_have_only_nodes_of_the_person() {
             Some("chat"),
         )
         .unwrap();
-    laptop.put("/family/a.txt", b"hello").unwrap();
+    // The key of the home space may come a little after the VPS joins.
+    until("the laptop writes in the home space", || {
+        laptop.put("/family/a.txt", b"hello").is_ok()
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let before = home_entries(&laptop);
     tokio::time::sleep(Duration::from_secs(4)).await;

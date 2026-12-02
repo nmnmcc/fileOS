@@ -2,11 +2,11 @@
 
 //! `wasi:filesystem` for apps, on the kernel's files.
 //!
-//! An app gets one preopened directory, `/`: the root of its view. Paths
-//! under it are the same as the paths of `fileos:app/fs`, so
-//! `std::fs::read("/photos/a.jpg")` and `fs::read("/photos/a.jpg")` read the
-//! same file. Every call goes to the [`AppHost`], which checks it against the
-//! grants of the app's key.
+//! An app gets one preopened directory, `/`: the root of its view, so
+//! `std::fs::read("/photos/a.jpg")` reads the file at `/photos/a.jpg` in the
+//! view. Every call goes to the [`AppHost`], which checks it against the
+//! grants of the app's key. The host decides what each path is: on a node,
+//! `/cache` has the app's cache files, which stay on that node.
 //!
 //! - A directory is a prefix of names, as in the kernel. An empty directory
 //!   is not kept: making one only says yes.
@@ -989,9 +989,6 @@ mod tests {
             self.files.lock().unwrap().insert(path.into(), data);
             Ok(())
         }
-        fn append(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), FsError> {
-            unreachable!()
-        }
         fn delete(&self, _: &str, path: &str) -> Result<(), FsError> {
             self.files
                 .lock()
@@ -1018,14 +1015,6 @@ mod tests {
             } else {
                 Ok(())
             }
-        }
-        fn kv_get(&self, _: &str, _: &str) -> Option<Vec<u8>> {
-            None
-        }
-        fn kv_set(&self, _: &str, _: &str, _: Vec<u8>) {}
-        fn kv_delete(&self, _: &str, _: &str) {}
-        fn kv_keys(&self, _: &str, _: &str) -> Vec<String> {
-            Vec::new()
         }
         fn log(&self, _: &str, _: &str) {}
     }

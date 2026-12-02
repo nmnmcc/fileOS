@@ -2,25 +2,24 @@
 
 //! The fileOS photos app.
 //!
-//! It watches `/photos`. For each JPEG or PNG file that changes, it reads the
-//! size of the image from its header and keeps it in the local key-value
-//! store, under `photo:<path>`, as `<width>x<height>`. The changes in
-//! `/photos` come in batches from a named watch, with the content of each
-//! photo, from where the app last got to. The index is on this
-//! node only and can be made again at any time.
+//! It watches `/photos` and `/granted`. For each JPEG or PNG file that
+//! changes, it reads the size of the image from its header and keeps it in
+//! a cache file, `/cache/sizes<path>`, as `<width>x<height>`. The changes
+//! come in batches from its watches, with the content of each photo, from
+//! where the app last got to. The index is on this node only and can be
+//! made again at any time.
 //!
 //! At its own origin, it gives a page with the photos it found, the photos
 //! themselves, and upload into `/photos`.
 //!
-//! It reads and writes the photos with `std::fs`: the kernel gives the app's
-//! view as `wasi:filesystem`, with the same paths as `fileos:app/fs`.
+//! It reads and writes the photos and its cache files with `std::fs`: the
+//! kernel gives the app's view as `wasi:filesystem`.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use fileos_app::app::exports::fileos::app::events::Guest;
 use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
-use fileos_app::app::fileos::app::{access, kv, log};
+use fileos_app::app::fileos::app::{access, log};
 use fileos_app::app::wasi::http::types::{IncomingRequest, ResponseOutparam};
 use fileos_app::http::{Request, Response};
 use fileos_app::watch::Kind;
@@ -38,14 +37,18 @@ impl Http for Photos {
 /// The folder of the photos.
 const ROOT: &str = "/photos";
 
+/// Where the index is: the size of the photo at `<path>` is in the cache
+/// file `/cache/sizes<path>`.
+const SIZES: &str = "/cache/sizes";
+
 fn route(req: &Request) -> Response {
-    // The changes in /photos come in batches, with the content of each
-    // photo, so the app does not read it again.
+    // The changes in /photos and /granted come in batches, with the content
+    // of each photo, so the app does not read it again.
     if let Some(batch) = fileos_app::watch::parse(req) {
         log::info(&format!("{} changes from the watch", batch.changes.len()));
         for change in &batch.changes {
             match (&change.kind, &change.content) {
-                (Kind::Deleted, _) => kv::delete(&format!("photo:{}", change.path)),
+                (Kind::Deleted, _) => forget(&change.path),
                 (_, Some(bytes)) => index_bytes(&change.path, bytes),
                 // Larger than the limit of the watch: read it.
                 (_, None) => index(&change.path),
@@ -161,15 +164,16 @@ fn reindex() -> Response {
 /// All the photos that the index has, with their size.
 fn gallery(req: &Request) -> Response {
     let mut items = String::new();
-    for key in kv::keys("photo:") {
-        let path = key.trim_start_matches("photo:");
-        let size = kv::get(&key).map(|v| String::from_utf8_lossy(&v).into_owned());
+    let mut sizes = Vec::new();
+    indexed(SIZES, &mut sizes);
+    sizes.sort();
+    for (path, size) in sizes {
         let _ = write!(
             items,
             "<figure><img src=\"/photo?path={}\" alt=\"\"><figcaption>{} <small>{}</small></figcaption></figure>",
-            escape(&percent_encode(path)),
-            escape(path),
-            escape(&size.unwrap_or_default())
+            escape(&percent_encode(&path)),
+            escape(&path),
+            escape(&size)
         );
     }
     let who = req.user().map_or_else(
@@ -295,9 +299,26 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-impl Guest for Photos {
-    fn on_change(path: String) {
-        index(&path);
+/// Every photo in the index under `dir`, with its size: the cache files
+/// under `/cache/sizes`, as paths in the view.
+fn indexed(dir: &str, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let at = format!("{dir}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            indexed(&at, out);
+        } else if let Ok(size) = std::fs::read_to_string(&at) {
+            out.push((at[SIZES.len()..].to_string(), size));
+        }
+    }
+}
+
+/// Takes the photo at `path` out of the index.
+fn forget(path: &str) {
+    match std::fs::remove_file(format!("{SIZES}{path}")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::info(&format!("cannot take {path} out of the index: {e}"));
+        }
+        _ => {}
     }
 }
 
@@ -311,9 +332,7 @@ fn index(path: &str) {
     match std::fs::read(path) {
         Ok(bytes) => index_bytes(path, &bytes),
         // The file was deleted.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            kv::delete(&format!("photo:{path}"));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => forget(path),
         Err(e) => log::info(&format!("cannot read {path}: {e}")),
     }
 }
@@ -325,10 +344,10 @@ fn index_bytes(path: &str, bytes: &[u8]) {
         return;
     }
     match image_size(bytes) {
-        Some((w, h)) => {
-            kv::set(&format!("photo:{path}"), format!("{w}x{h}").as_bytes());
-            log::info(&format!("indexed {path}: {w}x{h}"));
-        }
+        Some((w, h)) => match std::fs::write(format!("{SIZES}{path}"), format!("{w}x{h}")) {
+            Ok(()) => log::info(&format!("indexed {path}: {w}x{h}")),
+            Err(e) => log::info(&format!("cannot index {path}: {e}")),
+        },
         None => log::info(&format!("{path} is not an image this app can read")),
     }
 }

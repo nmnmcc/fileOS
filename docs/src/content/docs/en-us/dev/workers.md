@@ -5,8 +5,8 @@ description: Apps belong to an identity and sync with it, are found by the ident
 
 :::note[Status: built in part]
 Built: a new instance for each event and each HTTP request, all the watch
-options (named watches with `include`, `batch` and `since`), schedules,
-`wasi:filesystem`, apps that belong to the identity and sync, lists of nodes
+options (`include`, `batch` and `since`), schedules, `wasi:filesystem`,
+cache files, apps that belong to the identity and sync, lists of nodes
 for each event with fallback and heartbeats, requests sent between nodes, and
 the address `<app>.localhost`. Not built yet: `diff` for CRDT files, and the shared
 domain.
@@ -90,11 +90,11 @@ of browsers.
 
 **There are three kinds of event**:
 
-| Event      | When                                       | Interface                               |
-| ---------- | ------------------------------------------ | --------------------------------------- |
-| `fetch`    | An HTTP request comes for its origin       | `wasi:http/incoming-handler` (standard) |
-| `watch`    | A file or a prefix it watches changes      | `fileos:app/events`                     |
-| `schedule` | A time given in the manifest, as cron does | `fileos:app/events`                     |
+| Event      | When                                       | Interface                                                                   |
+| ---------- | ------------------------------------------ | --------------------------------------------------------------------------- |
+| `fetch`    | An HTTP request comes for its origin       | `wasi:http/incoming-handler` (standard)                                     |
+| `watch`    | A file or a prefix it watches changes      | `wasi:http/incoming-handler`, at `POST /.well-known/fileos/watch/<name>`    |
+| `schedule` | A time given in the manifest, as cron does | `wasi:http/incoming-handler`, at `POST /.well-known/fileos/schedule/<name>` |
 
 Time is not data, so it is not a file: a `schedule` is listed in the manifest,
 as Cloudflare's Cron Triggers are. Every other "event" is a watch on files:
@@ -120,15 +120,13 @@ CouchDB's `_changes` and Kubernetes' watch):
 | `batch`     | How many changes, or how long to wait, before one call                                                 |
 | `since`     | Go on from a position given before                                                                     |
 
-They are in `[[watch]]` in the manifest. `recursive` (on when not given),
-`kinds` and `filter` (patterns with `*` and `?`, on the last part of the
-name) work on every watch. A watch with no `name` calls `on-change` once for
-each path.
-
-A watch with a **`name`** may also have `include`, `limit`, `batch` and
-`since`. Its changes do not come through `on-change` but, as with schedules,
-as a request to the app's own `wasi:http` handler. So it needs nothing new in
-the app interface, and the SDK reads the request (`fileos_app::watch::parse`):
+They are in `[[watch]]` in the manifest. Every watch has a **`name`**, and
+two watches of an app may not have the same name. `recursive` (on when not
+given), `kinds` and `filter` (patterns with `*` and `?`, on the last part of
+the name), `include`, `limit`, `batch` and `since` are optional. As with
+schedules, the changes come as a request to the app's own `wasi:http`
+handler. There is no other way: so a watch needs nothing of its own in the
+app interface, and the SDK reads the request (`fileos_app::watch::parse`):
 
 ```toml
 [[watch]]
@@ -157,7 +155,7 @@ With `content`, `fileos-content: yes` says that the body of the part is the
 content of the file, and `fileos-content: too-large` says that the file is
 larger than the limit, so the app reads it when it needs it.
 
-**The position.** For each named watch, the kernel keeps the version of each
+**The position.** For each watch, the kernel keeps the version of each
 file that the app last heard of. To make a call, it compares the files that
 the watch sees now with the position, and sends what is different, sorted by
 path, at most `changes` at a time (at most 1000), with at most 64 MiB of
@@ -179,11 +177,11 @@ content in one call. So:
   file waits; the other changes come.
 - Calls for one watch never run at the same time, so changes come in order.
 
-The position is node data: it is kept with the app's caches
-(`local/<app>.<name>.watch`), and its size grows with the number of files the
-watch sees, not with time. When an app starts, the positions of watches that
-its manifest no longer has are deleted. Like other change events, the changes are sent by
-the first online node of the list of nodes for `change` of the app. Each node
+The position is node data, in the file `local/<app>.<name>.watch` of the
+node, and its size grows with the number of files the watch sees, not with
+time. When an app starts, the positions of watches that its manifest no
+longer has are deleted. The changes are sent by the first online node of the
+list of nodes for `change` of the app. Each node
 keeps its own position, so a node that takes over sends what it has not sent
 yet: a change may come two times, but none is missed. `diff` comes with CRDT
 files.
@@ -204,7 +202,7 @@ directories as their view (see [The model](../access/#what-an-app-sees)).
   of a conflict, and asking for links.
 
 Built today: the kernel gives one preopened directory, `/`, which is the
-root of the app's view, with the same paths as `fileos:app/fs`. Every call
+root of the app's view; `/cache` in it has the app's cache files. Every call
 goes through the same checks with the app's key; when a file is opened for
 writing, the kernel also checks the permission and that the node has the key
 to write there, so the app hears "no" early. A file is written when the app
@@ -214,7 +212,8 @@ ID and needs the permission to delete the old name. An open file is kept in
 memory while it is open; the open files of one instance keep at most the
 memory of one instance, all together. Reading and writing in chunks, with no
 full copy, comes later. There are no links, and times come from the kernel. Apps are
-built for `wasm32-wasip2`, so `std::fs` works; the photos app uses it.
+built for `wasm32-wasip2`, so `std::fs` works; it is the only way for apps
+to use files, and the photos and chat apps use it.
 
 ### Schedules
 
@@ -251,8 +250,9 @@ gives `ui/`.
 - **An app's data is files** (see [Data](../data/)):
   - data to keep is under its private root (really `/appdata/<app>/`), synced,
     merged, with versions;
-  - derived data (indexes, thumbnails) is cache files on each node, which the
-    kernel may delete at any time;
+  - derived data (indexes, thumbnails) is cache files on each node, under
+    `/cache` in its view, which the kernel may delete at any time (see
+    [Writing apps](../apps/));
   - data that many people edit at the same time is a file whose content is a
     CRDT, which the kernel merges.
 

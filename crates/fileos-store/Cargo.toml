@@ -2,7 +2,7 @@
 
 [package]
 name = "fileos-store"
-description = "fileOS on disk: the node key, content, space logs and local key-value stores"
+description = "fileOS on disk: the node key, content, space logs, node data and the cache files of apps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

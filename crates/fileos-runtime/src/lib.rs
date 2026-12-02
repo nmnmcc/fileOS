@@ -5,15 +5,13 @@
 //! - A [`Bundle`] is an `.app` folder: a `manifest.toml`, components in `bin/`
 //!   and other files. It can come from a directory on disk or from a fileOS
 //!   folder.
-//! - An [`AppInstance`] runs an app component. Every call it makes goes to an
-//!   [`AppHost`], which checks it against the grants of the app's key. Each
-//!   call into an app has limits on fuel and memory.
 //! - An [`HttpApp`] gives an app the HTTP requests for its origin, with
 //!   `wasi:http`. Each request gets a new instance, with limits on fuel,
 //!   memory and time. Apps get no sockets and no HTTP requests of their own.
+//!   The changes of watches and the times of schedules come as requests too.
 //! - Apps see their view as standard `wasi:filesystem`, with one preopened
-//!   directory, `/` (see the `files` module). Every call goes to the
-//!   [`AppHost`], as the calls of `fileos:app/fs` do.
+//!   directory, `/` (see the `files` module). Every call goes to an
+//!   [`AppHost`], which checks it against the grants of the app's key.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,7 +20,7 @@ use std::sync::Arc;
 use fileos_core::{Error, Hash};
 use serde::Deserialize;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
@@ -52,10 +50,6 @@ mod bindings {
         });
     }
 }
-
-use bindings::app::fileos::app::{
-    access as wit_access, fs as wit_fs, kv as wit_kv, log as wit_log,
-};
 
 /// Fuel for one call into an app.
 const APP_FUEL: u64 = 2_000_000_000;
@@ -94,10 +88,9 @@ pub enum ChangeKind {
 
 /// A path that an app watches, with options, as `fs.watch` and inotify have.
 ///
-/// A watch with no `name` calls `fileos:app/events.on-change` once for each
-/// changed path. A watch with a `name` sends its changes in batches to the
-/// app's own `wasi:http` handler (see [`watch`]): only such a watch may have
-/// `include`, `limit`, `batch` and `since`.
+/// Every watch has a `name`. It sends its changes in batches to the app's
+/// own `wasi:http` handler, at `POST /.well-known/fileos/watch/<name>` (see
+/// [`watch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Watch {
     pub path: String,
@@ -113,8 +106,7 @@ pub struct Watch {
     pub kinds: Vec<ChangeKind>,
     /// The name of the watch: its changes go to
     /// `POST /.well-known/fileos/watch/<name>`.
-    #[serde(default)]
-    pub name: Option<String>,
+    pub name: String,
     /// What comes with each change. `none` when not given.
     #[serde(default)]
     pub include: Option<watch::Include>,
@@ -265,6 +257,22 @@ pub struct Manifest {
     pub receives: Vec<Receive>,
 }
 
+impl Manifest {
+    /// The names of the watches that a change at `path` may touch. Their
+    /// kinds are checked when the changes are sent.
+    pub fn watches_at(&self, path: &str) -> Vec<String> {
+        self.watch
+            .iter()
+            .filter(|w| {
+                [ChangeKind::Made, ChangeKind::Changed, ChangeKind::Deleted]
+                    .into_iter()
+                    .any(|k| w.wants(path, k))
+            })
+            .map(|w| w.name.clone())
+            .collect()
+    }
+}
+
 /// The WIT version this runtime gives.
 pub const WIT_VERSION: &str = "fileos:app@0.1.0";
 
@@ -304,10 +312,11 @@ impl Bundle {
         let mut names = std::collections::BTreeSet::new();
         for w in &manifest.watch {
             w.check()?;
-            if let Some(name) = &w.name
-                && !names.insert(name)
-            {
-                return Err(Error::invalid(format!("two watches are named {name:?}")));
+            if !names.insert(&w.name) {
+                return Err(Error::invalid(format!(
+                    "two watches are named {:?}",
+                    w.name
+                )));
             }
         }
         for schedule in &manifest.schedule {
@@ -427,30 +436,6 @@ impl Runtime {
         }
         Component::new(&self.engine, bundle.main()).map_err(wasm_error)
     }
-
-    /// Starts an app. Its calls go to `host`.
-    ///
-    /// # Errors
-    ///
-    /// When the bundle is not an app, or its component does not start.
-    pub fn app(&self, bundle: &Bundle, host: Host) -> Result<AppInstance, Error> {
-        let component = self.component(bundle, Kind::App)?;
-        let mut linker = Linker::new(&self.engine);
-        add_fileos_to_linker(&mut linker)?;
-        wasmtime_wasi_http::p2::add_to_linker_sync(&mut linker).map_err(wasm_error)?;
-        let pre =
-            bindings::app::AppPre::new(linker.instantiate_pre(&component).map_err(wasm_error)?)
-                .map_err(wasm_error)?;
-        let app = AppInstance {
-            manifest: bundle.manifest.clone(),
-            host,
-            host_workers: Arc::clone(&self.host_workers),
-            pre,
-        };
-        // Start it once now, so a broken app is found at install.
-        app.instance()?;
-        Ok(app)
-    }
 }
 
 fn wasm_error(e: wasmtime::Error) -> Error {
@@ -549,10 +534,6 @@ pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// See [`FsError`].
-    fn append(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError>;
-    /// # Errors
-    ///
-    /// See [`FsError`].
     fn delete(&self, app: &str, path: &str) -> Result<(), FsError>;
     /// # Errors
     ///
@@ -604,10 +585,6 @@ pub trait AppHost: Send + Sync {
         self.write(app, to, bytes)?;
         self.delete(app, from)
     }
-    fn kv_get(&self, app: &str, key: &str) -> Option<Vec<u8>>;
-    fn kv_set(&self, app: &str, key: &str, value: Vec<u8>);
-    fn kv_delete(&self, app: &str, key: &str);
-    fn kv_keys(&self, app: &str, prefix: &str) -> Vec<String>;
     fn log(&self, app: &str, message: &str);
     /// Files a request of the app for access, for the person to answer.
     /// Gives its ID.
@@ -745,16 +722,6 @@ impl WasiHttpView for AppCtx {
     }
 }
 
-/// Adds the fileOS interfaces of the `app` world to a linker.
-fn add_fileos_to_linker(linker: &mut Linker<AppCtx>) -> Result<(), Error> {
-    use bindings::app::fileos::app;
-    app::fs::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    app::kv::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    app::log::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    app::access::add_to_linker::<AppCtx, HasSelf<AppCtx>>(linker, |c| c).map_err(wasm_error)?;
-    add_wasi_to_linker(linker)
-}
-
 /// Adds the WASI interfaces that `wasi:http` does not add: files, and what
 /// the standard library of a language needs.
 fn add_wasi_to_linker(linker: &mut Linker<AppCtx>) -> Result<(), Error> {
@@ -777,171 +744,4 @@ fn add_wasi_to_linker(linker: &mut Linker<AppCtx>) -> Result<(), Error> {
     random::insecure_seed::add_to_linker::<AppCtx, WasiRandom>(l, |c| c.wasi.random())
         .map_err(wasm_error)?;
     Ok(())
-}
-
-fn to_wit(e: FsError) -> wit_fs::Error {
-    match e {
-        FsError::Denied(m) => wit_fs::Error::Denied(m),
-        FsError::NotFound => wit_fs::Error::NotFound,
-        FsError::Invalid(m) | FsError::Unavailable(m) => wit_fs::Error::Invalid(m),
-    }
-}
-
-impl wit_fs::Host for AppCtx {
-    fn read(&mut self, path: String) -> Result<Vec<u8>, wit_fs::Error> {
-        self.host.0.read(&self.app, &path).map_err(to_wit)
-    }
-
-    fn write(&mut self, path: String, data: Vec<u8>) -> Result<(), wit_fs::Error> {
-        self.host.0.write(&self.app, &path, data).map_err(to_wit)
-    }
-
-    fn append(&mut self, path: String, data: Vec<u8>) -> Result<(), wit_fs::Error> {
-        self.host.0.append(&self.app, &path, data).map_err(to_wit)
-    }
-
-    fn delete(&mut self, path: String) -> Result<(), wit_fs::Error> {
-        self.host.0.delete(&self.app, &path).map_err(to_wit)
-    }
-
-    fn list_dir(&mut self, path: String) -> Result<Vec<String>, wit_fs::Error> {
-        self.host.0.list(&self.app, &path).map_err(to_wit)
-    }
-}
-
-impl wit_access::Host for AppCtx {
-    fn ask(&mut self, purpose: String, permissions: String) -> Result<String, String> {
-        self.host.0.ask(&self.app, &purpose, &permissions)
-    }
-
-    fn share(&mut self, path: String) -> Result<String, String> {
-        self.host.0.share(&self.app, &path)
-    }
-}
-
-impl wit_kv::Host for AppCtx {
-    fn get(&mut self, key: String) -> Option<Vec<u8>> {
-        self.host.0.kv_get(&self.app, &key)
-    }
-
-    fn set(&mut self, key: String, value: Vec<u8>) {
-        self.host.0.kv_set(&self.app, &key, value);
-    }
-
-    fn delete(&mut self, key: String) {
-        self.host.0.kv_delete(&self.app, &key);
-    }
-
-    fn keys(&mut self, prefix: String) -> Vec<String> {
-        self.host.0.kv_keys(&self.app, &prefix)
-    }
-}
-
-impl wit_log::Host for AppCtx {
-    fn info(&mut self, message: String) {
-        self.host.0.log(&self.app, &message);
-    }
-}
-
-/// An app, ready for events.
-///
-/// It is a worker: each event gets a new instance, with its own limits, and
-/// nothing stays in memory between events. Data that must stay goes into
-/// files, or into the app's cache.
-pub struct AppInstance {
-    manifest: Manifest,
-    host: Host,
-    host_workers: Arc<tokio::sync::Semaphore>,
-    pre: bindings::app::AppPre<AppCtx>,
-}
-
-impl std::fmt::Debug for AppInstance {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AppInstance({})", self.manifest.id)
-    }
-}
-
-impl AppInstance {
-    pub fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
-    /// Says if the app watches `path` (for any kind of change, with any
-    /// watch).
-    pub fn watches(&self, path: &str) -> bool {
-        [ChangeKind::Made, ChangeKind::Changed, ChangeKind::Deleted]
-            .into_iter()
-            .any(|k| self.manifest.watch.iter().any(|w| w.wants(path, k)))
-    }
-
-    /// Says if one of the app's watches with no name wants to hear of
-    /// `kind` at `path` through `on-change`.
-    pub fn wants(&self, path: &str, kind: ChangeKind) -> bool {
-        self.manifest
-            .watch
-            .iter()
-            .any(|w| w.name.is_none() && w.wants(path, kind))
-    }
-
-    /// The names of the app's named watches that a change at `path` may
-    /// touch. Their kinds are checked when the changes are sent.
-    pub fn named_watches(&self, path: &str) -> Vec<String> {
-        self.manifest
-            .watch
-            .iter()
-            .filter(|w| {
-                [ChangeKind::Made, ChangeKind::Changed, ChangeKind::Deleted]
-                    .into_iter()
-                    .any(|k| w.wants(path, k))
-            })
-            .filter_map(|w| w.name.clone())
-            .collect()
-    }
-
-    /// Tells the app that a path changed.
-    ///
-    /// # Errors
-    ///
-    /// When the app traps or runs out of fuel or memory.
-    pub fn on_change(&mut self, path: &str) -> Result<(), Error> {
-        self.outside_tokio(|this| {
-            let (mut store, app) = this.instance()?;
-            app.fileos_app_events()
-                .call_on_change(&mut store, path)
-                .map_err(wasm_error)
-        })
-    }
-
-    /// Runs a call into the app. The sync calls of WASI streams wait on a
-    /// Tokio runtime of their own, which may not start inside another one:
-    /// so inside a runtime, the call runs on a thread of its own.
-    fn outside_tokio<T: Send>(
-        &self,
-        call: impl FnOnce(&Self) -> Result<T, Error> + Send,
-    ) -> Result<T, Error> {
-        if tokio::runtime::Handle::try_current().is_err() {
-            return call(self);
-        }
-        std::thread::scope(|s| {
-            s.spawn(|| call(self))
-                .join()
-                .unwrap_or_else(|_| Err(Error::internal("the call into the app panicked".into())))
-        })
-    }
-
-    /// A new instance, with its own store and limits.
-    fn instance(&self) -> Result<(Store<AppCtx>, bindings::app::App), Error> {
-        let mut store = Store::new(
-            self.pre.engine(),
-            AppCtx::new(
-                &self.manifest.id,
-                self.host.clone(),
-                Arc::clone(&self.host_workers),
-            ),
-        );
-        store.limiter(|ctx| &mut ctx.limits);
-        store.set_fuel(APP_FUEL).map_err(wasm_error)?;
-        let app = self.pre.instantiate(&mut store).map_err(wasm_error)?;
-        Ok((store, app))
-    }
 }

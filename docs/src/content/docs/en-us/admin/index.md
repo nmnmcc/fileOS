@@ -96,7 +96,9 @@ identity-*.key    the keys of an identity, on the node that holds them
 home              the ID of the home space
 content/          content: chunks and lists of chunks, by their hash
 spaces/*.log      the snapshot at the last checkpoint and the signed entries of each space
-local/*.kv        the cache each app keeps on this node only
+local/*.cbor      small files of data of this node
+local/*.watch     where each watch of an app got to
+local/cache/      the cache files of each app, on this node only
 gateway.token     the token for the gateway
 ```
 

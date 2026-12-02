@@ -280,8 +280,10 @@ data is right, it only takes more space for a time. A checkpoint says:
   others. Last, it tells the person. Content that the person has now is never
   deleted by the kernel.
 - An app's data to keep is files in the home space; its derived data is cache
-  files on each node. Cache files count against the budget and can be deleted
-  at any time.
+  files on each node (`/cache` in its view). Cache files count against the
+  budget and can be deleted at any time: each app has a cache budget on each
+  node (256 MiB by default), and when it is full the files used least
+  recently go first.
 
 ## Encryption
 

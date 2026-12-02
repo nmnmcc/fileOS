@@ -4,7 +4,7 @@ description: App 属于身份并随身份同步，按身份寻址，作为事件
 ---
 
 :::note[状态：部分已实现]
-已实现：每个事件、每个 HTTP 请求一个新实例，全部监听选项（带 `include`、`batch` 和 `since` 的命名 watch），定时任务，`wasi:filesystem`，属于身份并同步的 App，每个事件的节点列表（带接替和心跳），节点之间转发请求，以及 `<app>.localhost` 地址。还没有实现：CRDT 文件的 `diff`，以及共享域名。
+已实现：每个事件、每个 HTTP 请求一个新实例，全部监听选项（`include`、`batch` 和 `since`），定时任务，`wasi:filesystem`，缓存文件，属于身份并同步的 App，每个事件的节点列表（带接替和心跳），节点之间转发请求，以及 `<app>.localhost` 地址。还没有实现：CRDT 文件的 `diff`，以及共享域名。
 :::
 
 ## App 属于身份，而不是节点
@@ -34,11 +34,11 @@ App 不会一直运行。它被一个事件唤醒，完成工作，然后停止�
 
 **有三种事件**：
 
-| 事件       | 什么时候                         | 接口                                 |
-| ---------- | -------------------------------- | ------------------------------------ |
-| `fetch`    | 有发给它的 origin 的 HTTP 请求   | `wasi:http/incoming-handler`（标准） |
-| `watch`    | 它监听的文件或前缀发生变化       | `fileos:app/events`                  |
-| `schedule` | manifest 中写明的时间，类似 cron | `fileos:app/events`                  |
+| 事件       | 什么时候                         | 接口                                                                          |
+| ---------- | -------------------------------- | ----------------------------------------------------------------------------- |
+| `fetch`    | 有发给它的 origin 的 HTTP 请求   | `wasi:http/incoming-handler`（标准）                                          |
+| `watch`    | 它监听的文件或前缀发生变化       | `wasi:http/incoming-handler`，发到 `POST /.well-known/fileos/watch/<name>`    |
+| `schedule` | manifest 中写明的时间，类似 cron | `wasi:http/incoming-handler`，发到 `POST /.well-known/fileos/schedule/<name>` |
 
 时间不是数据，所以它不是文件：`schedule` 写在 manifest 里，就像 Cloudflare 的 Cron Triggers。其他所有 “事件” 都是对文件的监听：
 
@@ -61,9 +61,9 @@ App 不会一直运行。它被一个事件唤醒，完成工作，然后停止�
 | `batch`     | 攒多少个变化、或等多久，再调用一次                                                                       |
 | `since`     | 从之前给出的位置继续                                                                                     |
 
-它们写在 manifest 的 `[[watch]]` 中。`recursive`（不写时为开）、`kinds` 和 `filter`（用 `*` 和 `?` 的模式，匹配名字的最后一部分）对每个 watch 都有效。没有 `name` 的 watch 对每个路径调用一次 `on-change`。
+它们写在 manifest 的 `[[watch]]` 中。每个 watch 都有一个 **`name`**，一个 App 的两个 watch 不能同名。`recursive`（不写时为开）、`kinds` 和 `filter`（用 `*` 和 `?` 的模式，匹配名字的最后一部分）、`include`、`limit`、`batch` 和 `since` 都可以不写。
 
-有 **`name`** 的 watch 还可以有 `include`、`limit`、`batch` 和 `since`。它的变化不经过 `on-change`，而是和定时任务一样，作为一个请求发给 App 自己的 `wasi:http` 处理函数。所以 App 接口不需要新增任何东西，SDK 负责读这个请求（`fileos_app::watch::parse`）：
+和定时任务一样，变化作为一个请求发给 App 自己的 `wasi:http` 处理函数。没有别的方式：所以 watch 在 App 接口里不需要自己的东西，SDK 负责读这个请求（`fileos_app::watch::parse`）：
 
 ```toml
 [[watch]]
@@ -86,7 +86,7 @@ content-type: multipart/mixed; boundary=<boundary>
 
 请求体是 `multipart/mixed`（RFC 2046），每个变化一个部分。每个部分有 `fileos-path`（带 `%` 转义）和 `fileos-change`（`made`、`changed` 或 `deleted`）两个头。带 `meta` 或 `content` 时，还有 `fileos-size`、`fileos-version`、`fileos-author` 和 `fileos-time`。带 `content` 时，`fileos-content: yes` 表示这个部分的内容就是文件的内容；`fileos-content: too-large` 表示文件超过了上限，App 需要时自己去读。
 
-**位置。** 对每个命名 watch，内核记下 App 上次知道的每个文件的版本。调用时，内核把 watch 现在看到的文件和这个位置比较，按路径排序，把不同的部分发出去，每次最多 `changes` 个（最多 1000 个），一次调用里的内容最多 64 MiB。所以：
+**位置。** 对每个 watch，内核记下 App 上次知道的每个文件的版本。调用时，内核把 watch 现在看到的文件和这个位置比较，按路径排序，把不同的部分发出去，每次最多 `changes` 个（最多 1000 个），一次调用里的内容最多 64 MiB。所以：
 
 - 每次调用收到一批变化和一个新的位置。App 回答的状态码小于 400 时，位置向前推进；否则过一小段时间，同一批变化会再送一次（至少一次）。连续失败时，每次等待的时间加倍，从 10 秒到最多 10 分钟。
 - 短时间内对一个文件的多次修改作为一次变化送来。有 `wait` 时，内核在一次变化之后等这么久，看还有没有别的变化，再调用。
@@ -94,7 +94,7 @@ content-type: multipart/mixed; boundary=<boundary>
 - 带 `include = "content"` 时，一个文件的内容还没有全部到达节点，它的变化就等内容到齐再送，这样 App 能拿到它要的东西。只有这个文件等待，其他变化照常送来。
 - 同一个 watch 的调用不会同时进行，所以变化按顺序到达。
 
-位置是节点数据：它和 App 的缓存放在一起（`local/<app>.<name>.watch`），大小随 watch 看到的文件数增长，不随时间增长。App 启动时，manifest 里已经没有的 watch 的位置会被删除。和其他变化事件一样，变化由这个 App 的 `change` 节点列表中第一个在线的节点发送。每个节点保存自己的位置，所以接替的节点会发送它还没有发送过的变化：一个变化可能来两次，但不会漏掉。`diff` 和 CRDT 文件一起实现。
+位置是节点数据，在节点的文件 `local/<app>.<name>.watch` 里，大小随 watch 看到的文件数增长，不随时间增长。App 启动时，manifest 里已经没有的 watch 的位置会被删除。变化由这个 App 的 `change` 节点列表中第一个在线的节点发送。每个节点保存自己的位置，所以接替的节点会发送它还没有发送过的变化：一个变化可能来两次，但不会漏掉。`diff` 和 CRDT 文件一起实现。
 
 ### 文件：`wasi:filesystem`
 
@@ -104,7 +104,7 @@ App 使用 WASI 0.2 标准的 `wasi:filesystem`，WASI 的预打开目录就是�
 - **写入会产生一个新版本**，和浏览器 File System Access API 的 `createWritable` 一样：App 可以在任意位置写入，没有改动的块和旧版本共享；文件关闭或同步时，新版本立即整体取代旧版本。在那之前，别人看到的仍然是旧版本。
 - fileOS 只增加 WASI 没有的部分：watch、旧版本、冲突的多个版本，以及申请链接。
 
-目前已实现：内核给出一个预打开目录 `/`，它就是 App 视图的根，路径和 `fileos:app/fs` 相同。每个调用都用 App 的密钥做同样的检查；以写方式打开文件时，内核也会检查权限，以及节点有没有在那里写的密钥，让 App 早点听到“不行”。文件在 App 关闭或同步它时写入；如果实例先停止了，就不写入。目录是名字的前缀，所以空目录不会保存。重命名保留文件的 ID，并且需要删除旧名字的权限。打开的文件在打开期间放在内存里；一个实例所有打开的文件加起来，最多占一个实例的内存大小。分块读写、不保留整份副本，以后再做。没有链接，时间由内核给出。App 编译成 `wasm32-wasip2`，所以 `std::fs` 可以用；photos App 就在用它。
+目前已实现：内核给出一个预打开目录 `/`，它就是 App 视图的根；其中的 `/cache` 是 App 的缓存文件。每个调用都用 App 的密钥做同样的检查；以写方式打开文件时，内核也会检查权限，以及节点有没有在那里写的密钥，让 App 早点听到“不行”。文件在 App 关闭或同步它时写入；如果实例先停止了，就不写入。目录是名字的前缀，所以空目录不会保存。重命名保留文件的 ID，并且需要删除旧名字的权限。打开的文件在打开期间放在内存里；一个实例所有打开的文件加起来，最多占一个实例的内存大小。分块读写、不保留整份副本，以后再做。没有链接，时间由内核给出。App 编译成 `wasm32-wasip2`，所以 `std::fs` 可以用；这是 App 使用文件的唯一方式，photos 和 chat 两个 App 都在用它。
 
 ### 定时任务
 
@@ -126,7 +126,7 @@ every = "1d"        # s、m、h 或 d；最短一分钟
 - **App 的界面（`ui/`）由内核直接提供**，作为按哈希命名的文件，浏览器可以长期缓存。这些请求不会运行 App，所以大多数请求根本不运行 WebAssembly。
 - **App 的数据就是文件**（见[数据](../data/)）：
   - 需要保留的数据放在它的私有根目录下（实际是 `/appdata/<app>/`），会同步、合并、有版本；
-  - 派生的数据（索引、缩略图）是每个节点上的缓存文件，内核可以随时删除；
+  - 派生的数据（索引、缩略图）是每个节点上的缓存文件，在它视图的 `/cache` 下，内核可以随时删除（见[编写 App](../apps/)）；
   - 多人同时编辑的数据是内容为 CRDT 的文件，由内核合并。
 
 ## 事件在哪里处理

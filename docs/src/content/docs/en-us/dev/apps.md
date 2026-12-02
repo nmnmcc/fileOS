@@ -20,20 +20,21 @@ An app is a component of the `app` world.
 
 | The core gives (imports)  | What it does                                                                                         |
 | ------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `fs`                      | `read`, `write`, `append`, `delete`, `list-dir`, on node paths                                       |
-| `kv`                      | A cache on this node only, for indexes that can be made again                                        |
+| `wasi:filesystem`         | The app's view as standard files: one preopened directory, `/`; cache files under `/cache`           |
 | `log`                     | Messages for the node's status and log                                                               |
 | `wasi:clocks/wall-clock`  | The time, for names that sort by time                                                                |
 | `access`                  | `ask`: ask the person for a file or folder, through the picker; `share`: offer a file to another app |
-| `wasi:filesystem`         | The app's view as standard files: one preopened directory, `/`, with the same paths as `fs`          |
 | `wasi:cli`, `wasi:random` | What the standard library needs: no arguments, no environment, standard streams that go nowhere      |
 
-| The app gives (exports)             | When the core calls it                                                                 |
-| ----------------------------------- | -------------------------------------------------------------------------------------- |
-| `events.on-change`                  | A path that a watch with no name sees has changed                                      |
-| `wasi:http/incoming-handler.handle` | An HTTP request for the app's origin came in; a schedule; the changes of a named watch |
+| The app gives (exports)             | When the core calls it                                                           |
+| ----------------------------------- | -------------------------------------------------------------------------------- |
+| `wasi:http/incoming-handler.handle` | An HTTP request for the app's origin came in; a schedule; the changes of a watch |
 
-Every call to `fs` is made with the **app's own key**, which the node makes
+There is one way to do each thing: files through `wasi:filesystem`, and
+every event (a request, a schedule, the changes of a watch) as an HTTP
+request.
+
+Every file call is made with the **app's own key**, which the node makes
 from its own key. Each call into an app has limits on fuel and memory.
 
 **Paths are in the app's view**, not on the node:
@@ -44,9 +45,10 @@ from its own key. Each call into an app has limits on fuel and memory.
   `/granted/<handle>/`, or at a name the person picks. The person can also
   point a name at another place: the app's `/photos` can be the space at
   `/pictures`. The app never sees where a mount really is.
+- `/cache` has the app's **cache files** (see below).
 - Every other path is in the app's **private data**: a space that the app's
   key owns, which no other app and no person can read unless given.
-- `on-change` gives paths in the view too.
+- Watches give paths in the view too.
 
 The kernel checks every call against the grants of the app's key in the
 space that the path stands for.
@@ -57,23 +59,37 @@ Keep data in files, and keep records in small files: a chat is a directory
 with one file for each message, named so that the names sort by time and
 never meet (the chat app uses the time and a hash). Two people can then write
 at the same time on different nodes, and nothing is lost. When two nodes
-change the same file at the same time, both versions are kept; `read` gives
+change the same file at the same time, both versions are kept; a read gives
 the newest. See [Data in apps](../app-data/).
 
-A small app, with the Rust SDK in `apps/fileos-app`:
+A small app, with the Rust SDK in `apps/fileos-app`. Its watch `sizes` sends
+the changes in `/photos`, and it keeps the size of each file in a cache file:
 
 ```rust
-use fileos_app::app::exports::fileos::app::events::Guest;
-use fileos_app::app::fileos::app::{fs, kv};
+use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
+use fileos_app::app::wasi::http::types::{IncomingRequest, ResponseOutparam};
+use fileos_app::http::{Request, Response};
 
 struct Sizes;
 
-impl Guest for Sizes {
-    fn on_change(path: String) {
-        if let Ok(bytes) = fs::read(&path) {
-            kv::set(&format!("size:{path}"), bytes.len().to_string().as_bytes());
-        }
+impl Http for Sizes {
+    fn handle(request: IncomingRequest, out: ResponseOutparam) {
+        fileos_app::http::serve(request, out, route);
     }
+}
+
+fn route(req: &Request) -> Response {
+    if let Some(batch) = fileos_app::watch::parse(req) {
+        for change in &batch.changes {
+            let note = format!("/cache/sizes{}", change.path);
+            match std::fs::read(&change.path) {
+                Ok(bytes) => std::fs::write(&note, bytes.len().to_string()).unwrap_or(()),
+                Err(_) => std::fs::remove_file(&note).unwrap_or(()),
+            }
+        }
+        return Response::text(200, "done\n");
+    }
+    Response::text(404, "not found\n")
 }
 
 fileos_app::app::export_app!(Sizes);
@@ -83,9 +99,8 @@ fileos_app::app::export_app!(Sizes);
 
 Build the app for `wasm32-wasip2`, and the standard library of the language
 works on the app's view through `wasi:filesystem`. The kernel gives one
-preopened directory, `/`, so `std::fs::read("/photos/a.jpg")` reads the same
-file as `fs::read("/photos/a.jpg")`, and the kernel checks every call in the
-same way:
+preopened directory, `/`, so `std::fs::read("/photos/a.jpg")` reads the file
+at `/photos/a.jpg` in the view, and the kernel checks every call:
 
 ```rust
 std::fs::write("/photos/cat.png", &bytes)?;      // needs files.create or files.change
@@ -116,7 +131,25 @@ std::fs::remove_file("/photos/old.png")?;
   memory. The open files of one instance keep at most 256 MiB, all together
   (one handle, one copy), and an instance has at most 256 files open.
 
-The photos app uses `std::fs` for its photos.
+The photos and chat apps use `std::fs` for all their files.
+
+### Cache files
+
+Data that the app can make again, such as an index or a thumbnail, goes into
+**cache files**: the files under `/cache` in its view. They are files like
+the others (`std::fs::write("/cache/index.db", …)`), with these differences:
+
+- They are on this node only. They do not sync, have no versions, and no
+  watch sees them. Each node of the person makes its own.
+- They count against the **cache budget** of the app on the node: 256 MiB
+  when the node sets no other (`Node::set_cache_budget`). When a write goes
+  over it, the kernel deletes the cache files that were used least recently,
+  until the cache is inside the budget again. A file larger than the budget
+  is not written.
+- The kernel may delete them at any time, so an app must work without them.
+- No permission is needed: only the app sees its own cache.
+
+The name `/cache` is kept for this: no mount can have it.
 
 ### HTTP
 
@@ -127,7 +160,7 @@ the app, with limits on fuel, memory and time (30 seconds). The kernel takes
 the `cookie`, `authorization` and `fileos-user` headers away from requests,
 puts in `fileos-user` with the DID of the person when someone is signed in, and
 takes `set-cookie` away from responses. An app has no sockets or outgoing
-HTTP of its own. Its files are its view, through `fs` or `wasi:filesystem`.
+HTTP of its own. Its files are its view, through `wasi:filesystem`.
 
 The SDK reads the request and writes the response for you:
 
@@ -173,19 +206,17 @@ access = "read"           # a template (read, read-write, manage) or exact
                           # permissions such as "files.read,files.watch"
 reason = "reason.photos"  # a key in resources/locales/
 
-[[watch]]                 # the paths that on-change is called for
-path = "/granted"
+[[watch]]                 # changes come in batches to
+name = "photos"           # POST /.well-known/fileos/watch/photos
+path = "/photos"
 filter = ["*.jpg", "*.png"] # optional: names to hear of
 kinds = ["made", "changed", "deleted"] # optional
 recursive = true          # optional: also paths under it (the default)
-
-[[watch]]                 # a named watch: changes come in batches to
-name = "photos"           # POST /.well-known/fileos/watch/photos
-path = "/photos"
-include = "content"       # none, meta or content
+include = "content"       # optional: none (the default), meta or content
 limit = 262144            # with content: the most bytes of one file
-batch = { changes = 50, wait = "100ms" }
-since = "last"            # last (also changes missed while not running) or now
+batch = { changes = 50, wait = "100ms" } # optional
+since = "last"            # last (the default: also changes missed while
+                          # not running) or now
 
 [[schedule]]              # the kernel sends POST /.well-known/fileos/schedule/reindex
 name = "reindex"          # with fileos-event: schedule, once a day

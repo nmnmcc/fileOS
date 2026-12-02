@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Named watches of apps: changes in batches, with their metadata or
-//! content, from the position the app last got to (see
-//! `fileos_runtime::watch`).
+//! Watches of apps: changes in batches, with their metadata or content, from
+//! the position the app last got to (see `fileos_runtime::watch`). Every
+//! watch has a name, and its changes come to the app as HTTP requests.
 //!
-//! The kernel keeps the position of each named watch: the version of each
+//! The kernel keeps the position of each watch: the version of each
 //! file that the app last heard of. To send changes, it compares the files
 //! that the watch sees now with the position. So changes made while the app
 //! or the node was not running are found, and many changes to one file come
@@ -32,7 +32,7 @@ const RETRY: Duration = Duration::from_secs(10);
 /// row waits two times longer, up to this.
 const MAX_RETRY: Duration = Duration::from_secs(600);
 
-/// A named watch of an app, and its state on this node.
+/// A watch of an app, and its state on this node.
 pub(super) struct NamedWatch {
     /// The ID of the app's origin, for its `wasi:http` handler.
     http: String,
@@ -46,11 +46,11 @@ pub(super) struct NamedWatch {
     again: bool,
 }
 
-/// Named watches, by the ID in the app's manifest and the name of the watch.
+/// Watches, by the ID in the app's manifest and the name of the watch.
 pub(super) type NamedWatches = BTreeMap<(String, String), NamedWatch>;
 
 impl Node {
-    /// Starts to send the changes of named watches, from where each one got
+    /// Starts to send the changes of watches, from where each one got
     /// to. Call it once, inside a Tokio runtime. Changes found before this
     /// wait until then, unless a change is seen inside a Tokio runtime
     /// first: that also starts them.
@@ -64,21 +64,19 @@ impl Node {
         }
     }
 
-    /// Keeps the named watches of an app that starts. The positions of
+    /// Keeps the watches of an app that starts. The positions of
     /// watches that its manifest no longer has are deleted.
-    pub(super) fn add_named_watches(&self, app: &str, http: &str, watches: &[Watch]) {
+    pub(super) fn add_watches(&self, app: &str, http: &str, watches: &[Watch]) {
         let kept: Vec<&str> = watches
             .iter()
             .filter(|w| w.since() == Since::Last)
-            .filter_map(|w| w.name.as_deref())
+            .map(|w| w.name.as_str())
             .collect();
         if let Err(e) = self.inner().store.watch_keep(app, &kept) {
             tracing::warn!("the old watches of {app} were not deleted: {e}");
         }
         for watch in watches {
-            let Some(name) = watch.name.clone() else {
-                continue;
-            };
+            let name = watch.name.clone();
             // With `since = "now"`, the position is what is there now.
             let position = (watch.since() == Since::Now).then(|| {
                 self.inner()
@@ -102,7 +100,7 @@ impl Node {
     }
 }
 
-/// Starts a task that sends the changes of a named watch, or tells the
+/// Starts a task that sends the changes of a watch, or tells the
 /// running one to look again.
 pub(super) fn trigger(shared: &Arc<Shared>, key: (String, String)) {
     let handle = match tokio::runtime::Handle::try_current() {
@@ -130,7 +128,7 @@ pub(super) fn trigger(shared: &Arc<Shared>, key: (String, String)) {
     handle.spawn(run(Arc::downgrade(shared), key));
 }
 
-/// Sends the changes of one named watch until there are no more.
+/// Sends the changes of one watch until there are no more.
 async fn run(shared: Weak<Shared>, key: (String, String)) {
     let mut retry = RETRY;
     loop {
@@ -178,8 +176,8 @@ async fn run(shared: Weak<Shared>, key: (String, String)) {
 /// Sends one batch of changes. Says if more changes wait.
 async fn send(shared: &Arc<Shared>, key: &(String, String)) -> Result<bool, Error> {
     let (app, name) = key;
-    // Like other change events, a named watch is sent by the first online
-    // node of the list of nodes for `change` of the app. Each node keeps its
+    // A watch is sent by the first online node of the list of nodes for
+    // `change` of the app. Each node keeps its
     // own position, so a node that takes over sends what it has not sent
     // (at least once).
     {
@@ -444,7 +442,7 @@ mod tests {
 
     fn watch(include: Include, changes: usize) -> Watch {
         Watch {
-            name: Some("w".into()),
+            name: "w".into(),
             include: Some(include),
             limit: Some(16 << 20),
             batch: Some(Options {

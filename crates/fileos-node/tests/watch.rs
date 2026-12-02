@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Named watches: changes come in batches, with their content, from where
+//! Watches: changes come in batches, with their content, from where
 //! the app last got to, also over a restart. Uses the photos app from
 //! `target/apps` (run `apps` first): its watch of `/photos` has
 //! `include = "content"`, a batch and `since = "last"`.
@@ -56,7 +56,7 @@ fn open(dir: &Path) -> Node {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn named_watches_send_batches_from_the_last_position() {
+async fn watches_send_batches_from_the_last_position() {
     let dir = tempfile::tempdir().unwrap();
     Node::init(dir.path()).unwrap();
     let node = Node::open(dir.path()).unwrap();
@@ -71,8 +71,8 @@ async fn named_watches_send_batches_from_the_last_position() {
     )
     .unwrap();
     until("the file that was there comes as made", || {
-        node.kv("photos")
-            .get("photo:/photos/old.png")
+        node.cache_files("photos")
+            .get("sizes/photos/old.png")
             .map(Vec::as_slice)
             == Some(b"10x20")
     })
@@ -85,8 +85,8 @@ async fn named_watches_send_batches_from_the_last_position() {
     big.resize(300 << 10, 0);
     node.put("/pictures/big.png", &big).unwrap();
     until("the big photo is indexed", || {
-        node.kv("photos")
-            .get("photo:/photos/big.png")
+        node.cache_files("photos")
+            .get("sizes/photos/big.png")
             .map(Vec::as_slice)
             == Some(b"300x200")
     })
@@ -114,15 +114,22 @@ async fn named_watches_send_batches_from_the_last_position() {
     .join()
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(node.kv("photos").contains_key("photo:/photos/old.png"));
-    assert!(!node.kv("photos").contains_key("photo:/photos/new.png"));
+    assert!(
+        node.cache_files("photos")
+            .contains_key("sizes/photos/old.png")
+    );
+    assert!(
+        !node
+            .cache_files("photos")
+            .contains_key("sizes/photos/new.png")
+    );
     batches(&node);
     node.start_watches();
     until("the missed changes come", || {
-        let kv = node.kv("photos");
-        !kv.contains_key("photo:/photos/old.png")
-            && kv.get("photo:/photos/new.png").map(Vec::as_slice) == Some(b"7x7")
-            && kv.contains_key("photo:/photos/4.png")
+        let cache = node.cache_files("photos");
+        !cache.contains_key("sizes/photos/old.png")
+            && cache.get("sizes/photos/new.png").map(Vec::as_slice) == Some(b"7x7")
+            && cache.contains_key("sizes/photos/4.png")
     })
     .await;
     assert_eq!(batches(&node), ["[photos] 7 changes from the watch"]);

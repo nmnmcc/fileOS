@@ -70,7 +70,7 @@ async fn an_app_sees_only_its_view() {
     assert_eq!(status, 201);
     assert_eq!(node.read("/pictures/cat.png").unwrap(), png(64, 32));
     for _ in 0..100 {
-        if node.kv("photos").len() >= 2 {
+        if node.cache_files("photos").len() >= 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

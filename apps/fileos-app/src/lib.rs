@@ -2,16 +2,18 @@
 
 //! The SDK for fileOS apps.
 //!
-//! An app implements [`app::exports::fileos::app::events::Guest`] and calls
-//! [`app::export_app!`]. The interfaces are in `wit/fileos.wit`.
+//! An app is an HTTP server: it implements
+//! `app::exports::wasi::http::incoming_handler::Guest`, calls [`http::serve`]
+//! from it, and calls [`app::export_app!`]. The interfaces are in
+//! `wit/fileos.wit`.
 //!
 //! Build an app for `wasm32-wasip2`. Then the standard library works on the
-//! app's view: `std::fs::read("/photos/a.jpg")` reads the same file as
-//! `fs::read("/photos/a.jpg")`, through `wasi:filesystem`, and the kernel
-//! checks every call. A file that is written gets its new version when it
-//! is closed or synced.
+//! app's view through `wasi:filesystem`: `std::fs::read("/photos/a.jpg")`
+//! reads a file, and the kernel checks every call. A file that is written
+//! gets its new version when it is closed or synced. Files under `/cache`
+//! are cache files: on this node only, and the kernel may delete them.
 //!
-//! Named watches send their changes over HTTP; [`watch::parse`] reads them.
+//! Watches send their changes over HTTP; [`watch::parse`] reads them.
 
 /// Bindings for the `app` world.
 #[expect(
@@ -203,8 +205,7 @@ pub mod http {
     }
 }
 
-/// The changes that a named watch sends (`[[watch]]` with a `name` in the
-/// manifest).
+/// The changes that a watch sends (`[[watch]]` in the manifest).
 ///
 /// The kernel sends them to the app's own `wasi:http` handler, as
 /// `POST /.well-known/fileos/watch/<name>`, in batches. Answer with a status
@@ -225,7 +226,7 @@ pub mod http {
 pub mod watch {
     use crate::http::Request;
 
-    /// Where the kernel sends the changes of a named watch.
+    /// Where the kernel sends the changes of a watch.
     pub const PATH: &str = "/.well-known/fileos/watch/";
 
     /// What happened to a path.
@@ -265,7 +266,7 @@ pub mod watch {
         pub too_large: bool,
     }
 
-    /// One call of a named watch.
+    /// One call of a watch.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Batch {
         /// The name of the watch.
@@ -275,7 +276,7 @@ pub mod watch {
         pub changes: Vec<Change>,
     }
 
-    /// The changes in a request, when it is a call of a named watch from the
+    /// The changes in a request, when it is a call of a watch from the
     /// kernel. `None` for every other request.
     #[must_use]
     pub fn parse(req: &Request) -> Option<Batch> {

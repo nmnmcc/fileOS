@@ -85,8 +85,8 @@ async fn two_nodes_share_a_photos_space() {
     // A photo from Alice comes to Bob, and his photos app indexes it.
     alice.put("/photos/2026/a.png", &png(64, 32)).unwrap();
     until("bob's app indexes alice's photo", || {
-        bob.kv("photos")
-            .get("photo:/photos/2026/a.png")
+        bob.cache_files("photos")
+            .get("sizes/photos/2026/a.png")
             .map(Vec::as_slice)
             == Some(b"64x32")
     })
@@ -116,7 +116,10 @@ async fn two_nodes_share_a_photos_space() {
     assert_eq!(alice.list("/photos/2026").unwrap(), ["a.png", "b.png"]);
 
     // Alice has no photos app; the app is Bob's alone.
-    assert!(alice.kv("photos").is_empty());
+    assert_eq!(
+        alice.cache_files("photos"),
+        std::collections::BTreeMap::new()
+    );
     bob.read("/apps/Photos.app/manifest.toml").unwrap();
     alice.read("/apps/Photos.app/manifest.toml").unwrap_err();
 

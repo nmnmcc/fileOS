@@ -165,7 +165,7 @@ async fn an_app_installed_before_joining_keeps_its_data_and_grants() {
     let view = vps.app_view("photos");
     let mounts = vps.status().spaces;
     drop(vps);
-    std::fs::remove_file(dir_b.path().join("local/_moved-apps.kv")).unwrap();
+    std::fs::remove_file(dir_b.path().join("local/moved-apps.cbor")).unwrap();
     let vps = start(dir_b.path());
     assert_eq!(vps.grants("/pictures"), grants);
     assert_eq!(vps.app_view("photos"), view);

@@ -3,7 +3,7 @@
 //! The chat and photos apps on two nodes over libp2p, through their HTTP
 //! interfaces, with the apps from `target/apps` (run `apps` first). This
 //! checks the parts of the design that are built: apps as HTTP servers,
-//! streams and files, sync between nodes, change events and `kv`.
+//! files, sync between nodes, watches and cache files.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -125,9 +125,13 @@ async fn chat_and_photos_work_between_two_nodes() {
     until_page_has(&alice, &a_chat, "/room/family", "hi Alice!").await;
     let room = page(&alice, &a_chat, "/room/family").await;
     assert!(room.find("hello Bob") < room.find("hi Alice!"), "{room}");
-    // Change events keep the count in each node's kv.
+    // The watch of the app keeps the count in each node's cache files.
     until("alice's app counts the messages", || {
-        alice.kv("chat").get("count:family").map(Vec::as_slice) == Some(b"2")
+        alice
+            .cache_files("chat")
+            .get("count/family")
+            .map(Vec::as_slice)
+            == Some(b"2")
     })
     .await;
     assert!(page(&alice, &a_chat, "/").await.contains("2 messages"));
