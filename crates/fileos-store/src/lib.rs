@@ -21,7 +21,7 @@
 //!
 //! A copy of the directory is a backup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufReader, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -458,6 +458,42 @@ impl Store {
         write_atomic(&self.watch_path(app, name), &encode(position))
     }
 
+    /// Deletes the positions of the named watches of an app that are not in
+    /// `keep`: watches that its manifest no longer has.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be read or a file cannot be deleted.
+    pub fn watch_keep(&self, app: &str, keep: &[&str]) -> Result<(), Error> {
+        let keep: BTreeSet<PathBuf> = keep.iter().map(|n| self.watch_path(app, n)).collect();
+        let kv = self.kv_path(app);
+        let Some(dir) = kv.parent() else {
+            return Ok(());
+        };
+        // `<app>.kv` gives `<app>.<name>.watch`; neither part has a `.`.
+        let stem = kv
+            .file_stem()
+            .map(|s| format!("{}.", s.to_string_lossy()))
+            .unwrap_or_default();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Ok(());
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| io_error(dir, e))?.path();
+            let file = path
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let name = file
+                .strip_prefix(&stem)
+                .and_then(|rest| rest.strip_suffix(".watch"));
+            if name.is_some_and(|n| !n.contains('.')) && !keep.contains(&path) {
+                fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
+            }
+        }
+        Ok(())
+    }
+
     fn watch_path(&self, app: &str, name: &str) -> PathBuf {
         let mut path = self.kv_path(app);
         let safe: String = name
@@ -712,5 +748,22 @@ mod tests {
         let spaces = again.load_spaces().unwrap();
         assert_eq!(spaces[0].digest(), space.digest());
         assert!(spaces[0].base().is_some());
+    }
+
+    #[test]
+    fn positions_of_watches_that_are_gone_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let position = BTreeMap::from([("/a".to_string(), "v1".to_string())]);
+        for (app, name) in [("photos", "new"), ("photos", "old"), ("chat", "old")] {
+            store.watch_save(app, name, &position).unwrap();
+        }
+        store.kv_save("photos", &BTreeMap::new()).unwrap();
+        store.watch_keep("photos", &["new"]).unwrap();
+        assert_eq!(store.watch_load("photos", "new"), Some(position.clone()));
+        assert_eq!(store.watch_load("photos", "old"), None);
+        // Other apps and other files keep theirs.
+        assert_eq!(store.watch_load("chat", "old"), Some(position));
+        assert!(dir.path().join("local/photos.kv").exists());
     }
 }

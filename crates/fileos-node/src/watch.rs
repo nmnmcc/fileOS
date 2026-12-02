@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fileos_core::{Error, Hash};
-use fileos_runtime::watch::{Change, Include, Since, WATCH_PATH, encode};
+use fileos_runtime::watch::{Change, Include, MAX_BODY, Since, WATCH_PATH, encode};
 use fileos_runtime::{ChangeKind, FsError, Meta, Watch};
 use fileos_space::Permission;
 use fileos_space::work::{self, Kind as EventKind};
@@ -27,6 +27,10 @@ use super::{Inner, Node, Shared, ViewMount, grant_text, lock, newest_version};
 /// How long to wait before the same changes come again, after the app
 /// failed.
 const RETRY: Duration = Duration::from_secs(10);
+
+/// The longest wait before the same changes come again: each failure in a
+/// row waits two times longer, up to this.
+const MAX_RETRY: Duration = Duration::from_secs(600);
 
 /// A named watch of an app, and its state on this node.
 pub(super) struct NamedWatch {
@@ -60,8 +64,17 @@ impl Node {
         }
     }
 
-    /// Keeps the named watches of an app that starts.
+    /// Keeps the named watches of an app that starts. The positions of
+    /// watches that its manifest no longer has are deleted.
     pub(super) fn add_named_watches(&self, app: &str, http: &str, watches: &[Watch]) {
+        let kept: Vec<&str> = watches
+            .iter()
+            .filter(|w| w.since() == Since::Last)
+            .filter_map(|w| w.name.as_deref())
+            .collect();
+        if let Err(e) = self.inner().store.watch_keep(app, &kept) {
+            tracing::warn!("the old watches of {app} were not deleted: {e}");
+        }
         for watch in watches {
             let Some(name) = watch.name.clone() else {
                 continue;
@@ -119,6 +132,7 @@ pub(super) fn trigger(shared: &Arc<Shared>, key: (String, String)) {
 
 /// Sends the changes of one named watch until there are no more.
 async fn run(shared: Weak<Shared>, key: (String, String)) {
+    let mut retry = RETRY;
     loop {
         let Some(wait) = shared
             .upgrade()
@@ -136,12 +150,17 @@ async fn run(shared: Weak<Shared>, key: (String, String)) {
             w.again = false;
         }
         match send(&s, &key).await {
-            Ok(true) => continue,
-            Ok(false) => {}
+            Ok(more) => {
+                retry = RETRY;
+                if more {
+                    continue;
+                }
+            }
             Err(e) => {
                 tracing::warn!("watch {} of {}: {e}", key.1, key.0);
                 drop(s);
-                tokio::time::sleep(RETRY).await;
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(MAX_RETRY);
                 continue;
             }
         }
@@ -190,9 +209,8 @@ async fn send(shared: &Arc<Shared>, key: &(String, String)) -> Result<bool, Erro
         )
     };
     let (changes, next) = {
-        let inner = lock(&shared.inner);
-        let now = inner.view_files(app, &watch);
-        batch(&inner, app, &watch, &position, &now)
+        let now = lock(&shared.inner).view_files(app, &watch);
+        batch(&watch, &position, &now)
     };
     let save = |position: BTreeMap<String, String>| -> Result<(), Error> {
         if watch.since() == Since::Last {
@@ -203,13 +221,24 @@ async fn send(shared: &Arc<Shared>, key: &(String, String)) -> Result<bool, Erro
         }
         Ok(())
     };
-    let Some((changes, more)) = changes else {
+    let Some((planned, more)) = changes else {
         // Nothing the app wants: only changes of other kinds.
         if next != position {
             save(next)?;
         }
         return Ok(false);
     };
+    // The content is read one file at a time, so the node's lock is not held
+    // for the whole batch.
+    let changes: Vec<Change> = planned
+        .into_iter()
+        .map(|(mut change, read)| {
+            if read {
+                change.content = lock(&shared.inner).read_app(app, &change.path).ok();
+            }
+            change
+        })
+        .collect();
     let app_http = lock(&shared.http)
         .get(&http)
         .cloned()
@@ -241,12 +270,14 @@ async fn send(shared: &Arc<Shared>, key: &(String, String)) -> Result<bool, Erro
 
 /// The next batch of changes between `position` and `now`, and the position
 /// after it. The changes are `None` when the app wants none of them. Changes
-/// of kinds that the watch does not want move the position on, unsent.
-type Batch = (Option<(Vec<Change>, bool)>, BTreeMap<String, String>);
+/// of kinds that the watch does not want move the position on, unsent. Each
+/// change says if its content is to be read and sent.
+type Batch = (
+    Option<(Vec<(Change, bool)>, bool)>,
+    BTreeMap<String, String>,
+);
 
 fn batch(
-    inner: &Inner,
-    app: &str,
     watch: &Watch,
     position: &BTreeMap<String, String>,
     now: &BTreeMap<String, (Meta, bool)>,
@@ -255,6 +286,7 @@ fn batch(
     let mut next = position.clone();
     let mut changes = Vec::new();
     let mut more = false;
+    let mut body = 0;
     for path in paths {
         let kind = match (position.get(path), now.get(path)) {
             (None, Some(_)) => ChangeKind::Made,
@@ -262,31 +294,37 @@ fn batch(
             (Some(_), None) => ChangeKind::Deleted,
             _ => continue,
         };
-        let wanted = watch.kinds.is_empty() || watch.kinds.contains(&kind);
-        if wanted && changes.len() == watch.batch_changes() {
-            more = true;
-            break;
-        }
-        // A file whose content is not all here yet comes in a later batch,
-        // once it is: the app can read what it hears of.
-        if now.get(path).is_some_and(|(_, ready)| !ready) {
-            more = false;
-            break;
-        }
         let meta = now.get(path).map(|(m, _)| m.clone());
-        if wanted {
-            let content = match (&meta, watch.include()) {
-                (Some(m), Include::Content) if m.size <= watch.limit() => {
-                    inner.read_app(app, path).ok()
-                }
-                _ => None,
+        if watch.kinds.is_empty() || watch.kinds.contains(&kind) {
+            let read = watch.include() == Include::Content
+                && meta.as_ref().is_some_and(|m| m.size <= watch.limit());
+            // A file whose content is to be sent, and is not all here yet,
+            // comes in a later batch, once it is. Only this file waits: its
+            // position stays where it was.
+            if read && now.get(path).is_some_and(|(_, ready)| !ready) {
+                continue;
+            }
+            let size = if read {
+                meta.as_ref().map_or(0, |m| m.size)
+            } else {
+                0
             };
-            changes.push(Change {
-                path: path.clone(),
-                kind,
-                meta: meta.clone(),
-                content,
-            });
+            if changes.len() == watch.batch_changes()
+                || (!changes.is_empty() && body + size > MAX_BODY)
+            {
+                more = true;
+                break;
+            }
+            body += size;
+            changes.push((
+                Change {
+                    path: path.clone(),
+                    kind,
+                    meta: meta.clone(),
+                    content: None,
+                },
+                read,
+            ));
         }
         match meta {
             Some(m) => next.insert(path.clone(), m.version),
@@ -384,4 +422,71 @@ pub(super) fn paths_in(
         out.push(format!("/{name}"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use fileos_runtime::watch::{Batch as Options, Include, MAX_BODY};
+    use fileos_runtime::{ChangeKind, Meta, Watch};
+
+    use super::batch;
+
+    fn file(version: &str, size: u64, ready: bool) -> (Meta, bool) {
+        let meta = Meta {
+            size,
+            version: version.into(),
+            ..Meta::default()
+        };
+        (meta, ready)
+    }
+
+    fn watch(include: Include, changes: usize) -> Watch {
+        Watch {
+            name: Some("w".into()),
+            include: Some(include),
+            limit: Some(16 << 20),
+            batch: Some(Options {
+                changes: Some(changes),
+                wait: None,
+            }),
+            ..Watch::default()
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_here_yet_holds_back_only_itself() {
+        let now = BTreeMap::from([
+            ("/a".to_string(), file("1", 10, true)),
+            ("/b".to_string(), file("1", 10, false)),
+            ("/c".to_string(), file("1", 10, true)),
+        ]);
+        let (changes, next) = batch(&watch(Include::Content, 10), &BTreeMap::new(), &now);
+        let (changes, more) = changes.unwrap();
+        let paths: Vec<&str> = changes.iter().map(|(c, _)| c.path.as_str()).collect();
+        assert_eq!((paths, more), (vec!["/a", "/c"], false));
+        assert!(changes.iter().all(|(_, read)| *read));
+        // /b comes once its content is here.
+        assert_eq!(next.keys().collect::<Vec<_>>(), ["/a", "/c"]);
+
+        // With no content to send, it does not wait.
+        let (changes, next) = batch(&watch(Include::Meta, 10), &BTreeMap::new(), &now);
+        assert_eq!(changes.unwrap().0.len(), 3);
+        assert_eq!(next.len(), 3);
+    }
+
+    #[test]
+    fn a_batch_has_a_limit_on_its_content() {
+        let size = 16 << 20;
+        let now: BTreeMap<String, (Meta, bool)> = (0..6)
+            .map(|i| (format!("/{i}"), file("1", size, true)))
+            .collect();
+        let (changes, next) = batch(&watch(Include::Content, 100), &BTreeMap::new(), &now);
+        let (changes, more) = changes.unwrap();
+        assert_eq!(changes.len() as u64, MAX_BODY / size);
+        assert!(more);
+        assert_eq!(next.len(), changes.len());
+        assert!(changes.iter().all(|(c, _)| c.kind == ChangeKind::Made));
+    }
 }

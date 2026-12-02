@@ -58,6 +58,14 @@ pub const DEFAULT_LIMIT: u64 = 1 << 20;
 /// The most content that a watch may ask for with one change.
 pub const MAX_LIMIT: u64 = 16 << 20;
 
+/// The most changes that a watch may ask for in one call.
+pub const MAX_CHANGES: usize = 1000;
+
+/// The most content in the body of one call, all changes together. A
+/// change whose content does not fit comes in the next call; one change
+/// always fits, as [`MAX_LIMIT`] is less.
+pub const MAX_BODY: u64 = 64 << 20;
+
 /// What comes with each change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,6 +191,11 @@ impl Watch {
             if batch.changes == Some(0) {
                 return Err(Error::invalid(format!(
                     "the watch {name} sends at least one change at a time"
+                )));
+            }
+            if batch.changes.is_some_and(|n| n > MAX_CHANGES) {
+                return Err(Error::invalid(format!(
+                    "the watch {name} sends at most {MAX_CHANGES} changes at a time"
                 )));
             }
             if let Some(wait) = &batch.wait
@@ -320,15 +333,17 @@ mod tests {
         }
         .check()
         .unwrap_err();
-        Watch {
-            batch: Some(Batch {
-                changes: Some(0),
-                wait: None,
-            }),
-            ..named("photos")
+        for changes in [0, super::MAX_CHANGES + 1] {
+            Watch {
+                batch: Some(Batch {
+                    changes: Some(changes),
+                    wait: None,
+                }),
+                ..named("photos")
+            }
+            .check()
+            .unwrap_err();
         }
-        .check()
-        .unwrap_err();
         Watch::default().check().unwrap();
     }
 
