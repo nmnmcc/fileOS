@@ -117,6 +117,8 @@ impl Node {
         inner.update_proof(&self.shared.changed)?;
         if inner.home == home && inner.read_name(home, APP_SEED).is_none() {
             inner.put_name(None, home, APP_SEED, &seed, &self.shared.changed)?;
+            // The apps this node had move now that the seed is here.
+            inner.move_apps(&self.shared.changed);
         }
         drop(inner);
         self.start_new_apps();
@@ -961,6 +963,9 @@ impl Inner {
             return Ok(());
         };
         if target == self.home {
+            // Apps of this node that did not move yet, such as when the seed
+            // of app keys was not here.
+            self.move_apps(changed);
             return Ok(());
         }
         if self.node.space(target).is_none() {
@@ -975,6 +980,8 @@ impl Inner {
             .unwrap_or_default()
             .iter()
             .filter_map(|f| Some((f.versions.first()?.name.clone(), self.bytes(old, f)?)))
+            // What belongs to apps moves with the apps (see `move_apps`).
+            .filter(|(name, _)| !app_file(name))
             .collect();
         let theirs: BTreeSet<String> = self
             .node
@@ -996,6 +1003,8 @@ impl Inner {
                 return Ok(());
             }
         }
+        // The apps of this node move over with their data and grants.
+        self.move_apps(changed);
         self.follow_mounts(changed)?;
         self.log("this node now uses the home space of its identity".into());
         Ok(())
@@ -1100,6 +1109,14 @@ pub fn parse_key(text: &str) -> Result<PublicKey, Error> {
         return fileos_id::parse_did_key(text);
     }
     text.parse()
+}
+
+/// Says if a file of the home space belongs to an app: the mount of its
+/// files or its data, or a mount in its view.
+fn app_file(name: &str) -> bool {
+    [".mounts/apps/", ".mounts/.appdata/", ".views/"]
+        .iter()
+        .any(|p| name.starts_with(p))
 }
 
 /// Reads a principal: a node or app key in hex, or a `did:fileos` DID for a
