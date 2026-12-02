@@ -608,8 +608,7 @@ fn pump(node: &Node) {
                             }
                         }
                     }
-                    let paths: Vec<String> =
-                        all.into_iter().filter(|p| a.wants(p, kind)).collect();
+                    let paths: Vec<String> = all.into_iter().filter(|p| a.wants(p, kind)).collect();
                     if paths.is_empty() || kernel {
                         return Vec::new();
                     }
