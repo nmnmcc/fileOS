@@ -2,7 +2,7 @@
 
 //! Looks up files, dirs and grants at one point in the causal graph.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Bytes, Error, Hash, PublicKey};
@@ -64,7 +64,13 @@ pub(super) struct View<'s> {
     pub(super) known_tree: Option<&'s Tree>,
     /// The tree at this point, once worked out.
     pub(super) tree: OnceCell<Tree>,
+    /// The checks of `holds_inner` under way, to cut loops of givers.
+    pub(super) chain: RefCell<Vec<Check>>,
 }
+
+/// One check of `holds_inner`: who, the permission, how far grants on dirs
+/// reach, and what on.
+pub(super) type Check = (Principal, Permission, Permission, Id, bool);
 
 impl View<'_> {
     /// Says if entry `j` is in the past of the point.
@@ -292,6 +298,7 @@ impl View<'_> {
                 causal: self.causal,
                 known_tree: None,
                 tree: OnceCell::new(),
+                chain: RefCell::new(Vec::new()),
             };
             then.file_home(l.child, full).is_some_and(|home| {
                 self.state
@@ -510,6 +517,30 @@ impl View<'_> {
     /// its other dirs as for `reach` (see `covers`): a giver of `files.read`
     /// needs `access.give` only as far as reading reaches.
     fn holds_inner(
+        &self,
+        who: Principal,
+        permission: Permission,
+        reach: Permission,
+        target: &Target,
+        depth: u32,
+    ) -> bool {
+        // A check that is already under way gives nothing: a loop of givers
+        // (A gives to B, B gives to A) can only add steps. Any way through
+        // a loop is also a way without it.
+        let check = match target {
+            Target::Node(id, ..) => (who, permission, reach, *id, false),
+            Target::Group(id) => (who, permission, reach, *id, true),
+        };
+        if self.chain.borrow().contains(&check) {
+            return false;
+        }
+        self.chain.borrow_mut().push(check);
+        let out = self.holds_step(who, permission, reach, target, depth);
+        self.chain.borrow_mut().pop();
+        out
+    }
+
+    fn holds_step(
         &self,
         who: Principal,
         permission: Permission,

@@ -928,6 +928,7 @@ impl Log {
             causal,
             known_tree: None,
             tree: std::cell::OnceCell::new(),
+            chain: std::cell::RefCell::new(Vec::new()),
         };
         view.check(&k.entry, &k.acts, h == self.id)
     }
@@ -947,6 +948,7 @@ impl Log {
             causal: Some(&self.state.causal),
             known_tree: tree,
             tree: std::cell::OnceCell::new(),
+            chain: std::cell::RefCell::new(Vec::new()),
         }
     }
 
