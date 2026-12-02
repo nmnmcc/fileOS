@@ -25,7 +25,7 @@ has been one of the safest mail formats to sync for decades.
 1. **One record, one file, named by a fixed ID.** Use
    `/contacts/01J9X….cbor`, not one large `contacts.json`. Then a conflict
    touches only one record, change events name the record, access works by
-   prefix, and sync sends only what changed.
+   dir, and sync sends only what changed.
 2. **IDs are random, or random and ordered by time** (UUIDv7, ULID), or the
    hash of the content. Never a counter: two offline devices give out the
    same number. Names for people are fields, not paths, so a rename changes a
@@ -75,9 +75,9 @@ has been one of the safest mail formats to sync for decades.
 - **Do not depend on rules that merging cannot keep.** Design them away: an ID
   in place of a unique name, a set in place of a limited count. When you
   must, check them in the merge hook, or use the authority path, but seldom.
-- **Do not put data with different sharing in one file.** Access goes by path
-  prefix, and half a file cannot be shared. Private notes and notes shared
-  with the family go under different prefixes, or different spaces.
+- **Do not put data with different sharing in one file.** Access goes by file
+  or dir, and half a file cannot be shared. Private notes and notes shared
+  with the family go in different dirs, or different spaces.
 - **Do not keep short-lived state in files that are kept.** Cursor positions,
   "is typing" and "is online" are not data: they go as **short messages**
   between the nodes that are online, which are never stored (this channel

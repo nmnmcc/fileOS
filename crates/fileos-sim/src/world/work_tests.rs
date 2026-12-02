@@ -34,7 +34,7 @@ impl Person {
                     home,
                     node,
                     &[DataKeep, FilesRead, FilesCreate, FilesChange, FilesDelete],
-                    Resource::Prefix(String::new()),
+                    Resource::Node(World::top(home)),
                 )
                 .unwrap();
         }
@@ -108,18 +108,11 @@ impl Person {
     fn marks(&mut self, node: usize) -> Vec<Hash> {
         let home = self.home;
         self.world
-            .space(node, home)
+            .log(node, home)
             .map(|s| {
-                s.files()
+                s.walk()
                     .iter()
-                    .filter_map(|f| {
-                        f.versions
-                            .first()?
-                            .name
-                            .strip_prefix(".done/")?
-                            .parse()
-                            .ok()
-                    })
+                    .filter_map(|(path, _)| path.strip_prefix(".done/")?.parse().ok())
                     .collect()
             })
             .unwrap_or_default()

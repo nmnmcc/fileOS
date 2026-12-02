@@ -8,8 +8,9 @@ use super::*;
 
 const WRITE: [Permission; 5] = [DataKeep, FilesRead, FilesCreate, FilesChange, FilesDelete];
 
-fn all() -> Resource {
-    Resource::Prefix(String::new())
+/// The whole log: its top dir.
+fn all(space: Hash) -> Resource {
+    Resource::Node(World::top(space))
 }
 
 /// Ming's laptop (the owner) and Mom's phone, which can write everywhere.
@@ -17,7 +18,7 @@ fn family() -> (World, usize, usize, Hash) {
     let mut world = World::default();
     let (ming, mom) = (world.add(1), world.add(2));
     let space = world.create(ming);
-    world.give(ming, space, mom, &WRITE, all()).unwrap();
+    world.give(ming, space, mom, &WRITE, all(space)).unwrap();
     world.connect(ming, mom);
     world.follow(mom, space);
     (world, ming, mom, space)
@@ -49,8 +50,8 @@ fn every_node_comes_to_the_same_state() {
     let mut world = World::default();
     let (ming, mom, dad) = (world.add(1), world.add(2), world.add(3));
     let space = world.create(ming);
-    world.give(ming, space, mom, &WRITE, all()).unwrap();
-    world.give(ming, space, dad, &WRITE, all()).unwrap();
+    world.give(ming, space, mom, &WRITE, all(space)).unwrap();
+    world.give(ming, space, dad, &WRITE, all(space)).unwrap();
     // Only a line: Mom - Ming - Dad. Entries are sent on.
     world.connect(ming, mom);
     world.connect(ming, dad);
@@ -63,7 +64,7 @@ fn every_node_comes_to_the_same_state() {
     assert_eq!(world.read(mom, space, "b"), [b"from dad".to_vec()]);
     let digests: BTreeSet<Hash> = [ming, mom, dad]
         .iter()
-        .map(|n| world.space(*n, space).unwrap().digest())
+        .map(|n| world.log(*n, space).unwrap().digest())
         .collect();
     assert_eq!(digests.len(), 1);
 }
@@ -85,8 +86,8 @@ fn changes_made_offline_at_the_same_time_are_both_kept() {
     versions.sort();
     assert_eq!(versions, [b"ming".to_vec(), b"mom".to_vec()]);
     assert_eq!(
-        world.space(ming, space).unwrap().digest(),
-        world.space(mom, space).unwrap().digest()
+        world.log(ming, space).unwrap().digest(),
+        world.log(mom, space).unwrap().digest()
     );
 
     // One change after both settles it, on both nodes.
@@ -104,38 +105,32 @@ fn a_space_goes_only_to_nodes_that_may_keep_it() {
     world.put(ming, space, "secret", b"x").unwrap();
     world.connect(ming, stranger);
     world.follow(stranger, space);
-    assert!(world.space(stranger, space).is_none());
+    assert!(world.log(stranger, space).is_none());
 
     // Once it is given access, it gets the space.
     world
-        .give(ming, space, stranger, &[DataKeep], all())
+        .give(ming, space, stranger, &[DataKeep], all(space))
         .unwrap();
-    assert!(world.space(stranger, space).is_some());
+    assert!(world.log(stranger, space).is_some());
     assert_eq!(world.find(stranger, space, "secret").len(), 1);
 }
 
 #[test]
-fn a_rename_keeps_a_grant_on_the_file_but_leaves_a_grant_on_the_prefix() {
+fn a_move_keeps_a_grant_on_the_file_but_leaves_a_grant_on_the_dir() {
     let mut world = World::default();
     let (ming, mom, chat) = (world.add(1), world.add(2), world.add(3));
     let space = world.create(ming);
     let cat = world.put(ming, space, "2026/cat.jpg", b"cat").unwrap();
+    let y2026 = world.mkdir(ming, space, "2026").unwrap();
+    let best = world.mkdir(ming, space, "best").unwrap();
     world
-        .give(
-            ming,
-            space,
-            mom,
-            &[FilesRead],
-            Resource::Prefix("2026/".into()),
-        )
+        .give(ming, space, mom, &[FilesRead], Resource::Node(y2026))
         .unwrap();
     world
-        .give(ming, space, chat, &[FilesRead], Resource::File(cat))
+        .give(ming, space, chat, &[FilesRead], Resource::Node(cat))
         .unwrap();
-    world
-        .change(ming, space, cat, "best/cat.jpg", Some(b"cat"))
-        .unwrap();
-    let s = world.space(ming, space).unwrap();
+    world.mv(ming, space, cat, best).unwrap();
+    let s = world.log(ming, space).unwrap();
     assert!(!s.may_read(world.who(mom), cat));
     assert!(s.may_read(world.who(chat), cat));
 }
@@ -145,7 +140,7 @@ fn strong_removal_undoes_offline_writes_made_while_access_was_taken() {
     let mut world = World::default();
     let (ming, mom) = (world.add(1), world.add(2));
     let space = world.create(ming);
-    let grant = world.give(ming, space, mom, &WRITE, all()).unwrap();
+    let grant = world.give(ming, space, mom, &WRITE, all(space)).unwrap();
     world.connect(ming, mom);
     world.follow(mom, space);
     world.disconnect(ming, mom);
@@ -155,7 +150,7 @@ fn strong_removal_undoes_offline_writes_made_while_access_was_taken() {
     // Mom no longer may keep the space, so she cannot get the take-back from
     // Ming; but Ming gets her write, and does not take it.
     world.connect(ming, mom);
-    let s = world.space(ming, space).unwrap();
+    let s = world.log(ming, space).unwrap();
     assert!(s.has(write.entry), "Ming has the write");
     assert!(
         s.rejected().contains_key(&write.entry),
@@ -164,9 +159,9 @@ fn strong_removal_undoes_offline_writes_made_while_access_was_taken() {
     assert_eq!(world.find(ming, space, "from-mom"), Vec::new());
     assert!(
         !world
-            .space(ming, space)
+            .log(ming, space)
             .unwrap()
-            .may(world.who(mom), FilesRead, &all())
+            .may(world.who(mom), FilesRead, &all(space))
     );
 }
 
@@ -181,7 +176,7 @@ fn a_manager_gives_on_and_take_back_cascades() {
             space,
             mom,
             &[DataKeep, FilesRead, AccessGive, AccessTake],
-            all(),
+            all(space),
         )
         .unwrap();
     world.connect(ming, mom);
@@ -189,13 +184,13 @@ fn a_manager_gives_on_and_take_back_cascades() {
     world.follow(mom, space);
     world.follow(ann, space);
     world
-        .give(mom, space, ann, &[DataKeep, FilesRead], all())
+        .give(mom, space, ann, &[DataKeep, FilesRead], all(space))
         .unwrap();
-    assert!(world.space(ann, space).is_some());
+    assert!(world.log(ann, space).is_some());
 
     world.take(ming, space, to_mom).unwrap();
-    let s = world.space(ming, space).unwrap();
-    assert!(!s.may(world.who(ann), FilesRead, &all()));
+    let s = world.log(ming, space).unwrap();
+    assert!(!s.may(world.who(ann), FilesRead, &all(space)));
 }
 
 #[test]
@@ -227,7 +222,7 @@ fn large_files_sync_in_chunks_and_a_new_version_sends_only_what_changed() {
 }
 
 fn digest(world: &World, node: usize, space: Hash) -> Hash {
-    world.space(node, space).unwrap().digest()
+    world.log(node, space).unwrap().digest()
 }
 
 #[test]
@@ -247,7 +242,7 @@ fn compaction_keeps_the_same_state_and_drops_the_entries() {
     assert_eq!(digest(&world, ming, space), before);
     assert_eq!(digest(&world, mom, space), before);
     assert_eq!(
-        world.space(ming, space).unwrap().len(),
+        world.log(ming, space).unwrap().len(),
         1,
         "only the checkpoint"
     );
@@ -269,14 +264,14 @@ fn a_new_node_starts_from_the_snapshot() {
 
     let box_ = world.add(5);
     world
-        .give(ming, space, box_, &[DataKeep, FilesRead], all())
+        .give(ming, space, box_, &[DataKeep, FilesRead], all(space))
         .unwrap();
     world.connect(ming, box_);
     world.follow(box_, space);
     assert_eq!(world.read(box_, space, "a"), [b"a".to_vec()]);
     assert_eq!(world.read(box_, space, "b"), [b"b".to_vec()]);
     assert_eq!(digest(&world, box_, space), digest(&world, ming, space));
-    assert!(world.space(box_, space).unwrap().base().is_some());
+    assert!(world.log(box_, space).unwrap().base().is_some());
 }
 
 #[test]
@@ -325,7 +320,7 @@ fn only_the_owner_or_a_holder_of_space_checkpoint_makes_checkpoints() {
     let (mut world, ming, mom, space) = family();
     world.checkpoint(mom, space).unwrap_err();
     world
-        .give(ming, space, mom, &[Permission::SpaceCheckpoint], all())
+        .give(ming, space, mom, &[Permission::DataCheckpoint], all(space))
         .unwrap();
     world.checkpoint(mom, space).unwrap();
     assert!(!world.compact(mom, space));
@@ -346,10 +341,10 @@ fn old_versions_get_thinner_with_age() {
             .change(ming, space, notes, "notes", Some(&u32::to_be_bytes(i)))
             .unwrap();
     }
-    let all_versions = world.space(ming, space).unwrap().history(notes).len();
+    let all_versions = world.log(ming, space).unwrap().history(notes).len();
     world.checkpoint(ming, space).unwrap();
     world.compact(ming, space);
-    let kept = world.space(ming, space).unwrap().history(notes).len();
+    let kept = world.log(ming, space).unwrap().history(notes).len();
     assert!(all_versions > 400);
     // About one an hour for a day, then one a day: about 24 + 3 + 1.
     assert!((20..=40).contains(&kept), "{kept} versions kept");
@@ -390,7 +385,7 @@ fn a_grant_to_a_person_reaches_every_device_of_that_person() {
             space,
             Principal::Identity(genesis.hash()),
             &WRITE,
-            all(),
+            all(space),
         )
         .unwrap();
 
@@ -413,7 +408,7 @@ fn a_grant_to_a_person_reaches_every_device_of_that_person() {
     let stranger = world.add(9);
     world.connect(mom, stranger);
     world.follow(stranger, space);
-    assert!(world.space(stranger, space).is_none());
+    assert!(world.log(stranger, space).is_none());
 
     // The phone is lost. Ming takes it away from his identity: Mom's node
     // starts a new epoch, and the phone cannot read what comes after, even
@@ -428,11 +423,11 @@ fn a_grant_to_a_person_reaches_every_device_of_that_person() {
         world.read(laptop, space, "after"),
         [b"not for the phone".to_vec()]
     );
-    let entries = world.space(mom, space).unwrap().entries();
-    let mut copy = fileos_dir::Space::from_genesis(&entries[0]).unwrap();
+    let entries = world.log(mom, space).unwrap().entries();
+    let mut copy = fileos_dir::Log::from_genesis(&entries[0]).unwrap();
     copy.insert(entries[1..].to_vec()).unwrap();
     let ring = copy.keyring(&[&world.nodes[phone].key]);
-    let file = copy.find("after").remove(0);
+    let file = copy.lookup("after").remove(0);
     assert_eq!(
         copy.data_keys(&ring, file.id, &file.versions[0]),
         Vec::<[u8; 32]>::new()
@@ -446,7 +441,7 @@ fn a_node_that_only_keeps_a_space_sees_only_ciphertext() {
     let space = world.create(ming);
     let secret = b"the plan for the party, which nobody else may read".repeat(10);
     world.put(ming, space, "plan.txt", &secret).unwrap();
-    world.give(ming, space, relay, &[DataKeep], all()).unwrap();
+    world.give(ming, space, relay, &[DataKeep], all(space)).unwrap();
     world.connect(ming, relay);
     world.follow(relay, space);
     assert_eq!(
@@ -474,10 +469,10 @@ fn a_reader_whose_access_is_taken_back_cannot_read_what_comes_after() {
     let (ming, mom, dad) = (world.add(1), world.add(2), world.add(3));
     let space = world.create(ming);
     let to_mom = world
-        .give(ming, space, mom, &[DataKeep, FilesRead], all())
+        .give(ming, space, mom, &[DataKeep, FilesRead], all(space))
         .unwrap();
     world
-        .give(ming, space, dad, &[DataKeep, FilesRead], all())
+        .give(ming, space, dad, &[DataKeep, FilesRead], all(space))
         .unwrap();
     world.put(ming, space, "before", b"old news").unwrap();
     world.connect(ming, mom);
@@ -485,10 +480,10 @@ fn a_reader_whose_access_is_taken_back_cannot_read_what_comes_after() {
     world.follow(mom, space);
     world.follow(dad, space);
     assert_eq!(world.read(mom, space, "before"), [b"old news".to_vec()]);
-    let epoch = world.space(ming, space).unwrap().epoch();
+    let epoch = world.log(ming, space).unwrap().epoch();
 
     world.take(ming, space, to_mom).unwrap();
-    let new_epoch = world.space(ming, space).unwrap().epoch();
+    let new_epoch = world.log(ming, space).unwrap().epoch();
     assert_ne!(epoch, new_epoch, "taking access back starts a new epoch");
     world.put(ming, space, "after", b"new plans").unwrap();
     assert_eq!(world.read(dad, space, "after"), [b"new plans".to_vec()]);
@@ -496,14 +491,14 @@ fn a_reader_whose_access_is_taken_back_cannot_read_what_comes_after() {
 
     // Even with every entry and piece, Mom's node has no key for the new
     // epoch.
-    let entries = world.space(ming, space).unwrap().entries();
-    world.nodes[mom].node.space(space).unwrap();
+    let entries = world.log(ming, space).unwrap().entries();
+    world.nodes[mom].node.log(space).unwrap();
     let pieces = world.nodes[ming].contents.0.clone();
     world.nodes[mom].contents.0.extend(pieces);
-    let mut copy = fileos_dir::Space::from_genesis(&entries[0]).unwrap();
+    let mut copy = fileos_dir::Log::from_genesis(&entries[0]).unwrap();
     copy.insert(entries[1..].to_vec()).unwrap();
     let ring = copy.keyring(&[&world.nodes[mom].key]);
-    let file = copy.find("after").remove(0);
+    let file = copy.lookup("after").remove(0);
     let v = &file.versions[0];
     assert_eq!(copy.data_keys(&ring, file.id, v), Vec::<[u8; 32]>::new());
 }
@@ -514,20 +509,21 @@ fn a_node_knows_before_it_writes_if_it_has_the_key() {
     let (ming, relay) = (world.add(1), world.add(2));
     let space = world.create(ming);
     world
-        .give(ming, space, relay, &[DataKeep, FilesCreate], all())
+        .give(ming, space, relay, &[DataKeep, FilesCreate], all(space))
         .unwrap();
     world.put(ming, space, "a", b"x").unwrap();
     world.connect(ming, relay);
     world.follow(relay, space);
     // The relay keeps the space, but it is no reader, so it gets no keys:
     // a write there would fail, and the node can say so first.
-    assert!(world.space(relay, space).is_some());
-    assert!(world.nodes[ming].node.can_seal(space, "b"));
-    assert!(!world.nodes[relay].node.can_seal(space, "b"));
+    assert!(world.log(relay, space).is_some());
+    let top = World::top(space);
+    assert!(world.nodes[ming].node.can_seal(space, top));
+    assert!(!world.nodes[relay].node.can_seal(space, top));
     assert!(
         !world.nodes[relay]
             .node
-            .can_seal(fileos_core::Hash::of(b"x"), "b")
+            .can_seal(fileos_core::Hash::of(b"x"), top)
     );
 }
 
@@ -537,6 +533,7 @@ fn a_member_of_a_group_gets_the_keys_of_the_group() {
     let (ming, mom) = (world.add(1), world.add(2));
     let space = world.create(ming);
     world.put(ming, space, "photos/a.jpg", b"jpeg").unwrap();
+    let photos = world.mkdir(ming, space, "photos").unwrap();
     let family = world
         .write(
             ming,
@@ -554,12 +551,12 @@ fn a_member_of_a_group_gets_the_keys_of_the_group() {
                 to: Principal::Group(family),
                 effect: Effect::Allow,
                 permissions: vec![DataKeep, FilesRead],
-                on: Resource::Prefix("photos/".into()),
+                on: Resource::Node(photos),
             }],
         )
         .unwrap();
     // Mom keeps the space, but is not in the family yet.
-    world.give(ming, space, mom, &[DataKeep], all()).unwrap();
+    world.give(ming, space, mom, &[DataKeep], all(space)).unwrap();
     world.connect(ming, mom);
     world.follow(mom, space);
     assert_eq!(
@@ -588,9 +585,9 @@ fn a_grant_on_one_file_opens_that_file_only() {
     let space = world.create(ming);
     let cat = world.put(ming, space, "2026/cat.jpg", b"cat").unwrap();
     world.put(ming, space, "2026/dog.jpg", b"dog").unwrap();
-    world.give(ming, space, chat, &[DataKeep], all()).unwrap();
+    world.give(ming, space, chat, &[DataKeep], all(space)).unwrap();
     world
-        .give(ming, space, chat, &[FilesRead], Resource::File(cat))
+        .give(ming, space, chat, &[FilesRead], Resource::Node(cat))
         .unwrap();
     world.connect(ming, chat);
     world.follow(chat, space);
@@ -599,17 +596,16 @@ fn a_grant_on_one_file_opens_that_file_only() {
         world.read(chat, space, "2026/dog.jpg"),
         Vec::<Vec<u8>>::new()
     );
-    // Renamed, it is still the same key.
-    world
-        .change(ming, space, cat, "best/cat.jpg", Some(b"cat"))
-        .unwrap();
+    // Moved, it is still the same key.
+    let best = world.mkdir(ming, space, "best").unwrap();
+    world.mv(ming, space, cat, best).unwrap();
     assert_eq!(world.read(chat, space, "best/cat.jpg"), [b"cat".to_vec()]);
     // In a new epoch the file gets a new data key, and the reader gets it.
     let other = world.add(9);
-    let g = world.give(ming, space, other, &[FilesRead], all()).unwrap();
+    let g = world.give(ming, space, other, &[FilesRead], all(space)).unwrap();
     world.take(ming, space, g).unwrap();
     world
-        .change(ming, space, cat, "best/cat.jpg", Some(b"cat, again"))
+        .change(ming, space, cat, "cat.jpg", Some(b"cat, again"))
         .unwrap();
     assert_eq!(
         world.read(chat, space, "best/cat.jpg"),
@@ -622,7 +618,7 @@ fn a_deleted_file_cannot_be_opened_once_its_keys_are_dropped() {
     let (mut world, ming, mom, space) = family();
     let secret = world.put(ming, space, "secret.txt", b"burn this").unwrap();
     let old = world
-        .space(ming, space)
+        .log(ming, space)
         .unwrap()
         .file(secret)
         .unwrap()
@@ -634,7 +630,7 @@ fn a_deleted_file_cannot_be_opened_once_its_keys_are_dropped() {
     // Time goes by: the bin empties and the epoch is old, so the next
     // checkpoint starts a new epoch and drops the old keys.
     let other = world.add(9);
-    let grant = world.give(ming, space, other, &[FilesRead], all()).unwrap();
+    let grant = world.give(ming, space, other, &[FilesRead], all(space)).unwrap();
     world.take(ming, space, grant).unwrap();
     world.wait(31 * 24 * 60 * 60 * 1000);
     world.checkpoint(ming, space).unwrap();
@@ -642,7 +638,7 @@ fn a_deleted_file_cannot_be_opened_once_its_keys_are_dropped() {
     world.compact(mom, space);
     for node in [ming, mom] {
         let n = &mut world.nodes[node];
-        let s = n.node.space(space).unwrap();
+        let s = n.node.log(space).unwrap();
         assert!(s.file(secret).is_none(), "the file is gone");
         let ring = s.keyring(&[&n.key]);
         assert!(
@@ -659,10 +655,10 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
     let secret = world.put(ming, space, "secret", b"burn this").unwrap();
     assert_eq!(world.read(mom, space, "secret"), [b"burn this".to_vec()]);
     // Someone keeps a copy of every entry and every piece.
-    let archive = world.space(ming, space).unwrap().entries();
+    let archive = world.log(ming, space).unwrap().entries();
     let pieces = world.nodes[ming].contents.0.clone();
     let old = world
-        .space(ming, space)
+        .log(ming, space)
         .unwrap()
         .file(secret)
         .unwrap()
@@ -694,7 +690,7 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
         .iter()
         .map(|(_, k)| fileos_dir::crypto::Recipient::from_secret(*k))
         .collect();
-    let mut copy = fileos_dir::Space::from_genesis(&archive[0]).unwrap();
+    let mut copy = fileos_dir::Log::from_genesis(&archive[0]).unwrap();
     copy.insert(archive[1..].to_vec()).unwrap();
     let mom_key = world.nodes[mom].key.clone();
     let ring = copy.keyring_with(&[&mom_key], &stolen);
@@ -709,7 +705,7 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
     let store = MemContents(pieces);
     assert!(
         keys.iter()
-            .any(|k| fileos_dir::content::open(&old.content.unwrap(), k, &store).is_some())
+            .any(|k| fileos_dir::content::open(&old.content, k, &store).is_some())
     );
 }
 

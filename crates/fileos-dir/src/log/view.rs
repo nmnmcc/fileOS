@@ -252,14 +252,7 @@ impl View<'_> {
     /// in a dir in the trash, when that dir went there (the latest of its
     /// dirs, for a file).
     pub(super) fn trash_times(&self) -> BTreeMap<Id, u64> {
-        let mut unlinked: BTreeMap<Id, u64> = self.state.trashed.clone();
-        for (at, _, child) in &self.state.unlinks {
-            if self.counts(*at) {
-                let time = self.log.known[&self.state.order[*at]].entry.header.time;
-                let t = unlinked.entry(*child).or_insert(time);
-                *t = (*t).max(time);
-            }
-        }
+        let unlinked = self.unlinked();
         let mut out = BTreeMap::new();
         let ids: Vec<Id> = self
             .state
@@ -274,6 +267,20 @@ impl View<'_> {
             }
         }
         out
+    }
+
+    /// For each file and dir that was taken out of a dir, the time of the
+    /// latest entry that did it.
+    fn unlinked(&self) -> BTreeMap<Id, u64> {
+        let mut unlinked: BTreeMap<Id, u64> = self.state.unlinked.clone();
+        for (at, _, child) in &self.state.unlinks {
+            if self.counts(*at) {
+                let time = self.log.known[&self.state.order[*at]].entry.header.time;
+                let t = unlinked.entry(*child).or_insert(time);
+                *t = (*t).max(time);
+            }
+        }
+        unlinked
     }
 
     fn trash_time(&self, id: Id, unlinked: &BTreeMap<Id, u64>, out: &mut BTreeMap<Id, u64>) -> u64 {
@@ -478,11 +485,10 @@ impl View<'_> {
             .collect();
         links.sort();
         links.dedup();
-        let with_links: BTreeSet<Id> = links.iter().map(|l| l.2).collect();
-        let trashed: Vec<(Id, u64)> = trash
-            .iter()
-            .filter(|(id, _)| kept.contains(id) && !with_links.contains(id))
-            .map(|(id, t)| (*id, *t))
+        let unlinked: Vec<(Id, u64)> = self
+            .unlinked()
+            .into_iter()
+            .filter(|(id, _)| kept.contains(id))
             .collect();
         let mut grants: Vec<Given> = self.grants().into_iter().cloned().collect();
         grants.sort_by_key(|g| g.id);
@@ -554,6 +560,9 @@ impl View<'_> {
         for (_, _, heads) in &files {
             needed.extend(heads.iter().filter_map(|v| v.key.as_ref().map(|w| w.epoch)));
         }
+        // Wraps in the newest epochs only: older keys are of no use, as the
+        // data keys of the newest versions are wrapped again in each new
+        // epoch.
         let mut wraps: Vec<(Id, Wrapped)> = self
             .state
             .wraps
@@ -562,7 +571,7 @@ impl View<'_> {
                 self.counts(*at)
                     && kept.contains(id)
                     && kept.contains(&w.dir)
-                    && needed.contains(&w.epoch)
+                    && epochs.contains(&w.epoch)
             })
             .map(|(_, id, w)| (*id, w.clone()))
             .collect();
@@ -599,7 +608,7 @@ impl View<'_> {
         Summary {
             files,
             links,
-            trashed,
+            unlinked,
             grants,
             groups,
             identities,

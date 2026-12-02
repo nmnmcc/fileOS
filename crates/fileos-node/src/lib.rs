@@ -777,7 +777,7 @@ impl Node {
                     g_.effect,
                     g_.to,
                     permissions,
-                    g_.on,
+                    on_text(s, &g_.on),
                     if g.in_effect { "" } else { " (not in effect)" }
                 )
             })
@@ -1835,5 +1835,19 @@ fn more_wraps(
             sealed: Vec::new(),
             rewrap,
         });
+    }
+}
+
+/// What a grant is on, for people: the whole space, a dir by its path, or a
+/// file by its ID.
+fn on_text(s: Space<'_>, on: &Resource) -> String {
+    match on {
+        Resource::Node(id) if *id == s.top() => "the whole space".into(),
+        Resource::Node(id) if s.file(*id).is_some_and(|f| !f.is_dir()) => format!("file {id}"),
+        Resource::Node(id) => match s.paths(*id).first() {
+            Some(path) => format!("dir {path:?} ({id})"),
+            None => format!("{id} (not in the tree)"),
+        },
+        Resource::Group(id) => format!("group {id}"),
     }
 }

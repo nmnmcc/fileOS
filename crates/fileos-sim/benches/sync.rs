@@ -20,7 +20,7 @@ fn main() {
                 space,
                 reader,
                 &[Permission::FilesRead],
-                Resource::Prefix(String::new()),
+                Resource::Node(World::top(space)),
             )
             .unwrap();
 
@@ -37,8 +37,8 @@ fn main() {
         world.follow(reader, space);
         let sync = start.elapsed();
         assert_eq!(
-            world.space(writer, space).unwrap().digest(),
-            world.space(reader, space).unwrap().digest()
+            world.log(writer, space).unwrap().digest(),
+            world.log(reader, space).unwrap().digest()
         );
 
         let start = Instant::now();

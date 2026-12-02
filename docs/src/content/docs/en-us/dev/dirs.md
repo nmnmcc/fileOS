@@ -3,12 +3,17 @@ title: "Files and dirs: one tree"
 description: The planned model. Files have IDs, a dir is a file, and every node has one tree. Logs are hidden. Spaces, mounts and views go away.
 ---
 
-:::note[Status: planned]
-This is the design for the next changes. Nothing on this page is built yet.
-Until it is, the other pages say how the code works today. The steps of the
-work are in [Order of work](#order-of-work). This page is the plan that each
-step follows; when a step makes it more exact, the step changes this page
-too.
+:::note[Status: built in part]
+This is the design for the next changes. The steps of the work are in
+[Order of work](#order-of-work). Step 2 is built, in `fileos-dir`: files and
+dirs with IDs, `Link` and `Unlink`, the tree rule, the trash, and grants and
+keys by ID. The node, the command line and the gateway still say "space" for
+now: a space is a log, mounted at a path of the node, and the node walks
+paths in it from its top dir. Steps 3 to 7 (logs that split, one tree on a
+node, apps, the command line and `/by-id`) are still planned; for those
+parts, the other pages say how the code works today. This page is the plan
+that each step follows; when a step makes it more exact, the step changes
+this page too.
 :::
 
 ## The goal
@@ -69,9 +74,10 @@ changes: not on a rename, not on a move, not when the file goes to another
 log.
 
 A file's **name is its own**: one part, with no `/` in it. It is kept on its
-versions, as today, so a rename is a new version. Names are UTF-8 in NFC
-form and case-sensitive; `.`, `..` and the empty name are not allowed, and
-names have a size limit.
+versions, as today, so a rename is a new version. Names are UTF-8 and
+case-sensitive. A name is not empty, is not `.` or `..`, has no `/` or NUL in
+it, and is at most 255 bytes. Names are to be in NFC form, but this is not
+checked yet: the check needs a new dependency.
 
 A file has a **kind**, set when it is made, which never changes:
 
@@ -83,9 +89,9 @@ pub enum FileKind {
 ```
 
 A **dir** is a file of kind `Dir`. Its content is the set of the IDs of its
-children. That set is not stored as bytes: it is made from the `Link` and
-`Unlink` acts in the log. The versions of a dir carry its name and the
-empty content.
+children. That set is not stored as bytes: it is made from the `Create`,
+`Link` and `Unlink` acts in the log. The versions of a dir carry its name and
+the empty content, and a `Change` of a dir has no key.
 
 ```
 /                        the root dir                 (top dir of the home log)
@@ -117,17 +123,17 @@ pub enum Act {
         /// another log (a split, see below).
         dir: Option<Id>,
     },
-    /// Makes a file or a dir in the dir `in`, which is in this log. The ID is
-    /// the place of this act. This act is also the first link of the new
-    /// file into `in`.
+    /// Makes a file or a dir in the dir `dir`, which is in this log. The ID
+    /// is the place of this act. This act is also the first link of the new
+    /// file into `dir`.
     Create {
         kind: FileKind,
-        r#in: Id,
+        dir: Id,
         name: String,
         /// The empty content for a dir.
         content: Content,
-        /// For a file: its data key, wrapped under the key of `in`.
-        /// For a dir: its own key, wrapped under the key of `in`.
+        /// For a file: its data key, wrapped under the key of `dir`.
+        /// For a dir: its own key, wrapped under the key of `dir`.
         key: Option<Wrapped>,
     },
     /// A new version of a file or a dir, after the versions in `parents`.
@@ -161,7 +167,9 @@ pub enum Act {
 }
 ```
 
-The field `in` is a keyword in Rust, so the code names it `r#in` or `dir`.
+The field of `Create` is named `dir`, not `in`, because `in` is a keyword in
+Rust. Until step 3, only `Genesis { dir: None }` and `Link { log: None }` are
+valid.
 
 `Change` always has content. The old delete (a `Change` with no content) is
 gone, so **there is one way to remove a file: unlink it**.
@@ -198,9 +206,11 @@ a dir that is in the trash is in the trash too, unless it is also in a dir
 that is in the tree.
 
 Nothing is lost at once. A file can come back from the trash with a `Link`.
-At a checkpoint, a file that has been in the trash for longer than
-`retention.deleted_days` (counted from the entry that took its last live
-link) is dropped, with its versions, as deleted files are today.
+The time a file or dir went to the trash is the time of the newest `Unlink`
+entry of it (the summary keeps this time for each one). A file or dir under a
+dir in the trash has the trash time of that dir. At a checkpoint, what has
+been in the trash for longer than `retention.deleted_days` is dropped, with
+its versions. The top dir is never dropped.
 
 ## The tree rule
 
@@ -214,7 +224,8 @@ another moves B into A. So the state uses this rule:
 1. Take every live link whose child is a dir of this log, **in the order of
    their act IDs** (the hash of the entry, then the index).
 2. Keep a link only when the dir has **no parent yet**, and the link **makes
-   no cycle** with the links kept before it.
+   no cycle** with the links kept before it. (A `Create` of a dir is its
+   first link.)
 3. The other links are kept in the log but **have no effect**.
 4. A dir that has live links but none that takes effect (this needs two moves
    at the same time that would make a loop) is placed **in the top dir of its
@@ -244,6 +255,26 @@ A write is checked against the tree **in its causal past**, as grants are
 today. So a write into a dir that someone moved out of a shared dir at the
 same time is valid, if it was valid where the dir was when it was written.
 
+These writes are not valid:
+
+- A `Link` of a dir that does not, in the same entry, `Unlink` every live
+  link of that dir (a dir has one parent).
+- A `Link` of a dir that makes a cycle in the tree of its causal past.
+- A `Link` whose child is the top dir of the log.
+- A `Create` or `Change` of a dir with content that is not empty, or a
+  `Change` of a dir with a key.
+- A name that breaks the rules in [IDs and names](#ids-and-names).
+
+### Finding files
+
+`Log` has no list of files by name. It has `children(dir)`; `parent(dir)`;
+`dirs_of(id)`, the dirs a file is in; `paths(id)`, every path of a file;
+`walk()`, every path in the tree; `trash()`; and `lookup(path)`, which walks
+a path from the top dir. Two dirs in one dir can have the same name, after
+two creates at the same time, so `lookup` follows every dir with that name.
+The name of a file with more than one head version is the name of its first
+head, until the display rule is built.
+
 ## Grants
 
 ```rust
@@ -267,17 +298,22 @@ Permissions for the acts of files:
 
 | Act                              | Needs                                                           |
 | -------------------------------- | --------------------------------------------------------------- |
-| `Create { in }`, `Link { dir }`  | `files.create` on `in` or `dir`                                 |
+| `Create { dir }`                 | `files.create` on `dir`                                         |
+| `Link { dir, child }`            | `files.create` on `dir`, and `files.read` on `child`            |
 | `Unlink { dir }`                 | `files.delete` on `dir`                                         |
 | `Change { file }` (a rename too) | `files.change` on the file                                      |
 | A move                           | `files.delete` on the old dir and `files.create` on the new dir |
-| Listing a dir                    | `files.list` on the dir (it is checked now; today it is not)    |
+| Listing a dir                    | `files.list` on the dir                                         |
 | Reading a file                   | `files.read` on the file, and a key for it                      |
+
+`Link` needs `files.read` on the child, so that a link cannot be used to
+get access to a file that the writer cannot read. The node still lets
+`files.read` stand in for `files.list` when it lists a dir.
 
 Strong removal, deny wins, giving on only the same or smaller, and taking
 back what was given on: no change. The permission `space.checkpoint` is
 renamed `data.checkpoint`, and the "Space" group of permissions becomes part
-of the "Keep" group.
+of the "Keep" group. `data.checkpoint` is needed on the top dir of the log.
 
 ## Keys
 
@@ -312,10 +348,21 @@ pub struct Wrapped {
 ```
 
 The AAD of a wrapped key is `("fileOS wrapped key", epoch, dir)`. In a new
-epoch, `Keys { rewrap }` wraps again the keys of dirs (under their parent)
-and the data keys of files (under each dir they are in). HPKE recipients,
-epochs, a new epoch when someone loses access, and destroying keys at
-checkpoints: no change.
+epoch, every dir gets a new key, from the top dir down (dirs in the trash go
+under the top dir), and `Keys { rewrap }` wraps again the keys of dirs (under
+their parent) and the data keys of files (under each dir they are in).
+
+- Moving or linking a file wraps its data key under the new dir (the `key`
+  of the `Link`).
+- When a `Change` gives a file that is in many dirs a new data key, the
+  `Change` wraps it under one dir, and a `Keys { epoch: None, rewrap }` act in
+  the same entry wraps it under the others. A rewrap with no epoch is only
+  for files, and needs `files.change` on the file.
+- When a dir has no key in the newest epoch (for example, it was made by a
+  writer who had no key), the node starts a new epoch.
+
+HPKE recipients, epochs, a new epoch when someone loses access, and
+destroying keys at checkpoints: no change.
 
 ## Logs
 
@@ -382,8 +429,8 @@ pub struct Adopted {
     /// The dirs among `nodes` that it is in (links that took effect for a
     /// dir; live links for a file). Each one counts as a link made by this
     /// act. Empty for the adopted node itself.
-    pub r#in: Vec<Id>,
-    /// Its key wrapped under the key of each dir in `in`, in the new
+    pub dirs: Vec<Id>,
+    /// Its key wrapped under the key of each dir in `dirs`, in the new
     /// epoch. For a split, the adopted node's key is the new epoch root key.
     pub keys: Vec<Wrapped>,
 }
@@ -652,16 +699,20 @@ migration.
 Each step is one pull request. `main` is green after each one.
 
 1. **This page.**
-2. **`fileos-dir`**: rename the crate `fileos-space` to `fileos-dir`. Dirs,
-   `FileKind`, `Create { in }`, `Link`, `Unlink`, the tree rule, the trash,
-   `children()`. The `Summary` and the digest include membership. Grants and
-   keys by ID in the same step, so that no code is written for prefixes on a
-   tree only to be taken out again: `Resource::Node`, `KeyRef::Dir`,
-   `Wrapped.dir`, a key for each dir, `files.list` checked, `data.checkpoint`.
-   The node keeps working with paths: it walks a path in a log, and makes
-   the dirs that are not there. Simulation tests: concurrent moves, cycles,
-   add-wins, grants and keys after moves, and the state made step by step
-   against the state worked out from all entries.
+2. **`fileos-dir`** (done): rename the crate `fileos-space` to
+   `fileos-dir`, and `Space` to `Log`. Dirs, `FileKind`, `Create { dir }`,
+   `Link`, `Unlink`, the tree rule, the trash, `children()`. The `Summary`,
+   snapshots and the digest include kinds and membership (the digest counts
+   links with both ends in the tree). Grants and keys by ID in the same step,
+   so that no code is written for prefixes on a tree only to be taken out
+   again: `Resource::Node`, `KeyRef::Dir`, `Wrapped.dir`, a key for each dir,
+   `files.list` checked, `data.checkpoint`. The node keeps working with
+   paths: it walks a path in a log, and makes the dirs that are not there. A
+   remove is an `Unlink`; a rename to another dir is a `Change` with an
+   `Unlink` and a `Link` in the same entry; the home names `.mounts/…` and
+   `.views/…` are dirs inside each other. Simulation tests: concurrent moves,
+   cycles, add-wins, grants and keys after moves, and the state made step by
+   step against the state worked out from all entries.
 3. **Split and moves between logs**: `Genesis { dir }`, `Adopt`, `Moved`, and
    the simulation tests in [At the same time as a
    split](#at-the-same-time-as-a-split).

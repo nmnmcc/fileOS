@@ -205,9 +205,9 @@ struct State {
     unlinks: Vec<(usize, Id, Id)>,
     /// Places in `unlinks`, by (dir, child).
     by_pair: BTreeMap<(Id, Id), Vec<usize>>,
-    /// From the base: when each file or dir with no live link went to the
-    /// trash.
-    trashed: BTreeMap<Id, u64>,
+    /// From the base: for each file and dir that was taken out of a dir,
+    /// the time of the latest entry that did it.
+    unlinked: BTreeMap<Id, u64>,
     gives: Vec<Giv>,
     /// (place of the entry, the grant taken back)
     takes: Vec<(usize, Id)>,
@@ -731,8 +731,8 @@ impl Log {
                 add_link(&mut state, BASE, *id, *dir, *child);
             }
             state
-                .trashed
-                .extend(base.snapshot.summary.trashed.iter().copied());
+                .unlinked
+                .extend(base.snapshot.summary.unlinked.iter().copied());
             for (id, owner) in &base.snapshot.summary.groups {
                 state.groups.push((BASE, *id, *owner));
             }
@@ -1593,6 +1593,14 @@ impl Log {
     /// file, every dir it has a live link into.
     pub fn dirs_of(&self, id: Id) -> Vec<Id> {
         self.now().dirs_of(id)
+    }
+
+    /// Every dir where a file or dir has a live link, also links of a dir
+    /// that have no effect by the tree rule. A move takes it out of all of
+    /// them.
+    pub fn linked_in(&self, id: Id) -> Vec<Id> {
+        let dirs: BTreeSet<Id> = self.now().links_of(id).map(|l| l.dir).collect();
+        dirs.into_iter().collect()
     }
 
     /// Every dir in the tree, each after its parent, from the top dir.

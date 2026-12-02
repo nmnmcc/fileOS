@@ -1023,6 +1023,11 @@ impl Inner {
         // The data space stays owned by the key the app had: that key gives
         // the key it has now every permission on it.
         if let Some(data) = old.data {
+            // The whole data space: its own top dir.
+            let all = Resource::Node(Id {
+                entry: data,
+                index: 0,
+            });
             if changes_key {
                 let every: Vec<Permission> = READ.into_iter().chain(WRITE).chain(MANAGE).collect();
                 let to = Principal::Key(now.public());

@@ -17,9 +17,10 @@ pub struct Summary {
     /// Every live link: (the act that made it, the dir, the child). Links
     /// with no effect by the tree rule are here too.
     pub links: Vec<(Id, Id, Id)>,
-    /// The files and dirs with no live link, with the time they went to
-    /// the trash.
-    pub trashed: Vec<(Id, u64)>,
+    /// For each file and dir that was taken out of a dir, the time of the
+    /// latest entry that did it: when it is in the trash, it went there
+    /// then.
+    pub unlinked: Vec<(Id, u64)>,
     pub grants: Vec<Given>,
     /// Every group, with its owner.
     pub groups: Vec<(Id, Principal)>,
@@ -36,8 +37,8 @@ pub struct Summary {
     /// need. Keys that nothing needs are left out, so content that is gone
     /// cannot be opened again (crypto-shredding).
     pub sealed: Vec<Sealed>,
-    /// Keys of files and dirs wrapped under the keys of dirs, in the epochs
-    /// that are still needed.
+    /// Keys of files and dirs wrapped under the keys of dirs, in the newest
+    /// epochs.
     pub wraps: Vec<(Id, Wrapped)>,
     /// The newest recipient key of each device, with the time it was made.
     pub recipients: Vec<(PublicKey, Bytes, u64)>,
