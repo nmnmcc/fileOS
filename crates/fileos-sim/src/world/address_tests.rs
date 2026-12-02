@@ -148,3 +148,33 @@ fn records_of_other_nodes_are_not_kept() {
         .unwrap();
     assert!(!world.addresses(home).contains_key(&world.key(vps)));
 }
+
+#[test]
+fn a_revoked_node_gets_no_records_and_a_forged_revocation_does_nothing() {
+    let mut world = World::default();
+    world.pass(1_000_000);
+    let (home, vps, phone) = (world.add(1), world.add(2), world.add(3));
+    let (signing, did) = identity(&mut world, &[home, vps, phone]);
+    world.connect(home, vps);
+    world
+        .set_addresses(vps, &["/ip4/192.0.2.2/tcp/4001"], 1)
+        .unwrap();
+
+    // A revocation that the identity did not sign removes nothing.
+    let forged =
+        fileos_id::NodeRevocation::sign(&did, &SecretKey::from_seed(&[7; 32]), world.key(vps));
+    world.revoke(home, vec![Bytes(forged.to_bytes())]);
+    assert!(world.addresses(home).contains_key(&world.key(vps)));
+
+    // The phone is revoked before it connects: home does not take it as a
+    // node of the identity, and sends it no records.
+    let revocation = fileos_id::NodeRevocation::sign(&did, &signing, world.key(phone));
+    world.revoke(home, vec![Bytes(revocation.to_bytes())]);
+    world.connect(home, phone);
+    assert_eq!(world.peer_identity(home, phone), None);
+    assert_eq!(world.addresses(phone).len(), 0);
+    world
+        .set_addresses(home, &["/ip4/192.0.2.1/tcp/4001"], 1)
+        .unwrap();
+    assert_eq!(world.addresses(phone).len(), 0);
+}

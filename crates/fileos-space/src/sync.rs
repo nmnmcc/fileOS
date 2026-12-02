@@ -866,7 +866,7 @@ impl Node {
         records: Vec<(Bytes, Bytes)>,
         step: &mut Step,
     ) {
-        let Some((did, ops, _)) = self.identity.clone() else {
+        let Some(did) = self.identity() else {
             return;
         };
         let now = self.time;
@@ -876,11 +876,7 @@ impl Node {
                 continue;
             };
             if record.check(now).is_err()
-                || Self::check_proof(record.node, &ops, &cert).ok() != Some(did)
-                || self
-                    .revocations
-                    .iter()
-                    .any(|(d, n, _)| *d == did && *n == record.node)
+                || self.check_proof(record.node, &[], &cert).ok() != Some(did)
                 || self
                     .addresses
                     .get(&record.node)
@@ -937,9 +933,6 @@ impl Node {
                 continue;
             };
             if !self.revocations.iter().any(|(_, _, b)| *b == bytes) {
-                if self.identity.as_ref().is_some_and(|(d, _, _)| *d == did) {
-                    self.addresses.remove(&r.node);
-                }
                 self.revocations.push((did, r.node, bytes.clone()));
                 new.push(bytes);
             }
@@ -950,6 +943,17 @@ impl Node {
             }
             self.unvouch_all(&mut step);
             self.drop_revoked_proofs();
+            // Records of nodes that are no longer good go, but only by a
+            // revocation that a signing key of the identity signed.
+            let gone: Vec<PublicKey> = self
+                .addresses
+                .iter()
+                .filter(|(node, k)| self.check_proof(**node, &[], &k.cert).is_err())
+                .map(|(node, _)| *node)
+                .collect();
+            for node in gone {
+                self.addresses.remove(&node);
+            }
         }
         step
     }
