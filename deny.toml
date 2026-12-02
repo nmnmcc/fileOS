@@ -56,18 +56,15 @@ deny = [
 ]
 # Duplicates we cannot take out: each comes from an upstream crate.
 skip = [
-  # libp2p-noise (snow) and cranelift are on the older RustCrypto crates;
-  # ed25519-dalek 3 (libp2p-identity) is on the newer ones.
-  { crate = "block-buffer@0.10.4", reason = "snow, cranelift-codegen (sha2 0.10)" },
-  { crate = "chacha20@0.9.1", reason = "snow" },
-  { crate = "cpufeatures@0.2.17", reason = "snow, sha2 0.10" },
-  { crate = "crypto-common@0.1.7", reason = "snow, sha2 0.10" },
-  { crate = "curve25519-dalek@4.1.3", reason = "snow" },
-  { crate = "digest@0.10.7", reason = "snow, sha2 0.10" },
-  { crate = "fiat-crypto@0.2.9", reason = "curve25519-dalek 4, for snow" },
-  { crate = "sha2@0.10.9", reason = "snow, cranelift-codegen" },
+  # cranelift is on sha2 0.10 and the older RustCrypto crates; the rest of
+  # the tree is on the newer ones.
+  { crate = "block-buffer@0.10.4", reason = "sha2 0.10, in cranelift-codegen" },
+  { crate = "cpufeatures@0.2.17", reason = "sha2 0.10, in cranelift-codegen" },
+  { crate = "crypto-common@0.1.7", reason = "sha2 0.10, in cranelift-codegen" },
+  { crate = "digest@0.10.7", reason = "sha2 0.10, in cranelift-codegen" },
+  { crate = "sha2@0.10.9", reason = "sha2 0.10, in cranelift-codegen" },
   { crate = "getrandom@0.2.17", reason = "ring" },
-  { crate = "getrandom@0.3.4", reason = "libp2p-noise and snow; libp2p itself is on 0.4" },
+  { crate = "getrandom@0.3.4", reason = "libp2p-noise and fileos-store; libp2p itself is on 0.4" },
   { crate = "r-efi@5.3.0", reason = "getrandom 0.3, on UEFI only" },
   { crate = "thiserror@1.0.69", reason = "rtnetlink (Linux only), through if-watch in libp2p" },
   { crate = "thiserror-impl@1.0.69", reason = "rtnetlink (Linux only), through if-watch in libp2p" },
@@ -81,14 +78,6 @@ skip = [
   { crate = "wit-parser@0.262.0", reason = "wit-bindgen 0.63; Wasmtime 51 uses 0.263" },
   { crate = "wit-bindgen@0.57.1", reason = "wasip2 in the host dependency tree" },
   { crate = "windows-sys@0.52.0", reason = "ring, on Windows only" },
-  # hpke (encryption of spaces) is on the newer RustCrypto crates; snow, in
-  # libp2p-noise, is on the older ones.
-  { crate = "aead@0.5.2", reason = "snow" },
-  { crate = "chacha20poly1305@0.10.1", reason = "snow" },
-  { crate = "cipher@0.4.4", reason = "snow" },
-  { crate = "inout@0.1.4", reason = "snow" },
-  { crate = "poly1305@0.8.0", reason = "snow" },
-  { crate = "universal-hash@0.5.1", reason = "snow" },
 ]
 
 [sources]
