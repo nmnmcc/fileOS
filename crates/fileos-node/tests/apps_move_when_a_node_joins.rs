@@ -90,6 +90,16 @@ async fn join(laptop: &Node, vps: &Node) -> Vec<String> {
     logs
 }
 
+/// Waits until `node` logs a line with `text` in it. The app moves when the
+/// seed of app keys is here, which can be a little after the home space.
+async fn until_logged(node: &Node, mut logs: Vec<String>, text: &str) {
+    until(&format!("the node logs {text:?}"), || {
+        logs.extend(node.status().logs);
+        logs.iter().any(|l| l.contains(text))
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_installed_before_joining_keeps_its_data_and_grants() {
     let photos = apps().join("Photos.app");
@@ -115,11 +125,12 @@ async fn an_app_installed_before_joining_keeps_its_data_and_grants() {
     assert_eq!(status, 201);
 
     let logs = join(&laptop, &vps).await;
-    assert!(
-        logs.iter()
-            .any(|l| l.contains("the app photos of this node is now an app of the identity")),
-        "{logs:?}"
-    );
+    until_logged(
+        &vps,
+        logs,
+        "the app photos of this node is now an app of the identity",
+    )
+    .await;
 
     // The app is in the home space of the identity: the laptop runs it too.
     until("the laptop runs the photos app", || {
@@ -214,11 +225,7 @@ async fn an_app_the_identity_has_already_does_not_move() {
     .unwrap();
 
     let logs = join(&laptop, &vps).await;
-    assert!(
-        logs.iter()
-            .any(|l| l.contains("the identity has the app photos already")),
-        "{logs:?}"
-    );
+    until_logged(&vps, logs, "the identity has the app photos already").await;
     // The VPS uses the app of the identity, with the view the laptop gave
     // it, and not the one it had.
     let view = |node: &Node| -> Vec<String> {
