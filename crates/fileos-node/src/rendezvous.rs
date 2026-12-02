@@ -20,8 +20,9 @@ use super::{Changed, IDENTITY_AT, Inner, Node};
 /// identity that has no list of its own.
 ///
 /// It is empty: the project does not run a rendezvous node yet. When it
-/// does, its address goes here, with `/p2p/<peer ID>` at the end, so that
-/// no other node can answer in its place. A test checks that every address
+/// does, its address goes here:
+/// `/dns/rendezvous.fileos.app/tcp/4001/p2p/<peer ID>`. The peer ID at the
+/// end is needed, so that no other node can answer in its place. A test checks that every address
 /// here has one. The node would run the normal `fileos`; nothing in the
 /// kernel needs it, and one command takes it out of the list
 /// (`fileos identity remove-rendezvous`).
