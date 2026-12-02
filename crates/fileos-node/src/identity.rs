@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
 use fileos_dir::{Act, Id, Principal};
+use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
 
-use crate::space::Spaces as _;
 use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
+use crate::space::Spaces as _;
 
 /// Where the identity space is mounted in the home space.
 pub const IDENTITY_AT: &str = "/identity";

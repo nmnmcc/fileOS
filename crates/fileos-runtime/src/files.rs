@@ -8,8 +8,9 @@
 //! grants of the app's key. The host decides what each path is: on a node,
 //! `/cache` has the app's cache files, which stay on that node.
 //!
-//! - A directory is a prefix of names, as in the kernel. An empty directory
-//!   is not kept: making one only says yes.
+//! - A directory is a prefix of names here (real dirs come to apps later;
+//!   see the docs page "Files and dirs"). An empty directory is not kept:
+//!   making one only says yes.
 //! - An open file keeps its bytes here. A write changes them here, and the
 //!   file gets its new version, as one write to the kernel, when the app
 //!   syncs it or closes the last handle to it. Others see the old version

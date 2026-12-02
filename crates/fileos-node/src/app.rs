@@ -7,17 +7,17 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
+use fileos_dir::work::{self, Job, Kind as EventKind};
+use fileos_dir::{Act, Effect, Id, Permission, Principal, Resource};
 use fileos_runtime::{
     AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest, Meta, Stat,
 };
-use fileos_dir::work::{self, Job, Kind as EventKind};
-use fileos_dir::{Act, Effect, Id, Permission, Principal, Resource};
 
-use crate::space::Spaces as _;
 use super::{
     APP_SEED, APPDATA, AccessRequest, Changed, Inner, MANAGE, Node, READ, REQUESTS, Shared, VIEWS,
     ViewMount, WRITE, clean, grant_text, lock, newest_version, parse_grant, parse_permissions,
 };
+use crate::space::Spaces as _;
 
 /// Packs the `.app` folder `dir` into the bytes of an `.app` file: a zip
 /// with no compression, with `manifest.toml` as it is and the other files in
@@ -262,7 +262,7 @@ impl Node {
             .ok_or_else(|| Error::unavailable("the space of the file is not here".into()))?;
         let f = s
             .file(file)
-                        .ok_or_else(|| Error::not_found("the file is not there any more".into()))?;
+            .ok_or_else(|| Error::not_found("the file is not there any more".into()))?;
         let name = f.versions[0].name.clone();
         let short = name.rsplit('/').next().unwrap_or(&name).to_string();
         let takes = lock(&self.shared.receives).get(to).is_some_and(|list| {

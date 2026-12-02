@@ -21,8 +21,8 @@ use std::time::Duration;
 use fileos_core::{Error, Hash, PublicKey};
 use fileos_dir::work::{self, Answer, Fetch, Job, Kind, Next, Request, Route};
 
-use crate::space::Spaces as _;
 use super::{Inner, Node, lock};
+use crate::space::Spaces as _;
 
 /// Where the lists of nodes are, in the home space.
 pub(super) const WORK: &str = ".work/";
@@ -94,7 +94,7 @@ impl Inner {
         };
         home.files()
             .iter()
-                        .filter_map(|f| {
+            .filter_map(|f| {
                 let v = f.versions.first()?;
                 v.name.strip_prefix(ALWAYS_ON)?.parse().ok()
             })
@@ -172,7 +172,7 @@ impl Inner {
         let old: Vec<String> = home
             .files()
             .iter()
-                        .filter_map(|f| {
+            .filter_map(|f| {
                 let v = f.versions.iter().max_by_key(|v| v.time)?;
                 (v.name.starts_with(DONE) && now.saturating_sub(v.time) > DONE_KEPT)
                     .then(|| v.name.clone())

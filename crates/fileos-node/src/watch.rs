@@ -17,13 +17,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fileos_core::{Error, Hash};
-use fileos_runtime::watch::{Change, Include, MAX_BODY, Since, WATCH_PATH, encode};
-use fileos_runtime::{ChangeKind, FsError, Meta, Watch};
 use fileos_dir::Permission;
 use fileos_dir::work::{self, Kind as EventKind};
+use fileos_runtime::watch::{Change, Include, MAX_BODY, Since, WATCH_PATH, encode};
+use fileos_runtime::{ChangeKind, FsError, Meta, Watch};
 
-use crate::space::Spaces as _;
 use super::{Inner, Node, Shared, ViewMount, grant_text, lock, newest_version};
+use crate::space::Spaces as _;
 
 /// How long to wait before the same changes come again, after the app
 /// failed.

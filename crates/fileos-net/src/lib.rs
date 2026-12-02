@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
-use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse};
 use fileos_dir::Msg;
 use fileos_dir::work;
+use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse};
 use libp2p::futures::StreamExt as _;
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;

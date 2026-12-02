@@ -50,7 +50,12 @@ fn two_moves_of_one_dir_at_the_same_time_leave_it_in_one_place() {
     let parent = s.parent(x).unwrap();
     assert!(parent == a || parent == b);
     assert_eq!(s.paths(x).len(), 1, "one place only");
-    assert_eq!(world.read(mom, space, &format!("{}/note", s.paths(x)[0])).len(), 1);
+    assert_eq!(
+        world
+            .read(mom, space, &format!("{}/note", s.paths(x)[0]))
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -144,7 +149,9 @@ fn the_key_of_a_dir_opens_what_is_moved_in_and_not_what_is_moved_out_after_a_new
     let shared = world.mkdir(ming, space, "shared").unwrap();
     let private = world.mkdir(ming, space, "private").unwrap();
     let inner = world.mkdir(ming, space, "private/inner").unwrap();
-    let f = world.put(ming, space, "private/inner/f", b"in a dir").unwrap();
+    let f = world
+        .put(ming, space, "private/inner/f", b"in a dir")
+        .unwrap();
     let g = world.put(ming, space, "private/g", b"a file").unwrap();
     world
         .give(ming, space, chat, &[DataKeep], Resource::Node(top))
@@ -170,7 +177,13 @@ fn the_key_of_a_dir_opens_what_is_moved_in_and_not_what_is_moved_out_after_a_new
     world.mv(ming, space, g, private).unwrap();
     let other = world.add(9);
     let grant = world
-        .give(ming, space, other, &[DataKeep, FilesRead], Resource::Node(top))
+        .give(
+            ming,
+            space,
+            other,
+            &[DataKeep, FilesRead],
+            Resource::Node(top),
+        )
         .unwrap();
     world.connect(ming, other);
     world.follow(other, space);

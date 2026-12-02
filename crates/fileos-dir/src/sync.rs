@@ -31,7 +31,7 @@ use crate::crypto::{self, Key, Random, Recipient, Wrapped};
 use crate::entry::{
     Act, Content, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed,
 };
-use crate::log::{Keyring, Snapshot, Log, Version};
+use crate::log::{Keyring, Log, Snapshot, Version};
 
 /// What [`Node::seal`] gives: the content, the data key wrapped under each
 /// dir it can be wrapped under (none when the log is not encrypted), and
@@ -352,8 +352,7 @@ impl Node {
         keys: &[u8],
     ) -> Option<Sealed> {
         let (recipient, _) = self.logs.get(&log)?.recipient_of(to)?;
-        let (enc, sealed) =
-            crypto::seal_to_recipient(&recipient, &log.0, keys, &mut self.random)?;
+        let (enc, sealed) = crypto::seal_to_recipient(&recipient, &log.0, keys, &mut self.random)?;
         Some(Sealed {
             to,
             refs,
@@ -569,12 +568,17 @@ impl Node {
             let mut keys: BTreeMap<Id, Key> = BTreeMap::from([(top, root)]);
             let mut rewrap = Vec::new();
             let trash = s.trash();
-            let dirs = s.dirs().into_iter().skip(1).map(|d| (d, s.parent(d))).chain(
-                trash
-                    .iter()
-                    .filter(|(f, _)| f.is_dir())
-                    .map(|(f, _)| (f.id, None)),
-            );
+            let dirs = s
+                .dirs()
+                .into_iter()
+                .skip(1)
+                .map(|d| (d, s.parent(d)))
+                .chain(
+                    trash
+                        .iter()
+                        .filter(|(f, _)| f.is_dir())
+                        .map(|(f, _)| (f.id, None)),
+                );
             for (dir, parent) in dirs {
                 let parent = parent.filter(|p| keys.contains_key(p)).unwrap_or(top);
                 let key = self.random.key();
@@ -720,8 +724,7 @@ impl Node {
     fn may_keep(log: &Log, peer: PublicKey) -> bool {
         let whole = Resource::Node(log.top());
         let who = Principal::Key(peer);
-        log.may(who, Permission::DataKeep, &whole)
-            || log.may(who, Permission::FilesRead, &whole)
+        log.may(who, Permission::DataKeep, &whole) || log.may(who, Permission::FilesRead, &whole)
     }
 
     /// Makes a log owned by this node's key. `time` is now, in
@@ -1212,12 +1215,7 @@ impl Node {
     /// # Errors
     ///
     /// When the log is not here, or the key may not do these acts.
-    pub fn write(
-        &mut self,
-        log: Hash,
-        time: u64,
-        acts: Vec<Act>,
-    ) -> Result<(Entry, Step), Error> {
+    pub fn write(&mut self, log: Hash, time: u64, acts: Vec<Act>) -> Result<(Entry, Step), Error> {
         let key = self.key.clone();
         self.write_as(log, &key, time, acts)
     }
@@ -1270,9 +1268,7 @@ impl Node {
             && let Some((did, ops, cert)) = &self.identity
             && s.identities().contains(did)
             && !s.is_node_of(author.public(), *did)
-            && self
-                .tried
-                .insert((log, author.public(), Hash::of(&cert.0)))
+            && self.tried.insert((log, author.public(), Hash::of(&cert.0)))
         {
             new.push(s.write(
                 author,
@@ -1467,14 +1463,7 @@ impl Node {
                     return step;
                 }
                 if let Some(log) = self.logs.get(&id) {
-                    ask_contents(
-                        &mut self.asked,
-                        self.ticks,
-                        peer,
-                        log,
-                        contents,
-                        &mut step,
-                    );
+                    ask_contents(&mut self.asked, self.ticks, peer, log, contents, &mut step);
                 }
             }
         }
@@ -1515,7 +1504,8 @@ impl Node {
                                 .into_iter()
                                 .filter_map(|h| s.entry(h))
                                 .filter(|e| {
-                                    e.header.seq < lengths.get(&e.header.author).copied().unwrap_or(0)
+                                    e.header.seq
+                                        < lengths.get(&e.header.author).copied().unwrap_or(0)
                                 })
                                 .take(HEADS_MAX)
                                 .cloned(),

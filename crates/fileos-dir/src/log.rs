@@ -928,7 +928,12 @@ impl Log {
     }
 
     /// A view after every entry, that works out its own tree.
-    fn view_at<'s>(&'s self, at: Option<usize>, valid: &'s [bool], tree: Option<&'s Tree>) -> View<'s> {
+    fn view_at<'s>(
+        &'s self,
+        at: Option<usize>,
+        valid: &'s [bool],
+        tree: Option<&'s Tree>,
+    ) -> View<'s> {
         View {
             log: self,
             state: &self.state,
@@ -1518,8 +1523,7 @@ impl Log {
                                 Permission::FilesRead,
                                 &view.target(&Resource::Node(*dir)),
                             )
-                            && !(*dir == top
-                                && view.holds(who, Permission::DataCheckpoint, &whole))
+                            && !(*dir == top && view.holds(who, Permission::DataCheckpoint, &whole))
                     }
                     KeyRef::File(id, e) => {
                         *e == epoch
@@ -1899,9 +1903,7 @@ fn record(state: &mut State, at: usize, k: &Known) {
             Act::Genesis { .. } => {
                 state.kinds.insert(id, (at, FileKind::Dir));
             }
-            Act::Create {
-                kind, dir, key, ..
-            } => {
+            Act::Create { kind, dir, key, .. } => {
                 state.kinds.insert(id, (at, *kind));
                 add_link(state, at, id, *dir, id);
                 if let Some(w) = key {

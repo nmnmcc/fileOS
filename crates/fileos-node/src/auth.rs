@@ -4,8 +4,8 @@
 
 use fileos_core::Error;
 
-use crate::space::Spaces as _;
 use super::{Inner, Node, lock};
+use crate::space::Spaces as _;
 
 impl Inner {
     /// The marks that take back signed URLs under `prefix` in the home
@@ -16,7 +16,7 @@ impl Inner {
         };
         home.files()
             .iter()
-                        .filter_map(|f| {
+            .filter_map(|f| {
                 let name = &f.versions.iter().max_by_key(|v| v.time)?.name;
                 name.starts_with(prefix).then(|| name.clone())
             })

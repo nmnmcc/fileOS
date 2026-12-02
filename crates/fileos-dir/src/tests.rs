@@ -63,7 +63,10 @@ fn mkdir(log: &mut Log, by: &SecretKey, dir: Id, name: &str) -> Id {
 
 /// Makes a file in `dir` as `by`, and gives its ID.
 fn put(log: &mut Log, by: &SecretKey, dir: Id, name: &str) -> Id {
-    first(&log.write(by, 0, vec![create(dir, name, name.as_bytes())]).unwrap())
+    first(
+        &log.write(by, 0, vec![create(dir, name, name.as_bytes())])
+            .unwrap(),
+    )
 }
 
 /// A move of `child` from `from` to `to`, in one entry.
@@ -211,7 +214,10 @@ fn a_move_keeps_the_id_and_moves_out_of_a_grant_on_a_dir() {
     log.write(&ming, 0, mv(y2026, cat, best)).unwrap();
     assert_eq!(log.paths(cat), ["best/cat.jpg"]);
     assert!(!log.may_read(who(&mom), cat), "the file left the dir");
-    assert!(log.may_read(who(&chat), cat), "a grant on a file follows it");
+    assert!(
+        log.may_read(who(&chat), cat),
+        "a grant on a file follows it"
+    );
 
     // A rename in the same dir is only a change.
     log.write(
@@ -238,8 +244,12 @@ fn a_grant_on_a_dir_is_not_a_grant_on_a_dir_whose_name_starts_the_same() {
     let y2026 = mkdir(&mut log, &ming, top, "2026");
     let y2026x = mkdir(&mut log, &ming, top, "2026x");
     let a = put(&mut log, &ming, y2026x, "a");
-    log.write(&ming, 0, vec![give(&mom, &[Permission::FilesRead], node(y2026))])
-        .unwrap();
+    log.write(
+        &ming,
+        0,
+        vec![give(&mom, &[Permission::FilesRead], node(y2026))],
+    )
+    .unwrap();
     assert!(!log.may_read(who(&mom), a));
 }
 
@@ -255,19 +265,37 @@ fn a_file_in_two_dirs_is_covered_by_a_grant_on_either() {
     let mut paths = log.paths(cat);
     paths.sort();
     assert_eq!(paths, ["Notes/cat.jpg", "Photos/cat.jpg"]);
-    log.write(&ming, 0, vec![give(&mom, &[Permission::FilesRead], node(notes))])
-        .unwrap();
+    log.write(
+        &ming,
+        0,
+        vec![give(&mom, &[Permission::FilesRead], node(notes))],
+    )
+    .unwrap();
     assert!(log.may_read(who(&mom), cat));
     // A dir is in one dir only: a second link of a dir is not valid.
     log.write(&ming, 0, vec![link(notes, photos)]).unwrap_err();
     // Taking it out of one dir keeps it in the other.
-    log.write(&ming, 0, vec![Act::Unlink { dir: photos, child: cat }])
-        .unwrap();
+    log.write(
+        &ming,
+        0,
+        vec![Act::Unlink {
+            dir: photos,
+            child: cat,
+        }],
+    )
+    .unwrap();
     assert_eq!(log.paths(cat), ["Notes/cat.jpg"]);
     assert!(log.in_tree(cat));
     // Out of the last dir: in the trash, and it can come back.
-    log.write(&ming, 5, vec![Act::Unlink { dir: notes, child: cat }])
-        .unwrap();
+    log.write(
+        &ming,
+        5,
+        vec![Act::Unlink {
+            dir: notes,
+            child: cat,
+        }],
+    )
+    .unwrap();
     assert!(!log.in_tree(cat));
     let trash = log.trash();
     assert_eq!(trash.len(), 1);
@@ -286,8 +314,15 @@ fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     let inner = mkdir(&mut log, &ming, old, "inner");
     let a = put(&mut log, &ming, inner, "a");
     let keep = put(&mut log, &ming, top, "keep");
-    log.write(&ming, 1000, vec![Act::Unlink { dir: top, child: old }])
-        .unwrap();
+    log.write(
+        &ming,
+        1000,
+        vec![Act::Unlink {
+            dir: top,
+            child: old,
+        }],
+    )
+    .unwrap();
     assert!(!log.in_tree(old) && !log.in_tree(inner) && !log.in_tree(a));
     assert!(log.in_tree(keep));
     assert_eq!(log.trash().len(), 3);
@@ -323,11 +358,19 @@ fn grants_are_given_on_only_smaller() {
     )
     .unwrap();
     // Less: fine.
-    log.write(&mom, 0, vec![give(&ann, &[Permission::FilesRead], node(may))])
-        .unwrap();
+    log.write(
+        &mom,
+        0,
+        vec![give(&ann, &[Permission::FilesRead], node(may))],
+    )
+    .unwrap();
     // A dir above, or a permission Mom does not have: not allowed.
-    log.write(&mom, 0, vec![give(&ann, &[Permission::FilesRead], node(top))])
-        .unwrap_err();
+    log.write(
+        &mom,
+        0,
+        vec![give(&ann, &[Permission::FilesRead], node(top))],
+    )
+    .unwrap_err();
     log.write(
         &mom,
         0,
@@ -396,8 +439,12 @@ fn taking_back_a_grant_takes_back_what_was_given_on_from_it() {
             )],
         )
         .unwrap();
-    log.write(&mom, 0, vec![give(&ann, &[Permission::FilesRead], all.clone())])
-        .unwrap();
+    log.write(
+        &mom,
+        0,
+        vec![give(&ann, &[Permission::FilesRead], all.clone())],
+    )
+    .unwrap();
     assert!(log.may(who(&ann), Permission::FilesRead, &all));
     log.write(&ming, 0, vec![Act::Take { grant: first(&g) }])
         .unwrap();
@@ -442,7 +489,9 @@ fn writes_at_the_same_time_are_kept_side_by_side_and_the_order_does_not_matter()
     let (ming, mom) = (key(1), key(2));
     let (mut a, _) = Log::create(who(&ming), &ming, 0, 1);
     let top = a.top();
-    let e = a.write(&ming, 0, vec![create(top, "notes", b"v1")]).unwrap();
+    let e = a
+        .write(&ming, 0, vec![create(top, "notes", b"v1")])
+        .unwrap();
     let notes = first(&e);
     a.write(&ming, 0, vec![give(&mom, &WRITE, node(top))])
         .unwrap();
@@ -674,7 +723,10 @@ fn two_managers_who_take_each_other_at_the_same_time_both_lose_and_the_owner_sta
         .write(
             &ming,
             0,
-            vec![give(&mom, &manage, all.clone()), give(&dad, &manage, all.clone())],
+            vec![
+                give(&mom, &manage, all.clone()),
+                give(&dad, &manage, all.clone()),
+            ],
         )
         .unwrap();
     let (to_mom, to_dad) = (
@@ -1049,9 +1101,7 @@ fn wanted_entries(step: &Step, peer: PublicKey, id: Hash) -> Vec<Hash> {
     step.out
         .iter()
         .filter_map(|(to, m)| match m {
-            Msg::WantEntries { log, hashes } if *to == peer && *log == id => {
-                Some(hashes.clone())
-            }
+            Msg::WantEntries { log, hashes } if *to == peer && *log == id => Some(hashes.clone()),
             _ => None,
         })
         .flatten()
@@ -1143,8 +1193,12 @@ fn what_was_asked_by_hash_is_forgotten_when_it_comes() {
     let source = owner.public();
     let (mut space, genesis) = Log::create(who(&owner), &owner, 1, 2);
     let id = space.id();
-    let one = space.write(&owner, 2, vec![create(space.top(), "a", b"a")]).unwrap();
-    let two = space.write(&owner, 3, vec![create(space.top(), "b", b"b")]).unwrap();
+    let one = space
+        .write(&owner, 2, vec![create(space.top(), "a", b"a")])
+        .unwrap();
+    let two = space
+        .write(&owner, 3, vec![create(space.top(), "b", b"b")])
+        .unwrap();
     let mut follower = Node::new(key(8), 3);
     follower.connected(source);
     follower.follow(id);
@@ -1188,7 +1242,9 @@ fn entries_asked_for_by_hash_go_only_to_a_node_that_may_keep_the_space() {
     let reader = key(8);
     let (mut space, _) = Log::create(who(&owner), &owner, 1, 2);
     let id = space.id();
-    let item = space.write(&owner, 2, vec![create(space.top(), "a", b"a")]).unwrap();
+    let item = space
+        .write(&owner, 2, vec![create(space.top(), "a", b"a")])
+        .unwrap();
     space
         .write(
             &owner,
@@ -1243,7 +1299,9 @@ fn sent_for_have(space: &Log, logs: BTreeMap<PublicKey, u64>) -> Vec<Hash> {
 fn heads_go_with_have_only_at_numbers_the_peer_has() {
     let owner = key(7);
     let (mut space, _) = Log::create(who(&owner), &owner, 1, 2);
-    let one = space.write(&owner, 2, vec![create(space.top(), "a", b"a")]).unwrap();
+    let one = space
+        .write(&owner, 2, vec![create(space.top(), "a", b"a")])
+        .unwrap();
 
     // A peer with every number gets the head again: it may have another
     // entry at that number.

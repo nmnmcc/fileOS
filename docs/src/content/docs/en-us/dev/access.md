@@ -22,15 +22,15 @@ both what is the same and what is kept apart, and why.
 
 ## Seven ideas
 
-| Idea          | What it is                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Content**   | Bytes that never change, cut into chunks named by their BLAKE3 hash                                         |
-| **File**      | Something with a fixed ID that changes and has versions; its content is plain bytes or a CRDT               |
-| **Space**     | The unit of sync, owner, keys, checkpoints and retention; inside, a tree of dirs from its top dir           |
-| **Principal** | A person, a device, a group or an app: something that acts and can be given access                          |
-| **Grant**     | Access given to a principal: policies of permissions on a part of a space; kept in the space                |
-| **View**      | The tree that a principal sees: the grants it has, mounted at names it picks                                |
-| **Event**     | What wakes an app: an HTTP request, a change to files it watches, or a time                                 |
+| Idea          | What it is                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| **Content**   | Bytes that never change, cut into chunks named by their BLAKE3 hash                               |
+| **File**      | Something with a fixed ID that changes and has versions; its content is plain bytes or a CRDT     |
+| **Space**     | The unit of sync, owner, keys, checkpoints and retention; inside, a tree of dirs from its top dir |
+| **Principal** | A person, a device, a group or an app: something that acts and can be given access                |
+| **Grant**     | Access given to a principal: policies of permissions on a part of a space; kept in the space      |
+| **View**      | The tree that a principal sees: the grants it has, mounted at names it picks                      |
+| **Event**     | What wakes an app: an HTTP request, a change to files it watches, or a time                       |
 
 ### Content
 
@@ -124,31 +124,31 @@ A **grant** is the only form of access, for every kind of principal. It is
 
 ### Permissions
 
-| Group  | Permission         | What it lets you do                                |
-| ------ | ------------------ | -------------------------------------------------- |
-| Files  | `files.list`       | See the names                                      |
-|        | `files.read`       | Read the content, and get the keys for it          |
-|        | `files.create`     | Make new files                                     |
-|        | `files.change`     | Change files that are there                        |
-|        | `files.delete`     | Delete files                                       |
-|        | `files.history`    | Read old versions                                  |
-|        | `files.watch`      | Watch for changes                                  |
-| Access | `access.view`      | See the grants on the resource                     |
-|        | `access.give`      | Give on what you have, never more                  |
-|        | `access.take`      | Take back grants that came from yours              |
-| Rules  | `rules.set`        | Put checks on writes; set the node lists of events |
-| Share  | `share.send`       | Send a file to another app through the share sheet |
-| Keep   | `data.keep`        | Keep and pass on the ciphertext, with no keys      |
-|        | `data.checkpoint`  | Sign checkpoints for the owner (on the top dir)    |
+| Group  | Permission        | What it lets you do                                |
+| ------ | ----------------- | -------------------------------------------------- |
+| Files  | `files.list`      | See the names                                      |
+|        | `files.read`      | Read the content, and get the keys for it          |
+|        | `files.create`    | Make new files                                     |
+|        | `files.change`    | Change files that are there                        |
+|        | `files.delete`    | Delete files                                       |
+|        | `files.history`   | Read old versions                                  |
+|        | `files.watch`     | Watch for changes                                  |
+| Access | `access.view`     | See the grants on the resource                     |
+|        | `access.give`     | Give on what you have, never more                  |
+|        | `access.take`     | Take back grants that came from yours              |
+| Rules  | `rules.set`       | Put checks on writes; set the node lists of events |
+| Share  | `share.send`      | Send a file to another app through the share sheet |
+| Keep   | `data.keep`       | Keep and pass on the ciphertext, with no keys      |
+|        | `data.checkpoint` | Sign checkpoints for the owner (on the top dir)    |
 
 ### Templates are for giving access to others
 
-| Template       | Permissions                                                                                    |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| Read           | `files.list`, `files.read`, `files.watch`                                                      |
-| Read and write | Read, and `files.create`, `files.change`, `files.delete`                                       |
-| Manage         | Read and write, and `files.history`, `access.*`, `rules.set`, `share.send`, `data.checkpoint`  |
-| Relay          | `data.keep`                                                                                    |
+| Template       | Permissions                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| Read           | `files.list`, `files.read`, `files.watch`                                                     |
+| Read and write | Read, and `files.create`, `files.change`, `files.delete`                                      |
+| Manage         | Read and write, and `files.history`, `access.*`, `rules.set`, `share.send`, `data.checkpoint` |
+| Relay          | `data.keep`                                                                                   |
 
 A template is only a named set of permissions; a grant keeps the
 permissions, not the name. **Apps never use templates**: they ask for exact

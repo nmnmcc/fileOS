@@ -8,8 +8,8 @@
 //! owner.
 
 use fileos_dir::Permission::{
-    AccessGive, AccessTake, DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead,
-    DataCheckpoint,
+    AccessGive, AccessTake, DataCheckpoint, DataKeep, FilesChange, FilesCreate, FilesDelete,
+    FilesRead,
 };
 
 use super::*;
@@ -198,8 +198,7 @@ fn history(seed: u64, steps: usize) {
             // checkpoint that the owner later finds wrong (it did not know a
             // take-back made at the same time) keeps that base. Such a node
             // is not compared here.
-            if s
-                .base()
+            if s.base()
                 .is_some_and(|b| owner_space.rejected().contains_key(&b.checkpoint.hash()))
             {
                 continue;

@@ -576,7 +576,12 @@ impl View<'_> {
             .map(|(_, id, w)| (*id, w.clone()))
             .collect();
         wraps.sort_by(|a, b| {
-            (a.0, &a.1.epoch, a.1.dir, &a.1.sealed.0).cmp(&(b.0, &b.1.epoch, b.1.dir, &b.1.sealed.0))
+            (a.0, &a.1.epoch, a.1.dir, &a.1.sealed.0).cmp(&(
+                b.0,
+                &b.1.epoch,
+                b.1.dir,
+                &b.1.sealed.0,
+            ))
         });
         wraps.dedup();
         let mut sealed: Vec<Sealed> = self
@@ -742,13 +747,13 @@ impl View<'_> {
                     if self.is_dir(*file) && (*content != Content::empty() || key.is_some()) {
                         return Err(Error::invalid("a dir with content".into()));
                     }
-                    need(Permission::FilesChange, &self.target(&Resource::Node(*file)))?;
+                    need(
+                        Permission::FilesChange,
+                        &self.target(&Resource::Node(*file)),
+                    )?;
                 }
                 Act::Link {
-                    dir,
-                    child,
-                    log,
-                    ..
+                    dir, child, log, ..
                 } => {
                     if log.is_some() {
                         return Err(Error::invalid(
@@ -802,9 +807,7 @@ impl View<'_> {
                     if let Target::Node(id, _) = &target
                         && self.kind(*id).is_none()
                     {
-                        return Err(Error::invalid(
-                            "a grant on a file that is not there".into(),
-                        ));
+                        return Err(Error::invalid("a grant on a file that is not there".into()));
                     }
                     if let Target::Group(g) = &target
                         && self.group_owner(*g).is_none()

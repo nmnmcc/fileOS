@@ -214,15 +214,15 @@ pub enum Resource {
 
 文件相关动作需要的权限：
 
-| 动作                            | 需要                                                  |
-| ------------------------------- | ----------------------------------------------------- |
-| `Create { dir }`                | `dir` 上的 `files.create`                             |
-| `Link { dir, child }`           | `dir` 上的 `files.create`，以及 `child` 上的 `files.read` |
-| `Unlink { dir }`                | `dir` 上的 `files.delete`                             |
-| `Change { file }`（包括改名）   | 该文件上的 `files.change`                             |
-| 移动                            | 旧目录上的 `files.delete` 和新目录上的 `files.create` |
-| 列出目录                        | 该目录上的 `files.list`                               |
-| 读取文件                        | 该文件上的 `files.read`，以及它的密钥                 |
+| 动作                          | 需要                                                      |
+| ----------------------------- | --------------------------------------------------------- |
+| `Create { dir }`              | `dir` 上的 `files.create`                                 |
+| `Link { dir, child }`         | `dir` 上的 `files.create`，以及 `child` 上的 `files.read` |
+| `Unlink { dir }`              | `dir` 上的 `files.delete`                                 |
+| `Change { file }`（包括改名） | 该文件上的 `files.change`                                 |
+| 移动                          | 旧目录上的 `files.delete` 和新目录上的 `files.create`     |
+| 列出目录                      | 该目录上的 `files.list`                                   |
+| 读取文件                      | 该文件上的 `files.read`，以及它的密钥                     |
 
 `Link` 需要子项上的 `files.read`，这样就不能用链接得到写入者读不了的文件的访问权。节点列出目录时，仍然允许用 `files.read` 代替 `files.list`。
 

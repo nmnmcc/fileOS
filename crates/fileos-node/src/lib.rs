@@ -28,11 +28,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_runtime::{ChangeKind, FsError, HttpApp, Manifest, Runtime};
 use fileos_dir::{
     Act, Content, Contents as _, Effect, Event, File, FileKind, Id, Log, Msg, Permission, Resource,
     Retention, Step,
 };
+use fileos_runtime::{ChangeKind, FsError, HttpApp, Manifest, Runtime};
 use fileos_store::Store;
 
 pub use fileos_dir::Principal;
@@ -52,12 +52,12 @@ mod work;
 #[doc(inline)]
 pub use app::{CACHE_BUDGET, Installed, app_id, pack_app};
 pub use auth::{LINK_MAX_TTL, LINK_TTL, MAX_TAKEN_BACK};
-pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
 pub use fileos_dir::work::{
     Answer as WorkAnswer, Fetch, Kind as EventKind, Route, list_text as node_list_text,
     parse_list as parse_node_list,
 };
+pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
 pub use identity::{IDENTITY_AT, Identity, NameCheck, parse_key, parse_principal};
 #[doc(inline)]
@@ -1104,8 +1104,7 @@ impl Inner {
         let acts = match file {
             Some(file) => {
                 let dirs = s.dirs_of(file.id);
-                let (content, wraps, pieces) =
-                    self.node.seal(space, &dirs, Some(file.id), data)?;
+                let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
                 for (hash, bytes) in pieces {
                     self.store.put_piece(hash, &bytes)?;
                 }

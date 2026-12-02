@@ -441,7 +441,9 @@ fn a_node_that_only_keeps_a_space_sees_only_ciphertext() {
     let space = world.create(ming);
     let secret = b"the plan for the party, which nobody else may read".repeat(10);
     world.put(ming, space, "plan.txt", &secret).unwrap();
-    world.give(ming, space, relay, &[DataKeep], all(space)).unwrap();
+    world
+        .give(ming, space, relay, &[DataKeep], all(space))
+        .unwrap();
     world.connect(ming, relay);
     world.follow(relay, space);
     assert_eq!(
@@ -556,7 +558,9 @@ fn a_member_of_a_group_gets_the_keys_of_the_group() {
         )
         .unwrap();
     // Mom keeps the space, but is not in the family yet.
-    world.give(ming, space, mom, &[DataKeep], all(space)).unwrap();
+    world
+        .give(ming, space, mom, &[DataKeep], all(space))
+        .unwrap();
     world.connect(ming, mom);
     world.follow(mom, space);
     assert_eq!(
@@ -585,7 +589,9 @@ fn a_grant_on_one_file_opens_that_file_only() {
     let space = world.create(ming);
     let cat = world.put(ming, space, "2026/cat.jpg", b"cat").unwrap();
     world.put(ming, space, "2026/dog.jpg", b"dog").unwrap();
-    world.give(ming, space, chat, &[DataKeep], all(space)).unwrap();
+    world
+        .give(ming, space, chat, &[DataKeep], all(space))
+        .unwrap();
     world
         .give(ming, space, chat, &[FilesRead], Resource::Node(cat))
         .unwrap();
@@ -602,7 +608,9 @@ fn a_grant_on_one_file_opens_that_file_only() {
     assert_eq!(world.read(chat, space, "best/cat.jpg"), [b"cat".to_vec()]);
     // In a new epoch the file gets a new data key, and the reader gets it.
     let other = world.add(9);
-    let g = world.give(ming, space, other, &[FilesRead], all(space)).unwrap();
+    let g = world
+        .give(ming, space, other, &[FilesRead], all(space))
+        .unwrap();
     world.take(ming, space, g).unwrap();
     world
         .change(ming, space, cat, "cat.jpg", Some(b"cat, again"))
@@ -630,7 +638,9 @@ fn a_deleted_file_cannot_be_opened_once_its_keys_are_dropped() {
     // Time goes by: the bin empties and the epoch is old, so the next
     // checkpoint starts a new epoch and drops the old keys.
     let other = world.add(9);
-    let grant = world.give(ming, space, other, &[FilesRead], all(space)).unwrap();
+    let grant = world
+        .give(ming, space, other, &[FilesRead], all(space))
+        .unwrap();
     world.take(ming, space, grant).unwrap();
     world.wait(31 * 24 * 60 * 60 * 1000);
     world.checkpoint(ming, space).unwrap();
