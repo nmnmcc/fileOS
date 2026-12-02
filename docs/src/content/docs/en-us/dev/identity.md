@@ -246,7 +246,7 @@ make false ones. The worst that a helper can do is to say nothing.
 - Records are kept in memory only, at most 256, and go when they end or
   when their node is revoked. `fileos identity` shows them.
 
-The logic is in `fileos_space::Node` (sans-IO), and `fileos-sim` tests it.
+The logic is in `fileos_dir::Node` (sans-IO), and `fileos-sim` tests it.
 
 ## Rendezvous nodes
 

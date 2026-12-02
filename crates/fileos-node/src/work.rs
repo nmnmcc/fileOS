@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
-use fileos_space::work::{self, Answer, Fetch, Job, Kind, Next, Request, Route};
+use fileos_dir::work::{self, Answer, Fetch, Job, Kind, Next, Request, Route};
 
 use super::{Inner, Node, lock};
 

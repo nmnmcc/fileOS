@@ -136,7 +136,7 @@ did:fileos:<id>?r=<multiaddr>&r=<multiaddr>
 - 收到一个未连接节点的记录时，节点会去连接它。所以当其中一个节点换了位置，同一身份的节点能重新找到彼此。
 - 记录只保存在内存中，最多 256 条，过期或节点被吊销时删除。`fileos identity` 会显示它们。
 
-这部分逻辑在 `fileos_space::Node` 中（sans-IO），由 `fileos-sim` 测试。
+这部分逻辑在 `fileos_dir::Node` 中（sans-IO），由 `fileos-sim` 测试。
 
 ## 会合节点
 

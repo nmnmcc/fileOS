@@ -269,7 +269,7 @@ crates/
   fileos-runtime    the app runtime (wasmtime): .app files and apps
   fileos-net        libp2p
   fileos-store      disk: the node key, logs and bases of spaces, content
-  fileos-space      spaces: logs, files, grants, checkpoints, sync (sans-IO, portable)
+  fileos-dir      spaces: logs, files, grants, checkpoints, sync (sans-IO, portable)
   fileos-id         identities: did:fileos, node certificates, links (portable)
   fileos-core       hashes, keys, signatures, CBOR (portable)
   fileos-sim        a simulation of many nodes, for tests
@@ -285,11 +285,11 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 | Part                                                              | Built                                        |
 | ----------------------------------------------------------------- | -------------------------------------------- |
-| Signed logs in a causal graph, with no ordering node              | Yes (`fileos-space`, tested in `fileos-sim`) |
+| Signed logs in a causal graph, with no ordering node              | Yes (`fileos-dir`, tested in `fileos-sim`) |
 | Files with fixed IDs, versions side by side, content in chunks    | Yes                                          |
 | Grants: permissions, prefixes and files, give on, take back, deny | Yes                                          |
 | Strong removal                                                    | Yes                                          |
-| The state made step by step for new entries on top                | Yes (`fileos-space`, tested in `fileos-sim`) |
+| The state made step by step for new entries on top                | Yes (`fileos-dir`, tested in `fileos-sim`) |
 | Groups, owned by keys or by groups                                | Yes                                          |
 | Checkpoints, compaction, snapshots, retention                     | Yes                                          |
 | The node, store, network and gateway                              | Yes                                          |
@@ -305,7 +305,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | Apps that belong to the identity, the same on every node          | Yes                                          |
 | Apps of a node move to the identity when it joins                 | Yes                                          |
 | Two mounts at one name: settled the same way on every node        | Yes                                          |
-| Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-space`, tested in `fileos-sim`) |
+| Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-dir`, tested in `fileos-sim`) |
 | Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
 | `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
 | Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |

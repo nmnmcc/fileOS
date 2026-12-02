@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A deterministic simulation of fileOS nodes ([`fileos_space`]).
+//! A deterministic simulation of fileOS nodes ([`fileos_dir`]).
 //!
 //! Each node is a [`Node`] with its content in memory. Messages go through
 //! one queue, in order, and only between nodes that are connected. A message
@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_space::crypto::Wrapped;
-use fileos_space::{
+use fileos_dir::crypto::Wrapped;
+use fileos_dir::{
     Act, Content, Contents, Effect, Event, File, Id, Msg, Node, Permission, Principal, Resource,
     Retention, Space, Step,
 };

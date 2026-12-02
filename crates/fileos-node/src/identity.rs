@@ -7,7 +7,7 @@ use std::fmt::{self, Write as _};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
-use fileos_space::{Act, Id, Principal, Space};
+use fileos_dir::{Act, Id, Principal, Space};
 
 use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
 
@@ -625,9 +625,9 @@ impl Inner {
                         new,
                         vec![Act::Give {
                             to: Principal::Key(node),
-                            effect: fileos_space::Effect::Allow,
+                            effect: fileos_dir::Effect::Allow,
                             permissions: READ.to_vec(),
-                            on: fileos_space::Resource::Prefix(String::new()),
+                            on: fileos_dir::Resource::Prefix(String::new()),
                         }],
                         changed,
                     )?;

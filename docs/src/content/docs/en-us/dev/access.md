@@ -5,7 +5,7 @@ description: Seven ideas (content, files, spaces, principals, grants, views and 
 
 :::note[Status: built in part]
 Built: content, files, spaces, principals (keys and groups) and grants, with
-strong removal, and people as principals (in `fileos-space`); views for apps,
+strong removal, and people as principals (in `fileos-dir`); views for apps,
 with private data, given to apps as `wasi:filesystem`; grants given at run
 time; the picker and sharing between apps, answered from the command line;
 the `watch` options and `schedule` events. Not built yet: checks on writes

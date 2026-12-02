@@ -10,8 +10,8 @@ use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_runtime::{
     AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest, Meta, Stat,
 };
-use fileos_space::work::{self, Job, Kind as EventKind};
-use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
+use fileos_dir::work::{self, Job, Kind as EventKind};
+use fileos_dir::{Act, Effect, Id, Permission, Principal, Resource};
 
 use super::{
     APP_SEED, APPDATA, AccessRequest, Changed, Inner, MANAGE, Node, READ, REQUESTS, Shared, VIEWS,

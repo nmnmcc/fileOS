@@ -6,7 +6,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use fileos_sim::world::World;
-use fileos_space::{Permission, Resource};
+use fileos_dir::{Permission, Resource};
 
 fn main() {
     for count in [100, 1000, 5000] {

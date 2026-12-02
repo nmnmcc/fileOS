@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use fileos_core::{Error, PublicKey};
 use fileos_id::rendezvous::{self, Look, Request, Response, Target};
-use fileos_space::Principal;
+use fileos_dir::Principal;
 
 use super::{Changed, IDENTITY_AT, Inner, Node};
 

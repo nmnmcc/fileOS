@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Lists of nodes for each event, with fallback and heartbeats
-//! ([`fileos_space::work`]). "Done" marks are files in a space that every
+//! ([`fileos_dir::work`]). "Done" marks are files in a space that every
 //! node keeps, as in the home space of a person; heartbeats are messages
 //! between nodes that are connected, and are kept nowhere.
 
-use fileos_space::Permission::{DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead};
-use fileos_space::work::{self, Job, Kind, Next, Route, Work};
+use fileos_dir::Permission::{DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead};
+use fileos_dir::work::{self, Job, Kind, Next, Route, Work};
 
 use super::*;
 

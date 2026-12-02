@@ -1083,7 +1083,7 @@ version = "0.1.0"
 dependencies = [
  "fileos-core",
  "fileos-id",
- "fileos-space",
+ "fileos-dir",
  "libp2p",
  "tokio",
  "tracing",
@@ -1098,7 +1098,7 @@ dependencies = [
  "fileos-id",
  "fileos-net",
  "fileos-runtime",
- "fileos-space",
+ "fileos-dir",
  "fileos-store",
  "rustls",
  "tempfile",
@@ -1132,11 +1132,11 @@ version = "0.1.0"
 dependencies = [
  "fileos-core",
  "fileos-id",
- "fileos-space",
+ "fileos-dir",
 ]
 
 [[package]]
-name = "fileos-space"
+name = "fileos-dir"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -1152,7 +1152,7 @@ name = "fileos-store"
 version = "0.1.0"
 dependencies = [
  "fileos-core",
- "fileos-space",
+ "fileos-dir",
  "getrandom 0.4.3",
  "tempfile",
 ]

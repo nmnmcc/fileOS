@@ -7,7 +7,7 @@
 //! entries, and at the end that every node that may read agrees with the
 //! owner.
 
-use fileos_space::Permission::{
+use fileos_dir::Permission::{
     AccessGive, AccessTake, DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead,
     SpaceCheckpoint,
 };
@@ -229,7 +229,7 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
     space.insert(vec![take]).unwrap();
     assert!(space.matches_full_work_out());
     // Ana writes after both.
-    let after = fileos_space::Entry::sign(
+    let after = fileos_dir::Entry::sign(
         Some(space.id()),
         0,
         None,

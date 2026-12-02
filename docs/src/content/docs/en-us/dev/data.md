@@ -4,7 +4,7 @@ description: How data is kept and synced with no ordering node, how conflicts ar
 ---
 
 :::note[Status: built in part]
-Most of this page is built, in `fileos-space`, and the node runs on it: the
+Most of this page is built, in `fileos-dir`, and the node runs on it: the
 data model, conflicts, strong removal, content in chunks, checkpoints,
 retention and [encryption](#encryption). Not built yet: checks on writes,
 bookmarks, the authority path, budgets and CRDT files.

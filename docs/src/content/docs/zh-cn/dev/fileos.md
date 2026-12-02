@@ -196,7 +196,7 @@ crates/
   fileos-runtime    App 运行时（wasmtime）：.app 文件和 App
   fileos-net        libp2p
   fileos-store      磁盘：节点密钥、空间的日志和基础、内容
-  fileos-space      空间：日志、文件、授权、检查点、同步（sans-IO，可移植）
+  fileos-dir      空间：日志、文件、授权、检查点、同步（sans-IO，可移植）
   fileos-id         身份：did:fileos、节点证书、链接（可移植）
   fileos-core       哈希、密钥、签名、CBOR（可移植）
   fileos-sim        多节点模拟，用于测试
@@ -212,11 +212,11 @@ wit/fileos.wit      App 接口
 
 | 部分                                                      | 是否实现                                     |
 | --------------------------------------------------------- | -------------------------------------------- |
-| 因果图中的签名日志，没有排序节点                          | 是（`fileos-space`，在 `fileos-sim` 中测试） |
+| 因果图中的签名日志，没有排序节点                          | 是（`fileos-dir`，在 `fileos-sim` 中测试） |
 | ID 固定的文件、并排的版本、分块的内容                     | 是                                           |
 | 授权：权限、前缀和文件、转授、收回、拒绝                  | 是                                           |
 | 强移除                                                    | 是                                           |
-| 对排在最后的新记录逐步算出状态                            | 是（`fileos-space`，在 `fileos-sim` 中测试） |
+| 对排在最后的新记录逐步算出状态                            | 是（`fileos-dir`，在 `fileos-sim` 中测试） |
 | 组，由密钥或组拥有                                        | 是                                           |
 | 检查点、压缩、快照、保留策略                              | 是                                           |
 | 节点、存储、网络和网关                                    | 是                                           |
@@ -232,7 +232,7 @@ wit/fileos.wit      App 接口
 | 属于身份的 App，在每个节点上都相同                        | 是                                           |
 | 节点加入身份时，它的 App 移到身份中                       | 是                                           |
 | 一个名字上的两个挂载：每个节点同样解决                    | 是                                           |
-| 每个事件的节点列表，带接替和心跳                          | 是（`fileos-space`，在 `fileos-sim` 中测试） |
+| 每个事件的节点列表，带接替和心跳                          | 是（`fileos-dir`，在 `fileos-sim` 中测试） |
 | 把请求转给另一个节点；`<app>.localhost` 地址              | 是                                           |
 | App 的 `wasi:filesystem`（可以用 `std::fs`）              | 是                                           |
 | 用户登录（带 PKCE 和 DPoP 的 OAuth）                      | 是                                           |

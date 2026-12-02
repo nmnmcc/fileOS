@@ -3,7 +3,7 @@
 //! One fileOS node.
 //!
 //! A node puts the parts together: the data directory ([`Store`]), the
-//! spaces and sync ([`fileos_space::Node`]), the apps, and the network.
+//! spaces and sync ([`fileos_dir::Node`]), the apps, and the network.
 //!
 //! Paths here are node paths. The node has a **home space**. Other spaces
 //! are mounted in it at names such as `photos` or `apps/chat`, so the node
@@ -29,13 +29,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_runtime::{ChangeKind, FsError, HttpApp, Manifest, Runtime};
-use fileos_space::{
+use fileos_dir::{
     Act, Content, Contents as _, Effect, Event, File, Id, Msg, Permission, Resource, Retention,
     Space, Step,
 };
 use fileos_store::Store;
 
-pub use fileos_space::Principal;
+pub use fileos_dir::Principal;
 
 mod app;
 mod auth;
@@ -51,7 +51,7 @@ pub use app::{CACHE_BUDGET, Installed, app_id, pack_app};
 pub use auth::{LINK_MAX_TTL, LINK_TTL, MAX_TAKEN_BACK};
 pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
-pub use fileos_space::work::{
+pub use fileos_dir::work::{
     Answer as WorkAnswer, Fetch, Kind as EventKind, Route, list_text as node_list_text,
     parse_list as parse_node_list,
 };
@@ -175,7 +175,7 @@ struct Inner {
     node_home: Hash,
     clock: fn() -> u64,
     key: SecretKey,
-    node: fileos_space::Node,
+    node: fileos_dir::Node,
     home: Hash,
     /// The most bytes of cache files that each app keeps on this node.
     cache_budget: u64,
@@ -267,7 +267,7 @@ fn settle_names(files: &[(Id, String)]) -> Vec<String> {
 /// A file version ready to read in chunks.
 #[derive(Debug)]
 pub struct FileReader {
-    reader: fileos_space::content::Reader,
+    reader: fileos_dir::content::Reader,
     store: Store,
 }
 
@@ -505,7 +505,7 @@ impl Node {
         let rotation_key = store.identity_key("rotation")?;
         let signing_key = store.identity_key("signing")?;
         let seed = store.seed()?;
-        let mut node = fileos_space::Node::new(
+        let mut node = fileos_dir::Node::new(
             key.clone(),
             u64::from_le_bytes(seed[..8].try_into().unwrap_or_default()),
         );
@@ -515,7 +515,7 @@ impl Node {
         node.set_recipients(store.recipients()?);
         let mut saved = BTreeMap::new();
         for space in store.load_spaces()? {
-            let hashes = space.iter().map(fileos_space::Entry::hash).collect();
+            let hashes = space.iter().map(fileos_dir::Entry::hash).collect();
             let base = space.base().map(|b| b.checkpoint.hash());
             saved.insert(space.id(), (hashes, base));
             node.insert(space);
@@ -680,7 +680,7 @@ impl Node {
         let inner = self.inner();
         let (space, name) = inner.resolve(path);
         let reader = inner.reader_in(self.key(), space, &name)?;
-        if !fileos_space::content::complete(&reader.content(), &inner.store) {
+        if !fileos_dir::content::complete(&reader.content(), &inner.store) {
             return Err(Error::unavailable(
                 "the file is not on this node yet".into(),
             ));
@@ -855,7 +855,7 @@ fn newest(file: &File) -> Option<Content> {
     newest_version(file).and_then(|v| v.content)
 }
 
-fn newest_version(file: &File) -> Option<&fileos_space::Version> {
+fn newest_version(file: &File) -> Option<&fileos_dir::Version> {
     file.versions
         .iter()
         .filter(|v| v.content.is_some())
@@ -1290,7 +1290,7 @@ impl Inner {
         who: PublicKey,
         space: Hash,
         name: &str,
-    ) -> Result<fileos_space::content::Reader, FsError> {
+    ) -> Result<fileos_dir::content::Reader, FsError> {
         let s = self.node.space(space).ok_or(FsError::NotFound)?;
         let file = s.find(name).into_iter().next().ok_or(FsError::NotFound)?;
         if !Self::may(s, who, Permission::FilesRead, name) {
@@ -1421,16 +1421,16 @@ impl Inner {
         let saved = self.saved.entry(space).or_default();
         if saved.1 != base {
             self.store.save_space(s)?;
-            *saved = (s.iter().map(fileos_space::Entry::hash).collect(), base);
+            *saved = (s.iter().map(fileos_dir::Entry::hash).collect(), base);
             return Ok(());
         }
-        let new: Vec<fileos_space::Entry> = s
+        let new: Vec<fileos_dir::Entry> = s
             .iter()
             .filter(|e| !saved.0.contains(&e.hash()))
             .cloned()
             .collect();
         self.store.append_entries(space, &new)?;
-        saved.0.extend(new.iter().map(fileos_space::Entry::hash));
+        saved.0.extend(new.iter().map(fileos_dir::Entry::hash));
         Ok(())
     }
 
@@ -1472,7 +1472,7 @@ impl Inner {
                 .map(|p| (p, kind))
                 .collect();
             match contents.get(name).copied().flatten() {
-                Some(c) if !fileos_space::content::complete(&c, &self.store) => {
+                Some(c) if !fileos_dir::content::complete(&c, &self.store) => {
                     self.waiting.entry(c.hash).or_default().extend(at);
                 }
                 _ => ready.extend(at),
@@ -1524,7 +1524,7 @@ impl Inner {
                                 && self.node.spaces().any(|s| {
                                     s.contents().iter().any(|c| {
                                         c.hash == *h
-                                            && fileos_space::content::complete(c, &self.store)
+                                            && fileos_dir::content::complete(c, &self.store)
                                     })
                                 })
                         })

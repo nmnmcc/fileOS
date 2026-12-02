@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use fileos_space::Permission::{
+use fileos_dir::Permission::{
     AccessGive, AccessTake, DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead,
 };
 
@@ -429,7 +429,7 @@ fn a_grant_to_a_person_reaches_every_device_of_that_person() {
         [b"not for the phone".to_vec()]
     );
     let entries = world.space(mom, space).unwrap().entries();
-    let mut copy = fileos_space::Space::from_genesis(&entries[0]).unwrap();
+    let mut copy = fileos_dir::Space::from_genesis(&entries[0]).unwrap();
     copy.insert(entries[1..].to_vec()).unwrap();
     let ring = copy.keyring(&[&world.nodes[phone].key]);
     let file = copy.find("after").remove(0);
@@ -500,7 +500,7 @@ fn a_reader_whose_access_is_taken_back_cannot_read_what_comes_after() {
     world.nodes[mom].node.space(space).unwrap();
     let pieces = world.nodes[ming].contents.0.clone();
     world.nodes[mom].contents.0.extend(pieces);
-    let mut copy = fileos_space::Space::from_genesis(&entries[0]).unwrap();
+    let mut copy = fileos_dir::Space::from_genesis(&entries[0]).unwrap();
     copy.insert(entries[1..].to_vec()).unwrap();
     let ring = copy.keyring(&[&world.nodes[mom].key]);
     let file = copy.find("after").remove(0);
@@ -690,11 +690,11 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
 
     // Later, Mom's device is stolen: its key and the secrets it still has.
     // With the copy kept from before, the deleted file stays closed.
-    let stolen: Vec<fileos_space::crypto::Recipient> = kept
+    let stolen: Vec<fileos_dir::crypto::Recipient> = kept
         .iter()
-        .map(|(_, k)| fileos_space::crypto::Recipient::from_secret(*k))
+        .map(|(_, k)| fileos_dir::crypto::Recipient::from_secret(*k))
         .collect();
-    let mut copy = fileos_space::Space::from_genesis(&archive[0]).unwrap();
+    let mut copy = fileos_dir::Space::from_genesis(&archive[0]).unwrap();
     copy.insert(archive[1..].to_vec()).unwrap();
     let mom_key = world.nodes[mom].key.clone();
     let ring = copy.keyring_with(&[&mom_key], &stolen);
@@ -703,13 +703,13 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
     // keys is what keeps it closed.
     let ring = copy.keyring_with(
         &[&mom_key],
-        &[fileos_space::crypto::Recipient::from_secret(first)],
+        &[fileos_dir::crypto::Recipient::from_secret(first)],
     );
     let keys = copy.data_keys(&ring, secret, &old);
     let store = MemContents(pieces);
     assert!(
         keys.iter()
-            .any(|k| fileos_space::content::open(&old.content.unwrap(), k, &store).is_some())
+            .any(|k| fileos_dir::content::open(&old.content.unwrap(), k, &store).is_some())
     );
 }
 

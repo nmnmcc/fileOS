@@ -73,7 +73,7 @@ async fn an_app_shares_one_file_with_another() {
     assert_eq!(on_file.len(), 1, "{grants:?}");
     assert!(on_file[0].0.ends_with(" files.read"), "{grants:?}");
     assert!(
-        on_file[0].1.parse::<fileos_space::Id>().is_ok(),
+        on_file[0].1.parse::<fileos_dir::Id>().is_ok(),
         "{grants:?}"
     );
 }

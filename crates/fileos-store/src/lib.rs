@@ -27,7 +27,7 @@ use std::io::{self, BufReader, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use fileos_core::{Bytes, Error, Hash, SecretKey, decode, encode};
-use fileos_space::{Contents, Entry, Snapshot, Space};
+use fileos_dir::{Contents, Entry, Snapshot, Space};
 
 mod cache;
 
@@ -622,7 +622,7 @@ fn write_replacement(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use fileos_space::{Act, Content, Principal};
+    use fileos_dir::{Act, Content, Principal};
 
     use super::*;
 
@@ -714,7 +714,7 @@ mod tests {
 
         // After compaction, the base and the rest are kept.
         space
-            .checkpoint(&key, 2, fileos_space::Retention::default())
+            .checkpoint(&key, 2, fileos_dir::Retention::default())
             .unwrap();
         assert!(space.compact());
         again.save_space(&space).unwrap();
