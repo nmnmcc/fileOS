@@ -65,19 +65,29 @@ async fn until_page_has(node: &Node, app: &str, path: &str, text: &str) {
 }
 
 async fn send(node: &Node, app: &str, room: &str, from: &str, text: &str) {
-    let answer = node
-        .http_app(app)
-        .unwrap()
-        .request(
-            "POST",
-            &format!("/room/{room}"),
-            &[("content-type", "application/x-www-form-urlencoded")],
-            format!("from={from}&text={text}").into_bytes(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(answer.status, 303);
-    assert_eq!(answer.header("location"), Some(&*format!("/room/{room}")));
+    // A node that just joined gets the keys of the chat space a moment
+    // after it runs the app: until then, the app cannot write.
+    for _ in 0..600 {
+        let answer = node
+            .http_app(app)
+            .unwrap()
+            .request(
+                "POST",
+                &format!("/room/{room}"),
+                &[("content-type", "application/x-www-form-urlencoded")],
+                format!("from={from}&text={text}").into_bytes(),
+            )
+            .await
+            .unwrap();
+        if answer.status == 500 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        assert_eq!(answer.status, 303);
+        assert_eq!(answer.header("location"), Some(&*format!("/room/{room}")));
+        return;
+    }
+    panic!("timed out: the message was not sent");
 }
 
 #[tokio::test(flavor = "multi_thread")]
