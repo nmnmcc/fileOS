@@ -42,13 +42,10 @@ pub mod rendezvous;
 /// The version of the node certificate format.
 pub const VERSION: u64 = 1;
 
-/// The name of the identity folder.
-pub const FOLDER_NAME: &str = "identity";
-
-/// The directory of the operations of the DID log, in the identity folder.
+/// The directory of the operations of the DID log, in the identity space.
 pub const OPS: &str = "/did";
 
-/// The directory of node certificates, in the identity folder.
+/// The directory of node certificates, in the identity space.
 pub const NODES: &str = "/nodes";
 
 /// The file in the identity space with the ID of the identity's home space,
@@ -59,11 +56,11 @@ pub const HOME: &str = "/home";
 /// The verification method that signs node certificates.
 pub const SIGNING_METHOD: &str = "fileos";
 
-/// The service that names the identity folder.
-pub const FOLDER_SERVICE: &str = "fileos_identity";
+/// The service that names the identity space.
+pub const SPACE_SERVICE: &str = "fileos_identity";
 
-/// The type of the service that names the identity folder.
-pub const FOLDER_SERVICE_TYPE: &str = "FileOSIdentityFolder";
+/// The type of the service that names the identity space.
+pub const SPACE_SERVICE_TYPE: &str = "FileOSIdentitySpace";
 
 /// The most rotation keys an operation may have, as in `did:plc`.
 pub const MAX_ROTATION_KEYS: usize = 5;
@@ -74,12 +71,12 @@ pub const MAX_VERIFICATION_METHODS: usize = 10;
 /// The most bytes an operation may have, as in `did:plc`.
 pub const MAX_OP_BYTES: usize = 7500;
 
-/// The path of the certificate of `node` in the identity folder.
+/// The path of the certificate of `node` in the identity space.
 pub fn node_path(node: PublicKey) -> String {
     format!("{NODES}/{node}")
 }
 
-/// The path of an operation in the identity folder, by its hash.
+/// The path of an operation in the identity space, by its hash.
 pub fn op_path(op: &Op) -> String {
     format!("{OPS}/{}", op.hash())
 }
@@ -216,10 +213,10 @@ impl State {
         parse_did_key(self.verification_methods.get(SIGNING_METHOD)?).ok()
     }
 
-    /// The ID of the identity folder, if the state names one.
-    pub fn folder(&self) -> Option<Hash> {
-        let service = self.services.get(FOLDER_SERVICE)?;
-        if service.kind != FOLDER_SERVICE_TYPE {
+    /// The ID of the identity space, if the state names one.
+    pub fn space(&self) -> Option<Hash> {
+        let service = self.services.get(SPACE_SERVICE)?;
+        if service.kind != SPACE_SERVICE_TYPE {
             return None;
         }
         service.endpoint.parse().ok()
@@ -231,12 +228,12 @@ impl State {
             .insert(SIGNING_METHOD.to_string(), did_key(key));
     }
 
-    /// Names `space` as the identity folder.
-    pub fn set_folder(&mut self, space: Hash) {
+    /// Names `space` as the identity space.
+    pub fn set_space(&mut self, space: Hash) {
         self.services.insert(
-            FOLDER_SERVICE.to_string(),
+            SPACE_SERVICE.to_string(),
             Service {
-                kind: FOLDER_SERVICE_TYPE.to_string(),
+                kind: SPACE_SERVICE_TYPE.to_string(),
                 endpoint: space.to_string(),
             },
         );

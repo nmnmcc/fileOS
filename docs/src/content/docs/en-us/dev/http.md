@@ -279,15 +279,15 @@ over WebSocket through a relay. It is a way in, not the home of your data:
 - A browser may delete the data of a site (Safari, after 7 days with no use,
   unless the page is installed as an app). A node in the browser is never the
   only copy.
-- It is offline when the tab is closed, so it is not an ordering node, a
-  rendezvous node or a relay.
+- It is offline when the tab is closed, so it is not a rendezvous node or a
+  relay.
 
 ## Plan
 
 1. **The gateway:** a fixed port, only this machine, only known host names,
-   safe default headers.
+   safe default headers. Built.
 2. **Apps as HTTP servers:** `wasi:http` in the runtime, and requests sent by
-   host name.
+   host name. Built.
 3. **Sign-in:** `/authorize`, `/token` and `/revoke`, passkeys, DPoP and the
    `FileOS-User` header, signed URLs, and OpenID Connect (built).
 4. **The web interface in `fileos`**, and the web page of the project that sends

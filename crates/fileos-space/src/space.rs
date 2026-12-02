@@ -64,7 +64,6 @@ pub struct Version {
     pub time: u64,
     pub parents: Vec<Id>,
     /// The data key, wrapped, when the content is encrypted.
-    #[serde(default)]
     pub key: Option<Wrapped>,
 }
 
@@ -334,7 +333,7 @@ impl Space {
         let [Act::Checkpoint { state, .. }] = acts.as_slice() else {
             return Err(Error::invalid("not a checkpoint".into()));
         };
-        if !snapshot.summary.matches_hash(*state) {
+        if snapshot.summary.hash() != *state {
             return Err(Error::invalid(
                 "the snapshot is not the one the checkpoint signs".into(),
             ));
@@ -1768,47 +1767,4 @@ fn version_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Option<Ver> 
             key,
         },
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_checkpoint_made_before_identity_grants_still_loads() {
-        #[derive(Serialize)]
-        struct OldSummary {
-            files: [(); 0],
-            grants: [(); 0],
-            groups: [(); 0],
-            logs: Vec<(PublicKey, Hash, u64)>,
-        }
-
-        let owner = SecretKey::from_seed(&[7; 32]);
-        let (mut space, _) = Space::create(Principal::Key(owner.public()), &owner, 1, 2);
-        let time = 3;
-        let retention = Retention::default();
-
-        let old = OldSummary {
-            files: [],
-            grants: [],
-            groups: [],
-            logs: vec![(owner.public(), space.id(), 0)],
-        };
-        let bytes = fileos_core::encode(&old);
-        let state = Hash::of(&bytes);
-        let decoded: Summary = fileos_core::decode(&bytes).unwrap();
-        assert_eq!(decoded.logs, old.logs);
-        space
-            .write(&owner, time, vec![Act::Checkpoint { state, retention }])
-            .unwrap();
-        assert!(space.compact());
-        let snapshot = space.base().unwrap();
-        let restored = Space::from_snapshot(snapshot.clone()).unwrap();
-        assert_eq!(restored.digest(), space.digest());
-
-        let mut changed = snapshot.clone();
-        changed.summary.epochs.push(Hash::of(b"another epoch"));
-        assert!(!changed.summary.matches_hash(state));
-    }
 }

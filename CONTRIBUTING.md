@@ -149,7 +149,7 @@ fileOS is a kernel and apps, and the kernel can take kernel plugins (there are n
 
 ## Licensing
 
-fileOS is under [AGPL-3.0-only](LICENSE), with the [fileOS Plugin Exception](PLUGIN-EXCEPTION.md) for apps and engines that use only the Plugin Interface. When you contribute, you agree that your contribution is under:
+fileOS is under [AGPL-3.0-only](LICENSE), with the [fileOS Plugin Exception](PLUGIN-EXCEPTION.md) for apps that use only the Plugin Interface. When you contribute, you agree that your contribution is under:
 
 - **AGPL-3.0-only**, for everything except `apps/fileos-app` and `wit/`
 - **MIT OR Apache-2.0**, for `apps/fileos-app` and `wit/`, so that apps can use any license

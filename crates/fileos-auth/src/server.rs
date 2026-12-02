@@ -55,10 +55,8 @@ struct Refresh {
     /// Used already: a second use takes back the family.
     used: bool,
     /// The sign-in had the `openid` scope.
-    #[serde(default)]
     openid: bool,
     /// When the person signed in with the passkey, for `auth_time`.
-    #[serde(default)]
     auth_time: u64,
 }
 

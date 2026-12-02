@@ -6,17 +6,16 @@ description: How data is kept and synced with no ordering node, how conflicts ar
 :::note[Status: built in part]
 Most of this page is built, in `fileos-space`, and the node runs on it: the
 data model, conflicts, strong removal, content in chunks, checkpoints,
-retention and [encryption](#encryption). Not built yet: bookmarks, the
-authority path, budgets and CRDT files. [Building it](#building-it-a-new-kernel) says
-what is done.
+retention and [encryption](#encryption). Not built yet: checks on writes,
+bookmarks, the authority path, budgets and CRDT files.
 :::
 
 ## Why there is no ordering node
 
-The prototype gave each folder one ordering node, which put all writes in
-one order. In a network of people, we cannot take it that any node is always
-online and never moves. A laptop sleeps, a phone changes networks, a box at
-home loses power. With one ordering node, nobody can write when it is away.
+In a network of people, we cannot take it that any node is always online
+and never moves. A laptop sleeps, a phone changes networks, a box at home
+loses power. If one node put all writes in one order, nobody could write when
+it was away.
 
 There is no way round this: with no node that is always there, and no
 majority of nodes online, a system cannot both take writes at any time and
@@ -381,33 +380,6 @@ DCGKA or BeeKEM is ready and audited, we can move to it for stronger forward
 secrecy. The crate is [`hpke`](https://github.com/rozbb/rust-hpke) 0.15
 (pure Rust, builds for WebAssembly). There will be an outside security audit
 before this is used for real data.
-
-## Building it: a new kernel
-
-The design on this page, [The model](../access/) and [Apps as workers](../workers/)
-is too far from the prototype to change it a step at a time, and a state
-between the two would mean nothing. So the kernel is written again:
-
-- **Kept:** `fileos-core` (formats), `fileos-id` (`did:fileos`), the simulation in
-  `fileos-sim` as the way to test, `.app` files, the gateway, and the `wasi:http`
-  runtime.
-- **New:** signed logs in a causal graph, spaces with flat names, files with
-  fixed IDs, grants and views, strong removal, checks on writes, chunks,
-  checkpoints, keys that follow prefixes, `wasi:filesystem` for apps, and watch.
-- **Order:** first the data model in `fileos-sim`, starting from the first test,
-  "a node reads its own write while it is offline"; then storage, network and
-  the runtime; last, the old `fileos-fs`, `fileos-sync` and engine are taken away.
-- **Done:** the data model is in the crate `fileos-space` (sans-IO, portable),
-  with tests in `fileos-sim`: signed logs in a causal graph, spaces with flat
-  names, files with fixed IDs and versions side by side, grants with strong
-  removal, groups (owned by keys or by groups, and in groups), content in
-  chunks cut where the content says, checkpoints with compaction, snapshots
-  and retention, and sync between nodes. The store, the network, the node and
-  the runtime use it, and the old `fileos-fs`, `fileos-sync` and engine are gone.
-  Encryption is built too: keys that follow prefixes, data keys wrapped
-  under them, HPKE, new epochs when access is taken back, and keys dropped
-  at checkpoints. Views and `wasi:filesystem` for apps are built too. Next:
-  checks on writes.
 
 ## Still open
 

@@ -52,7 +52,7 @@ def portable_check() -> list[str]:
 # A check is a command, or a function that builds one when it runs.
 CHECKS: list[list[str] | Callable[[], list[str]]] = [
     ["treefmt", "--ci"],
-    # The engine and apps in target/apps/, which the tests of the node use.
+    # The apps in target/apps/, which the tests of the node use.
     [sys.executable, str(ROOT / "scripts" / "apps.py")],
     ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
     [

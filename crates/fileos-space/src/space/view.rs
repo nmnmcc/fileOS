@@ -681,10 +681,7 @@ impl View<'_> {
                         return Err(Error::invalid("a checkpoint with other acts".into()));
                     }
                     need(Permission::SpaceCheckpoint, &Target::Prefix(String::new()))?;
-                    if !self
-                        .summary(entry.header.time, retention)
-                        .matches_hash(*state)
-                    {
+                    if self.summary(entry.header.time, retention).hash() != *state {
                         return Err(Error::invalid("a checkpoint whose state is wrong".into()));
                     }
                 }

@@ -80,8 +80,6 @@ in
         "crates/*/LICENSE-*"
         ".envrc"
         ".python-version"
-        # Generated, and checked against the code by a test in hs-api.
-        "docs/openapi.json"
       ];
       programs = {
         rustfmt = {

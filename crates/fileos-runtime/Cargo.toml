@@ -2,7 +2,7 @@
 
 [package]
 name = "fileos-runtime"
-description = "fileOS app runtime: .app folders, engines and apps on wasmtime"
+description = "fileOS app runtime: .app files and folders, run on wasmtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
