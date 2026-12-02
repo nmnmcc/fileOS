@@ -47,7 +47,7 @@ mod work;
 
 #[doc(inline)]
 pub use app::{Installed, app_id, pack_app};
-pub use auth::{LINK_MAX_TTL, LINK_TTL};
+pub use auth::{LINK_MAX_TTL, LINK_TTL, MAX_TAKEN_BACK};
 pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
 pub use fileos_space::work::{

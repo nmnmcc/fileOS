@@ -139,10 +139,15 @@ http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERT
   load a URL many times. A JWT with a claim that the gateway does not do
   (`jti`, `sub`, `aud`, `cdniip`, a `regex:` container, an unknown name in
   `cdnicrit`) is not taken.
-- **Revocable**: the ID of a link is the first 16 bytes of the SHA-256 of its
-  JWT. To take one back, the kernel writes `.links/<app>/<id>` in the home
-  space, so every node says no once the home space syncs. The marks are
-  deleted after 30 days, when every link they name has ended.
+- **Revocable**: the ID of a link is the first 16 bytes of the SHA-256 of the
+  signed part of its JWT (the header and the claims), so no one but the node
+  can give a link a new ID. Every part of the JWT must be base64url in its
+  one normal form. To take a link back, the kernel writes `.links/<app>/<id>`
+  in the home space, with the end time of the link, so every node says no
+  once the home space syncs. A mark is deleted when its link ends. Only a
+  good link of the app that has not ended can be taken back, and an app may
+  have at most 256 links taken back that have not ended (a policy, with a
+  default).
 
 How an app uses them:
 
@@ -152,8 +157,8 @@ How an app uses them:
   query), `method` (`GET` if not given) and `expires_in` (in seconds). The
   answer is JSON: `url`, `id` and `expires_at`. An app gets links only for
   its own origin.
-- **`POST /links/revoke`**, in the same way, with `id`. An app takes back
-  only its own links.
+- **`POST /links/revoke`**, in the same way, with `url`: the whole link.
+  The answer has its `id`. An app takes back only its own links.
 - A request with a good signed URL and no `Authorization` reaches the app
   with `FileOS-User: <DID>` and `FileOS-Link: <id>`, and the URL as it came
   (with the package), as RFC 9246 says. A link that is not good, has ended

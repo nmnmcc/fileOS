@@ -158,7 +158,7 @@ impl Inner {
     }
 
     /// Deletes the "done" marks older than [`DONE_KEPT`], and the marks
-    /// that take back signed URLs older than the longest life of a link.
+    /// that take back signed URLs that have ended.
     ///
     /// Only one node does it, so that the marks are not deleted many times:
     /// the first online node of the default list for `change`.
@@ -178,17 +178,15 @@ impl Inner {
             .filter(|f| !f.deleted())
             .filter_map(|f| {
                 let v = f.versions.iter().max_by_key(|v| v.time)?;
-                let age = now.saturating_sub(v.time);
-                let old = (v.name.starts_with(DONE) && age > DONE_KEPT)
-                    || (v.name.starts_with(super::auth::LINKS)
-                        && age > super::auth::LINK_MAX_TTL * 1000);
-                old.then(|| v.name.clone())
+                (v.name.starts_with(DONE) && now.saturating_sub(v.time) > DONE_KEPT)
+                    .then(|| v.name.clone())
             })
+            .chain(self.ended_link_marks(now / 1000))
             .collect();
         for name in old {
             let home = self.home;
             if let Err(error) = self.delete_name(None, home, &name, changed) {
-                tracing::debug!(name: "node.work.prune.failed", %error, "could not delete a done mark");
+                tracing::debug!(name: "node.work.prune.failed", %error, "could not delete a mark");
             }
         }
     }

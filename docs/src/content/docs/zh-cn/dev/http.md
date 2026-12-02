@@ -73,12 +73,12 @@ http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERT
 - **绑定方法**：`fileos_method`，并写在 `cdnicrit` 中，这样不认识它的验证方会拒绝。`GET` 的链接也可用于 `HEAD`。
 - **结束时间**（`exp`，不留余量），最长为签发后 30 天；App 不指定时为 1 小时。这些都是有默认值的策略。
 - **没有 `jti`**：RFC 9246 规定 JWT ID 只能用一次，而 `<img>` 可能多次加载同一个 URL。带有网关不支持的声明（`jti`、`sub`、`aud`、`cdniip`、`regex:` 容器，或 `cdnicrit` 中不认识的名字）的 JWT 一律拒绝。
-- **可以撤销**：链接的 ID 是其 JWT 的 SHA-256 的前 16 个字节。撤销时，内核在主空间写入 `.links/<app>/<id>`，主空间同步之后，每个节点都会拒绝它。这些标记 30 天后删除，那时它们指向的链接都已过期。
+- **可以撤销**：链接的 ID 是其 JWT 中被签名部分（头和声明）的 SHA-256 的前 16 个字节，所以除了节点之外，谁也不能让一个链接换一个 ID。JWT 的每一部分都必须是唯一规范形式的 base64url。撤销时，内核在主空间写入 `.links/<app>/<id>`，内容是链接的结束时间，主空间同步之后，每个节点都会拒绝它。链接结束时，标记就被删除。只有本 App 的、有效且未过期的链接才能撤销；一个 App 最多有 256 个已撤销但未过期的链接（有默认值的策略）。
 
 App 的用法：
 
 - 从 App 的 origin（CORS）向内核 origin 发 **`POST /links`**，带上 `Authorization: DPoP <token>` 和 `DPoP` 证明，和 App 自己的请求一样。表单中有 `path`（App origin 上的路径，含查询）、`method`（不填就是 `GET`）和 `expires_in`（秒）。回应是 JSON：`url`、`id` 和 `expires_at`。App 只能为自己的 origin 获取链接。
-- 用同样的方式发 **`POST /links/revoke`**，带上 `id`。App 只能撤销自己的链接。
+- 用同样的方式发 **`POST /links/revoke`**，带上 `url`：整个链接。回应中有它的 `id`。App 只能撤销自己的链接。
 - 带着有效签名 URL、没有 `Authorization` 的请求到达 App 时，会带上 `FileOS-User: <DID>` 和 `FileOS-Link: <id>`，URL 保持原样（含签名包），和 RFC 9246 的要求一致。无效、过期或已撤销的链接得到 `403`。
 
 还没有实现的：签名令牌的续期（`cdniets`、`cdnistt`），以及让 App 在节点上的代码（WebAssembly 组件）自己签发链接的方法：目前由 App 的页面来申请。

@@ -331,7 +331,10 @@ async fn app(node: &Node, id: &str, host: &str, req: Request<Incoming>) -> Reply
     let authorization = get("authorization")
         .filter(|a| a.starts_with("DPoP "))
         .map(str::to_string);
-    let signed = authorization.is_none() && path.contains(fileos_auth::link::PARAM);
+    // A signed URL has the package as a parameter of its own, not only the
+    // name somewhere in the path. Two packages are not good: they are
+    // checked, and refused.
+    let signed = authorization.is_none() && !matches!(fileos_auth::link::take(&path), Ok(None));
     let person = if authorization.is_some() || signed {
         let dpop = get("dpop").map(str::to_string);
         let (node, method, host, id) = (

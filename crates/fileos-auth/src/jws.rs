@@ -6,6 +6,10 @@
 //! Signed URLs and ID tokens are JWTs (RFC 7519) of this form. The `kid` in
 //! the header is the node key, in hex, so that any node of the person can
 //! find the key and check the signature.
+//!
+//! Every part must be base64url in its one normal form, with no padding and
+//! no bits set that are not used, so that no one can change the text of a
+//! JWS and keep it good.
 
 use fileos_core::{PublicKey, SecretKey, Signature};
 use serde::Deserialize;
@@ -62,7 +66,7 @@ pub fn verify<T: DeserializeOwned>(
     else {
         return Err(bad("not three parts"));
     };
-    let header: Header = b64::decode(h)
+    let header: Header = b64::decode_strict(h)
         .and_then(|b| serde_json::from_slice(&b).ok())
         .ok_or_else(|| bad("the header"))?;
     if header.alg != ALG {
@@ -79,13 +83,13 @@ pub fn verify<T: DeserializeOwned>(
     if !keys.contains(&key) {
         return Err(bad("a key that is not one of the person's nodes"));
     }
-    let sig: [u8; 64] = b64::decode(s)
+    let sig: [u8; 64] = b64::decode_strict(s)
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| bad("the signature"))?;
     if !key.verify(format!("{h}.{c}").as_bytes(), &Signature(sig)) {
         return Err(bad("the signature"));
     }
-    let claims = b64::decode(c)
+    let claims = b64::decode_strict(c)
         .and_then(|b| serde_json::from_slice(&b).ok())
         .ok_or_else(|| bad("the claims"))?;
     Ok((claims, key))
@@ -131,6 +135,38 @@ mod tests {
             theirs.rsplit('.').next().unwrap()
         );
         verify::<serde_json::Value>(&forged, None, &[key.public(), other.public()]).unwrap_err();
+    }
+
+    #[test]
+    fn a_jws_has_one_text_only() {
+        let key = SecretKey::from_seed(&[3; 32]);
+        let jws = sign(&serde_json::json!({ "a": 1 }), "JWT", &key);
+        verify::<serde_json::Value>(&jws, None, &[key.public()]).unwrap();
+        // The last character of a signature has 4 bits that are not used:
+        // the 15 other characters with the same 2 bits give the same bytes,
+        // and are not taken.
+        let (rest, last) = jws.split_at(jws.len() - 1);
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let at = alphabet.find(last).unwrap();
+        let mut same = 0;
+        for (i, c) in alphabet.chars().enumerate() {
+            if i != at && i >> 4 == at >> 4 {
+                same += 1;
+                let other = format!("{rest}{c}");
+                assert_eq!(
+                    b64::decode(other.rsplit('.').next().unwrap()),
+                    b64::decode(last_part(&jws))
+                );
+                verify::<serde_json::Value>(&other, None, &[key.public()]).unwrap_err();
+            }
+        }
+        assert_eq!(same, 15);
+        // Padding is not taken either.
+        verify::<serde_json::Value>(&format!("{jws}=="), None, &[key.public()]).unwrap_err();
+    }
+
+    fn last_part(jws: &str) -> &str {
+        jws.rsplit('.').next().unwrap()
     }
 
     #[test]

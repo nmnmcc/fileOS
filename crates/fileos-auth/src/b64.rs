@@ -40,6 +40,14 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Reads base64url in the one form that [`encode`] gives: no padding, and
+/// no bits set that are not used. So two texts never give the same bytes,
+/// as JWS needs (RFC 7515, section 2).
+pub fn decode_strict(text: &str) -> Option<Vec<u8>> {
+    let bytes = decode(text)?;
+    (encode(&bytes) == text).then_some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +62,10 @@ mod tests {
         assert_eq!(decode("-_8=").unwrap(), b"\xfb\xff");
         assert_eq!(decode("a+b/"), None);
         assert_eq!(decode("abcde"), None);
+        // The last character of two bytes has two bits that are not used.
+        assert_eq!(decode("-_8").unwrap(), decode("-_9").unwrap());
+        assert_eq!(decode_strict("-_8").unwrap(), b"\xfb\xff");
+        assert_eq!(decode_strict("-_9"), None);
+        assert_eq!(decode_strict("-_8="), None);
     }
 }

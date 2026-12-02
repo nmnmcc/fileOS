@@ -15,6 +15,7 @@ use std::time::Duration;
 use common::{http, json, now, sign_in};
 use fileos_auth::dpop::testing::Key;
 use fileos_node::{EventKind, NetConfig, Node, Route};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 fn apps() -> PathBuf {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/apps");
@@ -153,24 +154,96 @@ async fn signed_urls_work_with_no_token() {
         );
         assert_eq!(a.status, 400);
 
-        // The app takes the link back.
-        let url_revoke = format!("http://fileos.localhost:{port}/links/revoke");
-        let proof = browser.proof("POST", &url_revoke, now(), "l4", Some(&access));
-        let id = link["id"].as_str().unwrap();
-        let a = http(
-            port,
-            "POST",
-            "fileos.localhost",
-            "/links/revoke",
-            &[
-                ("Origin", &app),
-                ("Authorization", &format!("DPoP {access}")),
-                ("DPoP", &proof),
-            ],
-            &format!("id={id}"),
-        );
+        // The name of the parameter in a path or a value is no link: the
+        // request goes to the app as one with no sign-in.
+        for other in [
+            "/URISigningPackage.txt",
+            "/?q=URISigningPackage",
+            "/?URISigningPackageX=1",
+        ] {
+            let a = http(port, "GET", &host, other, &[], "");
+            assert_ne!(a.status, 403, "{other}");
+        }
+
+        // The app takes the link back, with the whole link.
+        let revoke = |url: &str, jti: &str| {
+            let to = format!("http://fileos.localhost:{port}/links/revoke");
+            let proof = browser.proof("POST", &to, now(), jti, Some(&access));
+            let form = format!("url={}", utf8_percent_encode(url, NON_ALPHANUMERIC));
+            http(
+                port,
+                "POST",
+                "fileos.localhost",
+                "/links/revoke",
+                &[
+                    ("Origin", &app),
+                    ("Authorization", &format!("DPoP {access}")),
+                    ("DPoP", &proof),
+                ],
+                &form,
+            )
+        };
+        let a = revoke(&url, "l4");
         assert_eq!(a.status, 200, "{}", a.body);
+        assert_eq!(json(&a.body)["id"], link["id"]);
         assert_eq!(http(port, "GET", &host, &path, &[], "").status, 403);
+        assert_eq!(node.taken_back_links(&chat), [link["id"].as_str().unwrap()]);
+        // The same link with another last character, which gives the same
+        // signature bytes, does not come back.
+        let (rest, last) = path.split_at(path.len() - 1);
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let at = alphabet.find(last).unwrap();
+        for (i, c) in alphabet.chars().enumerate() {
+            if i != at && i >> 4 == at >> 4 {
+                let other = format!("{rest}{c}");
+                assert_eq!(
+                    http(port, "GET", &host, &other, &[], "").status,
+                    403,
+                    "{other}"
+                );
+            }
+        }
+
+        // Only good links of this app that have not ended can be taken back.
+        assert_eq!(revoke("not a link", "l5").status, 400);
+        let (theirs, _) = node
+            .sign_link(&format!("http://other.localhost:{port}/"), "GET", now(), 60)
+            .unwrap();
+        assert_eq!(revoke(&theirs, "l6").status, 400);
+        let mut changed = url.clone();
+        changed.pop();
+        assert_eq!(revoke(&changed, "l7").status, 400);
+        assert_eq!(revoke(&ended, "l8").status, 400);
+        assert_eq!(node.taken_back_links(&chat).len(), 1);
+
+        // A mark is kept only until its link ends: the next take-back
+        // deletes the marks of links that ended.
+        let (short, _) = node
+            .sign_link(&format!("{app}/s"), "GET", now(), 1)
+            .unwrap();
+        assert_eq!(revoke(&short, "l9").status, 200);
+        assert_eq!(node.taken_back_links(&chat).len(), 2);
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let (next, _) = node
+            .sign_link(&format!("{app}/n"), "GET", now(), 60)
+            .unwrap();
+        assert_eq!(revoke(&next, "l10").status, 200);
+        assert_eq!(node.taken_back_links(&chat).len(), 2);
+
+        // At most MAX_TAKEN_BACK links of one app are taken back and not
+        // ended.
+        for i in 2..fileos_node::MAX_TAKEN_BACK {
+            let (u, _) = node
+                .sign_link(&format!("{app}/{i}"), "GET", now(), 60)
+                .unwrap();
+            node.revoke_link(&chat, &app, &u, now()).unwrap();
+        }
+        let (u, _) = node
+            .sign_link(&format!("{app}/last"), "GET", now(), 60)
+            .unwrap();
+        let a = revoke(&u, "l11");
+        assert_eq!(a.status, 400);
+        assert!(a.body.contains("wait for some to end"), "{}", a.body);
     })
     .await
     .unwrap();
@@ -269,13 +342,7 @@ async fn a_link_of_one_node_works_at_another_node_and_through_a_forward() {
 
     // The VPS takes back the link of the laptop; the laptop hears of it
     // when the home space syncs.
-    vps.revoke_link(
-        &chat,
-        &fileos_auth::link::check(&url, "GET", &did, &[laptop.key()], now())
-            .unwrap()
-            .id,
-    )
-    .unwrap();
+    vps.revoke_link(&chat, &app, &url, now()).unwrap();
     let path = path_of(&url);
     for _ in 0..600 {
         if get(port, &host, &path).await.status == 403 {

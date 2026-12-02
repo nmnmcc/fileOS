@@ -19,7 +19,7 @@
 //!
 //! There is no `jti`: RFC 9246 says a JWT ID is good once, and an `<img>`
 //! loads a URL many times. The ID that takes a link back is [`id`], the hash
-//! of the JWT.
+//! of the signed part of the JWT.
 
 use fileos_core::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
@@ -71,10 +71,15 @@ pub struct Link {
     pub exp: u64,
 }
 
-/// The ID of a signed URL: base64url of the first 16 bytes of the SHA-256 of
-/// its JWT.
+/// The ID of a signed URL, from the signed part of its JWT.
+///
+/// It is base64url of the first 16 bytes of the SHA-256 of the header and
+/// the claims, not the signature. Only the key can make another JWT with the
+/// same claims, so a link that was taken back cannot come back with a new
+/// ID.
 pub fn id(jwt: &str) -> String {
-    b64::encode(&sha256(jwt.as_bytes())[..16])
+    let signed = jwt.rsplit_once('.').map_or(jwt, |(signed, _)| signed);
+    b64::encode(&sha256(signed.as_bytes())[..16])
 }
 
 /// Makes a signed URL for `method` on `url` (an absolute `http` URL with no
@@ -140,6 +145,31 @@ pub fn check(
     keys: &[PublicKey],
     now: u64,
 ) -> Result<Link, Error> {
+    let (link, claims) = read_inner(url, iss, keys, now)?;
+    let method = method.to_ascii_uppercase();
+    let good_method = match claims.fileos_method.as_deref() {
+        // With no method, as in RFC 9246, a link is for reading only.
+        None | Some("GET") => method == "GET" || method == "HEAD",
+        Some(m) => m == method,
+    };
+    if !good_method {
+        return Err(Error::invalid(
+            "the signed URL is not good: it is for another method".into(),
+        ));
+    }
+    Ok(link)
+}
+
+/// Reads a signed URL as [`check`] does, for any method: to take it back.
+///
+/// # Errors
+///
+/// When the URL has no package, or it is not good or has ended.
+pub fn read(url: &str, iss: &str, keys: &[PublicKey], now: u64) -> Result<Link, Error> {
+    read_inner(url, iss, keys, now).map(|(link, _)| link)
+}
+
+fn read_inner(url: &str, iss: &str, keys: &[PublicKey], now: u64) -> Result<(Link, Claims), Error> {
     let bad = |why: &str| Error::invalid(format!("the signed URL is not good: {why}"));
     let (bare, jwt) = take(url)?.ok_or_else(|| bad("no signing package"))?;
     let (c, by): (Claims, _) = jws::verify(&jwt, None, keys)?;
@@ -165,20 +195,12 @@ pub fn check(
     if c.cdniuc != container(&bare)? {
         return Err(bad("it is for another URL"));
     }
-    let method = method.to_ascii_uppercase();
-    let good_method = match c.fileos_method.as_deref() {
-        // With no method, as in RFC 9246, a link is for reading only.
-        None | Some("GET") => method == "GET" || method == "HEAD",
-        Some(m) => m == method,
-    };
-    if !good_method {
-        return Err(bad("it is for another method"));
-    }
-    Ok(Link {
+    let link = Link {
         id: id(&jwt),
         by,
         exp: c.exp,
-    })
+    };
+    Ok((link, c))
 }
 
 /// Takes the signing package out of a URL (RFC 9246, section 2.1.15), as
@@ -373,8 +395,22 @@ mod tests {
         let mut changed = url.clone();
         changed.pop();
         check(&changed, "GET", PERSON, &keys, 150).unwrap_err();
-        // A link for DELETE is not good for GET.
-        let (url, _) = issue(&k, PERSON, URL, "DELETE", 100, 200).unwrap();
+        // Another last character that gives the same signature bytes is not
+        // taken, so a link cannot get a new ID.
+        let last = url.chars().last().unwrap();
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let at = alphabet.find(last).unwrap();
+        for (i, c) in alphabet.chars().enumerate() {
+            if i != at && i >> 4 == at >> 4 {
+                let other = format!("{}{c}", &url[..url.len() - 1]);
+                check(&other, "GET", PERSON, &keys, 150).unwrap_err();
+            }
+        }
+        // A link for DELETE is not good for GET, but can be read to take it
+        // back.
+        let (url, link) = issue(&k, PERSON, URL, "DELETE", 100, 200).unwrap();
+        assert_eq!(read(&url, PERSON, &keys, 150).unwrap(), link);
+        read(&url, PERSON, &keys, 200).unwrap_err();
         check(&url, "DELETE", PERSON, &keys, 150).unwrap();
         check(&url, "GET", PERSON, &keys, 150).unwrap_err();
         // Bad requests to make one.

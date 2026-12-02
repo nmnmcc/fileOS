@@ -6,6 +6,43 @@ use fileos_core::Error;
 
 use super::{Inner, Node, lock};
 
+impl Inner {
+    /// The marks that take back signed URLs under `prefix` in the home
+    /// space, with the end time of each link, in seconds.
+    fn link_marks(&self, prefix: &str) -> Vec<(String, u64)> {
+        let Some(home) = self.node.space(self.home) else {
+            return Vec::new();
+        };
+        home.files()
+            .iter()
+            .filter(|f| !f.deleted())
+            .filter_map(|f| {
+                let name = &f.versions.iter().max_by_key(|v| v.time)?.name;
+                name.starts_with(prefix).then(|| name.clone())
+            })
+            .map(|name| {
+                // A mark that cannot be read ends at once.
+                let exp = self
+                    .read_name(self.home, &name)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|t| t.trim().parse().ok())
+                    .unwrap_or(0);
+                (name, exp)
+            })
+            .collect()
+    }
+
+    /// The marks whose links have ended at `now` (seconds): no one needs
+    /// them any more.
+    pub(super) fn ended_link_marks(&self, now: u64) -> Vec<String> {
+        self.link_marks(LINKS)
+            .into_iter()
+            .filter(|(_, exp)| *exp <= now)
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
 impl Node {
     /// Starts sign-in for people, for a gateway on `port`. The person is
     /// the identity of the node (its DID), or, with no identity, the node
@@ -75,9 +112,13 @@ impl Node {
 pub(super) const LINKS: &str = ".links/";
 
 /// The longest time a signed URL may last, in seconds (a policy, with a
-/// default). A mark that takes one back is kept this long, then deleted:
-/// by then the link has ended anyway.
+/// default).
 pub const LINK_MAX_TTL: u64 = 30 * 24 * 60 * 60;
+
+/// The most links of one app that may be taken back and not ended yet (a
+/// policy, with a default). A mark that takes back a link is kept until the
+/// link ends, so this keeps the marks small.
+pub const MAX_TAKEN_BACK: usize = 256;
 
 /// How long a signed URL lasts when the app does not say (a policy, with a
 /// default).
@@ -150,19 +191,62 @@ impl Node {
         Ok((person, link))
     }
 
-    /// Takes back a signed URL of the app `app`, on every node of the
-    /// person, as soon as the home space syncs.
+    /// Takes back a signed URL of the app `app`, whose origin is `origin`,
+    /// on every node of the person, as soon as the home space syncs. `url` is
+    /// the whole link: only a good link of this app that has not ended can
+    /// be taken back. The mark is kept until the link ends.
     ///
     /// # Errors
     ///
-    /// When the IDs are not good, or the mark cannot be written.
-    pub fn revoke_link(&self, app: &str, id: &str) -> Result<(), Error> {
-        let name = link_name(app, id)?;
+    /// When the link is not a good link of this app, the app has
+    /// [`MAX_TAKEN_BACK`] links taken back that have not ended, or the mark
+    /// cannot be written.
+    pub fn revoke_link(
+        &self,
+        app: &str,
+        origin: &str,
+        url: &str,
+        now: u64,
+    ) -> Result<fileos_auth::link::Link, Error> {
+        if !url.starts_with(&format!("{origin}/")) {
+            return Err(Error::invalid("the link is not a link of this app".into()));
+        }
         let mut inner = self.inner();
+        let person = self.person_locked(&inner);
+        let link = fileos_auth::link::read(url, &person, &inner.person_nodes(), now)?;
+        let name = link_name(app, &link.id)?;
         let home = inner.home;
-        let result = inner.put_name(None, home, &name, b"taken back\n", &self.shared.changed);
+        // Marks of links that have ended go first.
+        for old in inner.ended_link_marks(now) {
+            if old.starts_with(&format!("{LINKS}{app}/")) {
+                inner.delete_name(None, home, &old, &self.shared.changed)?;
+            }
+        }
+        let marks = inner.link_marks(&format!("{LINKS}{app}/"));
+        if marks.iter().any(|(n, _)| *n == name) {
+            return Ok(link);
+        }
+        if marks.len() >= MAX_TAKEN_BACK {
+            return Err(Error::invalid(format!(
+                "this app has {MAX_TAKEN_BACK} links taken back that have not ended: \
+                 wait for some to end"
+            )));
+        }
+        let text = format!("{}\n", link.exp);
+        let result = inner.put_name(None, home, &name, text.as_bytes(), &self.shared.changed);
         drop(inner);
         self.pump();
-        result
+        result.map(|()| link)
+    }
+
+    /// The IDs of the links of `app` whose marks are kept now: taken back,
+    /// and not deleted yet.
+    pub fn taken_back_links(&self, app: &str) -> Vec<String> {
+        let prefix = format!("{LINKS}{app}/");
+        self.inner()
+            .link_marks(&prefix)
+            .into_iter()
+            .filter_map(|(name, _)| name.strip_prefix(&prefix).map(str::to_string))
+            .collect()
     }
 }

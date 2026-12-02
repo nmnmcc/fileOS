@@ -495,8 +495,8 @@ fn links(node: &Node, req: &Request<'_>, now: u64) -> Result<Reply, Error> {
     }
     let form = form(&req.body);
     if req.path == "/links/revoke" {
-        node.revoke_link(&app, field(&form, "id"))?;
-        return Ok(reply(StatusCode::OK, ""));
+        let link = node.revoke_link(&app, origin, field(&form, "url"), now)?;
+        return Ok(json(StatusCode::OK, &serde_json::json!({ "id": link.id })));
     }
     let path = field(&form, "path");
     if !path.starts_with('/') || path.starts_with("//") {
