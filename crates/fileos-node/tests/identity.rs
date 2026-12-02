@@ -327,3 +327,51 @@ async fn the_nodes_of_an_identity_find_each_other_by_their_addresses() {
             .contains("         at /ip4/")
     );
 }
+
+/// When a node joins an identity, it moves from its own home space to the
+/// home space of the identity. `/identity` must not go away while it does,
+/// not even for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_identity_stays_while_the_home_space_changes() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    Node::init(dir_a.path()).unwrap();
+    Node::init(dir_b.path()).unwrap();
+    let laptop = start(dir_a.path());
+    let vps = start(dir_b.path());
+    until("the laptop listens", || {
+        !laptop.status().listening.is_empty()
+    })
+    .await;
+    vps.dial(&laptop.status().listening[0]).unwrap();
+    until("they connect", || {
+        laptop.status().peers.contains(&vps.key())
+    })
+    .await;
+    laptop.identity_new().unwrap();
+    let space = laptop.identity_add_node(vps.key()).unwrap();
+    let own_home = vps.status().home;
+    vps.identity_join(space).unwrap();
+
+    // Look again and again, until a second after the VPS uses the home
+    // space of the identity. Once the two nodes are there, they stay.
+    let nodes = || vps.list("/identity/nodes").map(|n| n.len()).ok();
+    let mut seen = false;
+    let mut switched: Option<std::time::Instant> = None;
+    let start = std::time::Instant::now();
+    while switched.is_none_or(|at| at.elapsed() < Duration::from_secs(1)) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out: the VPS uses the home space of the identity"
+        );
+        let n = nodes();
+        if seen {
+            assert_eq!(n, Some(2), "/identity/nodes went away");
+        }
+        seen |= n == Some(2);
+        if switched.is_none() && vps.status().home != own_home {
+            switched = Some(std::time::Instant::now());
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(seen);
+}
