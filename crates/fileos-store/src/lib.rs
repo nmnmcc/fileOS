@@ -9,9 +9,8 @@
 //! identity-*.key          the keys of an identity, on the node that holds them
 //! recipients.key          the secrets this node gets keys with (the newest two)
 //! home                    the ID of the home space of the node
-//! blobs/<hash>            content: chunks and lists of chunks, by their hash
+//! content/<hash>          content: chunks and lists of chunks, by their hash
 //! spaces/<id>.log         the snapshot and later entries of each space
-//! spaces/<id>.base        the snapshot in older logs
 //! local/<app>.kv          cache files of each app, on this node only
 //! local/<app>.<name>.watch the position of a named watch of an app
 //! auth.cbor               sign-in: passkeys and refresh tokens (hashed)
@@ -70,7 +69,7 @@ impl Store {
         dir: &Path,
         entropy: fn() -> Result<[u8; 32], Error>,
     ) -> Result<Self, Error> {
-        for sub in ["blobs", "spaces", "local"] {
+        for sub in ["content", "spaces", "local"] {
             let path = dir.join(sub);
             fs::create_dir_all(&path).map_err(|e| io_error(&path, e))?;
         }
@@ -262,22 +261,8 @@ impl Store {
         write_atomic(&self.dir.join("home"), home.to_string().as_bytes())
     }
 
-    /// Keeps a blob. Gives its hash.
-    ///
-    /// # Errors
-    ///
-    /// When the file cannot be written.
-    pub fn put_blob(&self, data: &[u8]) -> Result<Hash, Error> {
-        let hash = Hash::of(data);
-        let path = self.blob_path(hash);
-        if !path.exists() {
-            write_atomic(&path, data)?;
-        }
-        Ok(hash)
-    }
-
-    fn blob_path(&self, hash: Hash) -> PathBuf {
-        self.dir.join("blobs").join(hash.to_string())
+    fn piece_path(&self, hash: Hash) -> PathBuf {
+        self.dir.join("content").join(hash.to_string())
     }
 
     /// Keeps a piece of content under its hash, if the hash is right.
@@ -289,7 +274,7 @@ impl Store {
         if Hash::of(data) != hash {
             return Err(Error::invalid(format!("content that is not {hash}")));
         }
-        let path = self.blob_path(hash);
+        let path = self.piece_path(hash);
         if !path.exists() {
             write_atomic(&path, data)?;
         }
@@ -298,10 +283,6 @@ impl Store {
 
     fn log_path(&self, space: Hash) -> PathBuf {
         self.dir.join("spaces").join(format!("{space}.log"))
-    }
-
-    fn base_path(&self, space: Hash) -> PathBuf {
-        self.dir.join("spaces").join(format!("{space}.base"))
     }
 
     fn lock_logs(&self) -> Result<fs::File, Error> {
@@ -374,10 +355,7 @@ impl Store {
             push_frame(&mut out, &encode(entry))?;
         }
         let path = self.log_path(space.id());
-        write_atomic(&path, &out)?;
-        // The new log is now complete. An old snapshot is no longer needed.
-        let _ = fs::remove_file(self.base_path(space.id()));
-        Ok(())
+        write_atomic(&path, &out)
     }
 
     /// Reads each space from its snapshot and complete log entries.
@@ -398,7 +376,7 @@ impl Store {
         let mut spaces = Vec::new();
         for path in paths {
             let bytes = fs::read(&path).map_err(|e| io_error(&path, e))?;
-            let (base, entries) = read_log(&path, &bytes).map_err(|e| e.context(path.display()))?;
+            let (base, entries) = read_log(&bytes).map_err(|e| e.context(path.display()))?;
             let mut entries = entries.into_iter();
             let mut space = if let Some(snapshot) = base {
                 Space::restore_local_snapshot(snapshot)?
@@ -407,7 +385,6 @@ impl Store {
             } else {
                 continue;
             };
-            // Old logs can include entries before their snapshot.
             space
                 .insert(entries.collect())
                 .map_err(|error| error.context(path.display()))?;
@@ -519,8 +496,10 @@ impl Store {
     }
 }
 
-// A zero-length entry cannot occur in an old log. It marks a log that
-// starts with a snapshot frame. A zero-length snapshot means no base.
+// A log that `save_space` wrote starts with this zero-length frame (no
+// entry has zero bytes), then a snapshot frame. A zero-length snapshot means
+// no base. A log that only `append_entries` wrote has no header: it starts
+// with the first entry of the space.
 const LOG_HEADER: [u8; 4] = [0; 4];
 
 fn push_frame(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
@@ -561,11 +540,11 @@ fn log_end(file: &fs::File, len: u64) -> io::Result<u64> {
 
 impl Contents for Store {
     fn has(&self, hash: Hash) -> bool {
-        self.blob_path(hash).exists()
+        self.piece_path(hash).exists()
     }
 
     fn get(&self, hash: Hash) -> Option<Vec<u8>> {
-        fs::read(self.blob_path(hash)).ok()
+        fs::read(self.piece_path(hash)).ok()
     }
 }
 
@@ -576,7 +555,7 @@ fn take_frame<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(frame)
 }
 
-fn read_log(path: &Path, bytes: &[u8]) -> Result<(Option<Snapshot>, Vec<Entry>), Error> {
+fn read_log(bytes: &[u8]) -> Result<(Option<Snapshot>, Vec<Entry>), Error> {
     let mut tail = bytes;
     let base = if let Some(rest) = tail.strip_prefix(&LOG_HEADER) {
         tail = rest;
@@ -587,12 +566,7 @@ fn read_log(path: &Path, bytes: &[u8]) -> Result<(Option<Snapshot>, Vec<Entry>),
             Some(decode(frame)?)
         }
     } else {
-        let base = path.with_extension("base");
-        match fs::read(&base) {
-            Ok(bytes) => Some(decode(&bytes)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io_error(&base, e)),
-        }
+        None
     };
     let mut entries = Vec::new();
     while let Some(frame) = take_frame(&mut tail) {
@@ -733,18 +707,7 @@ mod tests {
             .checkpoint(&key, 2, fileos_space::Retention::default())
             .unwrap();
         assert!(space.compact());
-        // Old stores keep the base in a separate file.
-        let base_path = again.base_path(space.id());
-        fs::write(&base_path, encode(space.base().unwrap())).unwrap();
-        let mut frames = Vec::new();
-        for entry in space.iter() {
-            push_frame(&mut frames, &encode(entry)).unwrap();
-        }
-        fs::write(again.log_path(space.id()), frames).unwrap();
-        let old = again.load_spaces().unwrap();
-        assert_eq!(old[0].digest(), space.digest());
         again.save_space(&space).unwrap();
-        assert!(!base_path.exists());
         let spaces = again.load_spaces().unwrap();
         assert_eq!(spaces[0].digest(), space.digest());
         assert!(spaces[0].base().is_some());

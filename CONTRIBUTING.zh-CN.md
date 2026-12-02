@@ -146,7 +146,7 @@ fileOS 由内核和 App 构成，内核支持内核插件（目前没有）。�
 
 ## 许可证
 
-fileOS 采用 [AGPL-3.0-only](LICENSE) 授权，并为只使用插件接口的 App 和引擎提供 [fileOS 插件例外](PLUGIN-EXCEPTION.zh-CN.md)。提交贡献即表示你同意你的贡献采用以下许可证：
+fileOS 采用 [AGPL-3.0-only](LICENSE) 授权，并为只使用插件接口的 App 提供 [fileOS 插件例外](PLUGIN-EXCEPTION.zh-CN.md)。提交贡献即表示你同意你的贡献采用以下许可证：
 
 - **AGPL-3.0-only**：除 `apps/fileos-app` 和 `wit/` 以外的所有内容
 - **MIT OR Apache-2.0**：`apps/fileos-app` 和 `wit/`，以便 App 可以使用任何许可证

@@ -59,8 +59,7 @@ record). There is no key-value store and no stream type.
 ### Spaces
 
 A space is what many systems have and need: Willow's namespace, a Matrix room,
-a git repository, an S3 bucket, a Syncthing folder. (The prototype calls it a
-"folder"; the new name keeps it apart from a directory.)
+a git repository, an S3 bucket, a Syncthing folder.
 
 - A space is the unit of **sync, owner, keys, checkpoints and retention**. Its
   ID is the hash of its first entry, so it proves itself.

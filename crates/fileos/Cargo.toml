@@ -2,7 +2,7 @@
 
 [package]
 name = "fileos"
-description = "fileOS: a file system that syncs between your nodes, with apps and rules in WebAssembly"
+description = "fileOS: a file system that syncs between your nodes, with apps in WebAssembly"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

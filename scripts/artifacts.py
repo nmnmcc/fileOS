@@ -45,7 +45,7 @@ def main(
     fileos = target / "fileos"
     shutil.copyfile(Path(outputs["outputs.fileos"]) / "bin" / "fileos", fileos)
     shutil.copytree(outputs["outputs.docs"], target / "docs")
-    # The engine and the apps that come with fileOS, as .app folders.
+    # The apps that come with fileOS, as .app folders.
     subprocess.run([sys.executable, str(ROOT / "scripts" / "apps.py")], cwd=ROOT, check=True)
     shutil.copytree(ROOT / "target" / "apps", target / "apps")
     # Everything in the Nix store is read-only, so give the copies our own permissions.

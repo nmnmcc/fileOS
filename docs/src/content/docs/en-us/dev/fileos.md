@@ -286,7 +286,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 | The state made step by step for new entries on top                | Yes (`fileos-space`, tested in `fileos-sim`) |
 | Groups, owned by keys or by groups                                | Yes                                          |
 | Checkpoints, compaction, snapshots, retention                     | Yes                                          |
-| The node, store, network and gateway on the new kernel            | Yes                                          |
+| The node, store, network and gateway                              | Yes                                          |
 | Identities: `did:fileos`, node certificates, an identity space    | Yes                                          |
 | Apps over `wasi:http`, with the photos and chat apps              | Yes                                          |
 | Encryption: keys that follow prefixes, HPKE, crypto-shredding     | Yes                                          |

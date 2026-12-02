@@ -2,7 +2,7 @@
 
 [package]
 name = "fileos-app"
-description = "The SDK for fileOS apps and engines: bindings to wit/fileos.wit"
+description = "The SDK for fileOS apps: bindings to wit/fileos.wit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -94,9 +94,8 @@ them the address with `/p2p/<peer ID>` at the end (the `listen` lines of
 node.key          the key of the node (keep it secret)
 identity-*.key    the keys of an identity, on the node that holds them
 home              the ID of the home space
-blobs/            content: chunks and lists of chunks, by their hash
-spaces/*.log      the signed entries of each space
-spaces/*.base     the snapshot at the last checkpoint, after compaction
+content/          content: chunks and lists of chunks, by their hash
+spaces/*.log      the snapshot at the last checkpoint and the signed entries of each space
 local/*.kv        the cache each app keeps on this node only
 gateway.token     the token for the gateway
 ```

@@ -203,7 +203,6 @@ pub struct Sealed {
     /// The recipient key of the device that they were sealed to (see
     /// [`Act::Recipient`]). With none, they were sealed to the X25519 form of
     /// the device key itself.
-    #[serde(default)]
     pub recipient: Option<Bytes>,
 }
 

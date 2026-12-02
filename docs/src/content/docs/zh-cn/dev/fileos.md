@@ -216,7 +216,7 @@ wit/fileos.wit      App 接口
 | 对排在最后的新记录逐步算出状态                            | 是（`fileos-space`，在 `fileos-sim` 中测试） |
 | 组，由密钥或组拥有                                        | 是                                           |
 | 检查点、压缩、快照、保留策略                              | 是                                           |
-| 建立在新内核上的节点、存储、网络和网关                    | 是                                           |
+| 节点、存储、网络和网关                                    | 是                                           |
 | 身份：`did:fileos`、节点证书、身份空间                    | 是                                           |
 | 通过 `wasi:http` 的 App，以及 photos 和 chat              | 是                                           |
 | 加密：跟着前缀的密钥、HPKE、crypto-shredding              | 是                                           |

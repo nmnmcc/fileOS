@@ -12,7 +12,7 @@ use ed25519_dalek::{Signer as _, Verifier as _};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A BLAKE3 hash. Blobs, entries and folders are named by their hash.
+/// A BLAKE3 hash. Content, entries and spaces are named by their hash.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Hash(pub [u8; 32]);
 

@@ -70,8 +70,8 @@ them got to ordinary people.
 ## Networking and NAT traversal
 
 - **[iroh](https://github.com/n0-computer/iroh)**: dial a public key, not an
-  IP address. We decided to write our own networking and not depend on it.
-  But it is the nearest match to what `hs-net` needs, so study it in depth:
+  IP address. fileOS uses libp2p, not iroh. But iroh is the nearest match to
+  what `fileos-net` needs, so study it in depth:
   - Hole punching, and going back to a relay when a direct path does not
     work.
   - The relay protocol over HTTPS and WebSocket, for networks that block UDP.

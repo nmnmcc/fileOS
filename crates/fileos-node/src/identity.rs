@@ -81,9 +81,9 @@ impl Node {
             .into(),
             also_known_as: Vec::new(),
             services: [(
-                fileos_id::FOLDER_SERVICE.to_string(),
+                fileos_id::SPACE_SERVICE.to_string(),
                 Service {
-                    kind: fileos_id::FOLDER_SERVICE_TYPE.to_string(),
+                    kind: fileos_id::SPACE_SERVICE_TYPE.to_string(),
                     endpoint: space.to_string(),
                 },
             )]
@@ -517,7 +517,7 @@ impl Inner {
             let line = fileos_id::line(&did, &ops).ok()?;
             let named = line.iter().any(|step| {
                 step.state.as_ref().is_some_and(|s| {
-                    s.folder() == Some(space) && s.signing_key().map(Principal::Key) == Some(owner)
+                    s.space() == Some(space) && s.signing_key().map(Principal::Key) == Some(owner)
                 })
             });
             let state = line.last()?.state.clone()?;
@@ -533,7 +533,7 @@ impl Inner {
         let signing = self.signing_key.clone().ok_or_else(none)?;
         let space = self.identity_space().ok_or_else(none)?;
         let (did, state) = self.resolve_identity(space).ok_or_else(none)?;
-        if state.signing_key() != Some(signing.public()) || state.folder() != Some(space) {
+        if state.signing_key() != Some(signing.public()) || state.space() != Some(space) {
             return Err(if self.rotation_key.is_some() {
                 Error::denied(
                     "this node does not hold the signing key of the identity: make a new one \
@@ -583,7 +583,7 @@ impl Inner {
             let op = fileos_id::next_op(&did, &ops, signer, &|s: &mut State| {
                 change(s)?;
                 s.set_signing_key(signing.public());
-                s.set_folder(new);
+                s.set_space(new);
                 Ok(())
             })?;
             // Only the line that wins goes into the new space. An operation that
@@ -708,7 +708,7 @@ impl Inner {
         let Some((_, state)) = self.resolve_identity(mounted) else {
             return Ok(());
         };
-        let Some(new) = state.folder().filter(|new| *new != mounted) else {
+        let Some(new) = state.space().filter(|new| *new != mounted) else {
             return Ok(());
         };
         if self.identity_moved != Some((mounted, new)) {

@@ -345,24 +345,3 @@ synced, so it is handled once and every node gets the result.
   When an ID is used by another app space than before, the next answer of the
   gateway of each node has `Clear-Site-Data`, also when the answer came from
   another node; the node keeps this on disk until then.
-
-## What changes from today
-
-| Part             | Today                                                             | New                                                           |
-| ---------------- | ----------------------------------------------------------------- | ------------------------------------------------------------- |
-| Where apps are   | A space in the home space of a node; each device installs its own | The home space of the identity; synced                        |
-| Address          | By node: `photos-<hash>.localhost` (before)                       | By identity: `photos.localhost` on every device (built)       |
-| How apps run     | One instance kept for events; HTTP per request                    | A worker: a new instance for each event                       |
-| Where events run | The node that gets the event (before)                             | The list of nodes the person sets, with fallback (built)      |
-| App state        | `kv` on one node only                                             | Files: synced in the home space, and cache files on each node |
-| App keys         | From the node key                                                 | From the shared app seed of the identity                      |
-
-## Order of work
-
-1. Workers: a new instance for each event, the kernel gives `ui/`, the manifest
-   lists events.
-2. The home space: apps and their data (files, in place of `kv`) move into it; cache files are added;
-   the shared app seed.
-3. Lists of nodes for each event, with fallback and heartbeats.
-4. Addresses `<app>.localhost`, and sending requests between nodes.
-5. Sign-in (see [HTTP and the browser](../http/)).
