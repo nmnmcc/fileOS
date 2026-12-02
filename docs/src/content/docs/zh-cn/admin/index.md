@@ -64,7 +64,7 @@ fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
   --rendezvous-records 1000000
 ```
 
-记录只保存在内存中（每条约 1 KiB），并有限额。人们用 `fileos identity add-rendezvous <地址>` 把它加到自己的身份里。`--rendezvous off` 关闭这个功能。
+记录只保存在内存中（每条约 2 KiB，DID 日志长的身份更多），每个名字和每个 IP 地址都有限额。人们用 `fileos identity add-rendezvous <地址>` 把它加到自己的身份里。给他们的地址末尾要带 `/p2p/<peer ID>`（`fileos node status` 的 `listen` 行里有它），这样别的节点无法冒充它应答。`--rendezvous off` 关闭这个功能。
 
 ## 数据目录
 

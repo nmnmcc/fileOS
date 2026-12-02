@@ -489,7 +489,7 @@ impl Inner {
 
     /// The operations of the DID log of `did`: the ones in `space`, and
     /// the ones that peers showed.
-    fn did_ops(&self, space: Hash, did: &str) -> Vec<DidOp> {
+    pub(super) fn did_ops(&self, space: Hash, did: &str) -> Vec<DidOp> {
         let mut ops = self.identity_ops(space);
         if let Ok(hash) = fileos_id::did_hash(did) {
             for bytes in self.node.peer_ops(hash) {

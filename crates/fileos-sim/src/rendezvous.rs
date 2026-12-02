@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use fileos_core::{PublicKey, SecretKey};
+use fileos_core::{Bytes, PublicKey, SecretKey};
 use fileos_id::NodeCert;
 use fileos_id::address::AddressRecord;
-use fileos_id::rendezvous::{Limits, Look, Record, Request, Response, Store, Target};
+use fileos_id::rendezvous::{Limits, Look, Record, Request, Response, Source, Store, Target};
 
 /// Rendezvous nodes by address, and nodes we are connected to by key.
 #[derive(Debug, Default)]
@@ -19,6 +19,8 @@ pub struct Net {
     pub stores: BTreeMap<Target, Option<Store>>,
     /// Who was asked, in order.
     pub asked: Vec<Target>,
+    /// Where the requests come from (an IP address), for the limits.
+    pub source: Source,
 }
 
 impl Net {
@@ -43,7 +45,7 @@ impl Net {
         self.asked.push(to.clone());
         let now = self.time;
         let store = self.stores.get_mut(to)?.as_mut()?;
-        Some(store.answer(request, true, now))
+        Some(store.answer(request, true, self.source, now))
     }
 
     /// Sends the records of a node to rendezvous nodes. Gives the answers.
@@ -78,6 +80,8 @@ pub struct Person {
     pub did: String,
     pub signing: SecretKey,
     pub nodes: Vec<SecretKey>,
+    /// The DID log: its first operation.
+    pub ops: Vec<fileos_id::Op>,
 }
 
 impl Person {
@@ -98,9 +102,8 @@ impl Person {
             .into(),
             ..fileos_id::State::default()
         };
-        let did = fileos_id::Op::genesis(state, &rotation)
-            .expect("a good first operation")
-            .did();
+        let genesis = fileos_id::Op::genesis(state, &rotation).expect("a good first operation");
+        let did = genesis.did();
         let nodes = (0..n)
             .map(|i| SecretKey::from_seed(&[seed.wrapping_add(10 + i); 32]))
             .collect();
@@ -108,6 +111,7 @@ impl Person {
             did,
             signing,
             nodes,
+            ops: vec![genesis],
         }
     }
 
@@ -131,7 +135,8 @@ impl Person {
             now + 24 * 60 * 60 * 1000,
         )
         .expect("a good address record");
-        fileos_id::rendezvous::records(&self.did, key, &cert.to_bytes(), &address, now)
+        let ops: Vec<Bytes> = self.ops.iter().map(|o| Bytes(o.to_bytes())).collect();
+        fileos_id::rendezvous::records(&self.did, key, &cert.to_bytes(), &address, &ops, now)
             .expect("good records")
     }
 }

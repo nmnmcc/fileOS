@@ -61,7 +61,11 @@ async fn an_identity_has_its_nodes() {
     assert_eq!(link.did, did);
     // The hints are the addresses of the node, then the rendezvous list.
     let mut hints = laptop.status().listening;
-    hints.push(fileos_node::PROJECT_RENDEZVOUS.to_string());
+    hints.extend(
+        fileos_node::PROJECT_RENDEZVOUS
+            .iter()
+            .map(|a| (*a).to_string()),
+    );
     assert_eq!(link.hints, hints);
     laptop.identity_new().unwrap_err();
 

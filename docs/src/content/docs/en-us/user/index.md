@@ -122,7 +122,8 @@ give to other people. Only the node that holds the signing key can add nodes
   their nodes and connects to them.
 - **Rendezvous nodes.** Your nodes send where they are to the rendezvous
   nodes in your list (`meet` in `fileos identity`). Change it with
-  `fileos identity add-rendezvous` and `remove-rendezvous`.
+  `fileos identity add-rendezvous` and `remove-rendezvous`. The list is
+  empty until you add one: the project does not run a rendezvous node yet.
 - **Your domain as your name.** `fileos identity add-name alice.example` prints a
   DNS record to make. `fileos identity check-name alice.example` says if the
   name works.

@@ -16,13 +16,16 @@ use fileos_space::Principal;
 
 use super::{Changed, IDENTITY_AT, Inner, Node};
 
-/// The rendezvous node of the project.
+/// The rendezvous nodes of the project: the default rendezvous list of an
+/// identity that has no list of its own.
 ///
-/// It is a default in the rendezvous list of an identity that has no list
-/// of its own. It runs the normal `fileos`;
-/// nothing in the kernel needs it, and one command takes it out of the list
+/// It is empty: the project does not run a rendezvous node yet. When it
+/// does, its address goes here, with `/p2p/<peer ID>` at the end, so that
+/// no other node can answer in its place. A test checks that every address
+/// here has one. The node would run the normal `fileos`; nothing in the
+/// kernel needs it, and one command takes it out of the list
 /// (`fileos identity remove-rendezvous`).
-pub const PROJECT_RENDEZVOUS: &str = "/dns/rendezvous.fileos.app/tcp/4001";
+pub const PROJECT_RENDEZVOUS: &[&str] = &[];
 
 /// The file in the identity space with the rendezvous list: one multiaddr
 /// on each line.
@@ -114,7 +117,10 @@ impl Inner {
                 .filter(|l| !l.is_empty())
                 .map(str::to_string)
                 .collect(),
-            None => vec![PROJECT_RENDEZVOUS.to_string()],
+            None => PROJECT_RENDEZVOUS
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect(),
         }
     }
 
@@ -138,11 +144,19 @@ impl Inner {
         }
     }
 
-    /// Answers a rendezvous request from a peer.
-    pub(super) fn rendezvous_request(&mut self, from: PublicKey, id: u64, request: Request) {
+    /// Answers a rendezvous request from a peer, which came from `addr`.
+    pub(super) fn rendezvous_request(
+        &mut self,
+        from: PublicKey,
+        addr: Option<&fileos_net::Address>,
+        id: u64,
+        request: Request,
+    ) {
         let now = (self.clock)();
         let helped = self.helps(from);
-        let response = self.rendezvous.answer(request, helped, now);
+        let response = self
+            .rendezvous
+            .answer(request, helped, source(addr, from), now);
         if let Some(net) = &self.net {
             let _ = net.send(fileos_net::Command::RendezvousAnswer {
                 id,
@@ -222,7 +236,16 @@ impl Inner {
         else {
             return;
         };
-        let records = match rendezvous::records(&did, &self.key, &cert, &address, now) {
+        // The line of the DID log goes into the record, so that readers can
+        // check the certificate.
+        let ops = self.did_ops(space, &did);
+        let ops: Vec<fileos_core::Bytes> = fileos_id::line(&did, &ops)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|step| ops.iter().find(|o| o.hash() == step.hash))
+            .map(|o| fileos_core::Bytes(o.to_bytes()))
+            .collect();
+        let records = match rendezvous::records(&did, &self.key, &cert, &address, &ops, now) {
             Ok(records) => records,
             Err(e) => {
                 tracing::warn!("could not make the rendezvous records of this node: {e}");
@@ -244,8 +267,9 @@ impl Inner {
             .filter(|p| *p != me && did_hash.is_some() && self.node.peer_identity(*p) == did_hash)
             .collect();
         targets.extend(siblings.into_iter().map(Target::Node));
+        let own = source(None, self.key.public());
         for record in records {
-            let _ = self.rendezvous.publish(record.clone(), now);
+            let _ = self.rendezvous.publish(record.clone(), own, now);
             for target in &targets {
                 let tag = self.next_tag();
                 self.send_rendezvous(target, tag, Request::Publish(record.clone()));
@@ -263,7 +287,24 @@ impl Inner {
             .map(Target::Addr)
             .collect();
         let peers = self.node.peers().copied().map(Target::Node).collect();
-        let look = Look::new(did, hints, list, peers, now);
+        let mut look = Look::new(did, hints, list, peers, now);
+        // The log this node knows comes first, so a record cannot show an
+        // old part of it to make an old certificate good.
+        if let Ok(hash) = fileos_id::did_hash(did) {
+            let mut known = Vec::new();
+            if let Some(space) = self.identity_space()
+                && self.node.identity() == Some(hash)
+            {
+                known = self.did_ops(space, did);
+            }
+            known.extend(
+                self.node
+                    .peer_ops(hash)
+                    .iter()
+                    .filter_map(|b| fileos_id::Op::from_bytes(&b.0).ok()),
+            );
+            look.know(known);
+        }
         let id = self.next_tag();
         self.looks.insert(id, look);
         self.step_look(id);
@@ -419,9 +460,46 @@ impl Node {
     }
 }
 
+/// Where a rendezvous request came from, for the limits of the store: the
+/// IP address (for IPv6, its first 64 bits, which one machine often has
+/// all of), or else the key of the node.
+fn source(addr: Option<&fileos_net::Address>, from: PublicKey) -> rendezvous::Source {
+    let mut out = [0u8; 16];
+    match addr.and_then(fileos_net::Address::ip) {
+        Some(std::net::IpAddr::V4(ip)) => out[..4].copy_from_slice(&ip.octets()),
+        Some(std::net::IpAddr::V6(ip)) => out[..8].copy_from_slice(&ip.octets()[..8]),
+        None => {
+            out.copy_from_slice(&fileos_core::Hash::of(&from.0).0[..16]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_rendezvous_nodes_are_pinned() {
+        for addr in PROJECT_RENDEZVOUS {
+            assert!(
+                addr.contains("/p2p/"),
+                "{addr} has no peer ID: another node could answer in its place"
+            );
+            addr.parse::<fileos_net::Address>().unwrap();
+        }
+    }
+
+    #[test]
+    fn sources() {
+        let key = fileos_core::SecretKey::from_seed(&[1; 32]).public();
+        let v4: fileos_net::Address = "/ip4/192.0.2.1/tcp/1".parse().unwrap();
+        let v6a: fileos_net::Address = "/ip6/2001:db8::1/tcp/1".parse().unwrap();
+        let v6b: fileos_net::Address = "/ip6/2001:db8::2/tcp/1".parse().unwrap();
+        assert_eq!(source(Some(&v6a), key), source(Some(&v6b), key));
+        assert_ne!(source(Some(&v4), key), source(Some(&v6a), key));
+        assert_ne!(source(None, key), source(Some(&v4), key));
+    }
 
     #[test]
     fn policies() {

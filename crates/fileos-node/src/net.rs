@@ -101,8 +101,13 @@ impl Node {
                     let Inner { node, store, .. } = &mut *inner;
                     node.receive(from, *msg, store)
                 }
-                Some(fileos_net::Event::RendezvousRequest { from, id, request }) => {
-                    inner.rendezvous_request(from, id, *request);
+                Some(fileos_net::Event::RendezvousRequest {
+                    from,
+                    addr,
+                    id,
+                    request,
+                }) => {
+                    inner.rendezvous_request(from, addr.as_ref(), id, *request);
                     return;
                 }
                 Some(fileos_net::Event::RendezvousResponse { tag, response }) => {

@@ -214,21 +214,32 @@ fn a_rendezvous_node_has_limits() {
         records: 4,
         per_name: 2,
         per_minute: 3,
+        per_source: 3,
     };
+    let (ip1, ip2, ip3) = ([1; 16], [2; 16], [3; 16]);
     let mut store = Store::new(limits);
     let ming = Person::new(1, 3);
     let record = |i: usize, at: u64| ming.records(i, &["/ip4/192.0.2.1/tcp/1"], at).remove(0);
 
-    // A place for each node under a name, and at most two places.
-    store.publish(record(0, now), now).unwrap();
-    store.publish(record(1, now), now).unwrap();
-    assert_eq!(store.publish(record(2, now), now), Err(Refusal::NameFull));
+    // A place for each node under a name, and at most two places: when the
+    // name is full, the oldest record goes.
+    store.publish(record(0, now), ip1, now).unwrap();
+    store.publish(record(1, now + 1), ip2, now + 1).unwrap();
+    store.publish(record(2, now + 2), ip3, now + 2).unwrap();
+    let under = |store: &Store| -> Vec<PublicKey> {
+        store
+            .find(record(0, now).name, now + 3)
+            .iter()
+            .map(|r| r.node)
+            .collect()
+    };
+    assert_eq!(under(&store), [ming.node(1), ming.node(2)]);
 
     // Only a newer record of the same node takes its place.
-    let newer = record(0, now + 10);
-    store.publish(newer.clone(), now + 10).unwrap();
+    let newer = record(2, now + 10);
+    store.publish(newer.clone(), ip3, now + 10).unwrap();
     assert_eq!(
-        store.publish(record(0, now + 5), now + 20),
+        store.publish(record(2, now + 5), ip3, now + 20),
         Err(Refusal::Old)
     );
     assert_eq!(store.find(newer.name, now + 20).len(), 2);
@@ -237,54 +248,228 @@ fn a_rendezvous_node_has_limits() {
     // check.
     let mut forged = record(1, now + 30);
     forged.node = ming.node(0);
-    assert_eq!(store.publish(forged, now + 30), Err(Refusal::Bad));
+    assert_eq!(store.publish(forged, ip1, now + 30), Err(Refusal::Bad));
 
-    // A node may write only so often.
+    // A source may write only so often, with any node key.
     let mut s2 = Store::new(limits);
-    let other = Person::new(40, 1);
-    for k in 0..3 {
-        let r = other
-            .records(0, &["/ip4/192.0.2.2/tcp/1"], now + k)
-            .remove(0);
-        s2.publish(r, now + k).unwrap();
+    for k in 0..3u8 {
+        let p = Person::new(40 + k * 3, 1);
+        let r = p.records(0, &["/ip4/192.0.2.2/tcp/1"], now).remove(0);
+        s2.publish(r, ip1, now + u64::from(k)).unwrap();
     }
-    let r = other
-        .records(0, &["/ip4/192.0.2.2/tcp/1"], now + 4)
-        .remove(0);
-    assert_eq!(s2.publish(r.clone(), now + 4), Err(Refusal::TooOften));
-    // After a minute, it may again.
-    s2.publish(r, now + 61_000).unwrap();
+    let other = Person::new(60, 1);
+    let r = other.records(0, &["/ip4/192.0.2.2/tcp/1"], now).remove(0);
+    assert_eq!(s2.publish(r.clone(), ip1, now + 4), Err(Refusal::TooOften));
+    // Another source may.
+    s2.publish(r.clone(), ip2, now + 4).unwrap();
+    // After a minute, the first may again, but it has as many records as a
+    // source may have.
+    let more = Person::new(70, 1);
+    let r = more.records(0, &["/ip4/192.0.2.2/tcp/1"], now).remove(0);
+    assert_eq!(s2.publish(r, ip1, now + 61_000), Err(Refusal::TooMany));
 
     // The store is full: no more records, until some end.
     let mut s3 = Store::new(limits);
     for seed in 0..4u8 {
         let p = Person::new(100 + seed * 3, 1);
-        s3.publish(p.records(0, &["/ip4/192.0.2.3/tcp/1"], now).remove(0), now)
-            .unwrap();
+        let source = [seed; 16];
+        s3.publish(
+            p.records(0, &["/ip4/192.0.2.3/tcp/1"], now).remove(0),
+            source,
+            now,
+        )
+        .unwrap();
     }
     let late = Person::new(200, 1);
     let r = late.records(0, &["/ip4/192.0.2.4/tcp/1"], now).remove(0);
-    assert_eq!(s3.publish(r.clone(), now), Err(Refusal::Full));
+    assert_eq!(s3.publish(r.clone(), [9; 16], now), Err(Refusal::Full));
     assert_eq!(s3.len(), 4);
-    let later = now + DAY + 1;
+    let later = now + 2 * DAY;
     let r = late.records(0, &["/ip4/192.0.2.4/tcp/1"], later).remove(0);
-    s3.publish(r, later).unwrap();
+    s3.publish(r, [9; 16], later).unwrap();
     assert_eq!(s3.len(), 1);
 
-    // A record that has ended, or is too big, is not kept.
+    // A record that has ended, that is good for too long, or that is too
+    // big, is not kept.
     assert_eq!(
-        Store::new(limits).publish(record(0, now), now + 2 * DAY),
+        Store::new(limits).publish(record(0, now), ip1, now + 2 * DAY),
         Err(Refusal::Ended)
     );
+    let mut long = record(0, now);
+    long.expires = now + 2 * DAY;
+    assert_eq!(
+        Store::new(limits).publish(long, ip1, now),
+        Err(Refusal::Bad)
+    );
     let mut huge = record(0, now);
-    huge.sealed = fileos_core::Bytes(vec![0; 5000]);
-    assert_eq!(Store::new(limits).publish(huge, now), Err(Refusal::TooBig));
+    huge.sealed = fileos_core::Bytes(vec![0; 17_000]);
+    assert_eq!(
+        Store::new(limits).publish(huge, ip1, now),
+        Err(Refusal::TooBig)
+    );
 
     // A policy that does not help the node: refused.
     assert_eq!(
-        Store::new(limits).answer(Request::Publish(record(0, now)), false, now),
+        Store::new(limits).answer(Request::Publish(record(0, now)), false, ip1, now),
         Response::Refused(Refusal::NotHelped)
     );
+}
+
+#[test]
+fn someone_who_fills_a_name_cannot_keep_the_nodes_out() {
+    let mut net = Net {
+        time: NOON,
+        ..Net::default()
+    };
+    let rv = addr("/ip4/198.51.100.1/tcp/4001");
+    net.add(rv.clone(), Limits::default());
+    let ming = Person::new(1, 1);
+    // Mallory knows the DID, and fills its name from many addresses, with
+    // new node keys and certificates it made itself.
+    let p = period(net.time);
+    for i in 0..20u8 {
+        let mallory = Person::new(100 + i * 2, 1);
+        let cert = fileos_id::NodeCert::sign(&ming.did, &mallory.signing, mallory.node(0));
+        let address = fileos_id::address::AddressRecord::sign(
+            &mallory.nodes[0],
+            vec![format!("/ip4/10.0.0.{i}/tcp/22")],
+            1,
+            net.time + DAY,
+        )
+        .unwrap();
+        let ops: Vec<fileos_core::Bytes> = ming
+            .ops
+            .iter()
+            .map(|o| fileos_core::Bytes(o.to_bytes()))
+            .collect();
+        let junk = Record::seal(
+            &ming.did,
+            p,
+            &mallory.nodes[0],
+            &cert.to_bytes(),
+            &address,
+            &ops,
+        )
+        .unwrap();
+        net.source = [i; 16];
+        assert_eq!(net.send(&rv, Request::Publish(junk)), Some(Response::Ok));
+    }
+    // The name is full of junk. The node of the identity sends its record
+    // (it does every hour): the oldest junk goes, and the record is kept.
+    net.time += 1000;
+    net.source = [200; 16];
+    let records = ming.records(0, &["/ip4/192.0.2.1/tcp/4001"], net.time);
+    assert!(
+        net.publish(std::slice::from_ref(&rv), &records)
+            .iter()
+            .all(|a| *a == Some(Response::Ok))
+    );
+    // A reader opens every record, but only the one whose certificate the
+    // signing key of the identity signed counts.
+    let mut look = Look::new(
+        &ming.did,
+        vec![rv.clone()],
+        Vec::new(),
+        Vec::new(),
+        net.time,
+    );
+    net.look(&mut look);
+    assert_eq!(
+        nodes(&look.found()),
+        [(ming.node(0), vec!["/ip4/192.0.2.1/tcp/4001".to_string()])]
+    );
+}
+
+#[test]
+fn a_look_does_not_end_on_records_that_do_not_count() {
+    let mut net = Net {
+        time: NOON,
+        ..Net::default()
+    };
+    let (hint, list) = (
+        addr("/ip4/198.51.100.1/tcp/4001"),
+        addr("/ip4/198.51.100.2/tcp/4001"),
+    );
+    net.add(hint.clone(), Limits::default());
+    net.add(list.clone(), Limits::default());
+    let ming = Person::new(1, 1);
+    let mallory = Person::new(90, 1);
+    // The hint has only a record that Mallory made for Ming's DID.
+    let cert = fileos_id::NodeCert::sign(&ming.did, &mallory.signing, mallory.node(0));
+    let address = fileos_id::address::AddressRecord::sign(
+        &mallory.nodes[0],
+        vec!["/ip4/203.0.113.66/tcp/1".into()],
+        1,
+        net.time + DAY,
+    )
+    .unwrap();
+    let ops: Vec<fileos_core::Bytes> = ming
+        .ops
+        .iter()
+        .map(|o| fileos_core::Bytes(o.to_bytes()))
+        .collect();
+    let junk = Record::seal(
+        &ming.did,
+        period(net.time),
+        &mallory.nodes[0],
+        &cert.to_bytes(),
+        &address,
+        &ops,
+    )
+    .unwrap();
+    net.send(&hint, Request::Publish(junk));
+    // The list has the real one.
+    let records = ming.records(0, &["/ip4/192.0.2.1/tcp/4001"], net.time);
+    net.publish(std::slice::from_ref(&list), &records);
+    let mut look = Look::new(
+        &ming.did,
+        vec![hint.clone()],
+        vec![list.clone()],
+        Vec::new(),
+        net.time,
+    );
+    net.look(&mut look);
+    assert!(look.done());
+    assert_eq!(
+        nodes(&look.found()),
+        [(ming.node(0), vec!["/ip4/192.0.2.1/tcp/4001".to_string()])]
+    );
+    assert!(net.asked.contains(&list));
+
+    // With no DID log at all in a record, nothing counts.
+    let bare = Record::seal(
+        &ming.did,
+        period(net.time),
+        &ming.nodes[0],
+        &fileos_id::NodeCert::sign(&ming.did, &ming.signing, ming.node(0)).to_bytes(),
+        &fileos_id::address::AddressRecord::sign(
+            &ming.nodes[0],
+            vec!["/ip4/192.0.2.1/tcp/4001".into()],
+            1,
+            net.time + DAY,
+        )
+        .unwrap(),
+        &[],
+    )
+    .unwrap();
+    let mut look = Look::new(
+        &ming.did,
+        vec![hint.clone()],
+        Vec::new(),
+        Vec::new(),
+        net.time,
+    );
+    for _ in look.requests() {}
+    look.answer(Some(Response::Found(vec![bare.clone()])));
+    look.answer(None);
+    assert_eq!(look.found().len(), 0);
+    // A reader that knows the log already can check it.
+    let mut look = Look::new(&ming.did, vec![hint], Vec::new(), Vec::new(), net.time);
+    look.know(ming.ops.clone());
+    for _ in look.requests() {}
+    look.answer(Some(Response::Found(vec![bare])));
+    look.answer(None);
+    assert_eq!(look.found().len(), 1);
 }
 
 #[test]

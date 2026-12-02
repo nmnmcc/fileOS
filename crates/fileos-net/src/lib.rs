@@ -89,6 +89,8 @@ pub enum Event {
     /// [`Command::RendezvousAnswer`] and the same `id`.
     RendezvousRequest {
         from: PublicKey,
+        /// The address the request came from, for the limits of the store.
+        addr: Option<Address>,
         id: u64,
         request: Box<RvRequest>,
     },
@@ -154,6 +156,17 @@ impl std::str::FromStr for Address {
         text.parse::<Multiaddr>()
             .map(Self)
             .map_err(|e| Error::invalid(format!("not a multiaddr: {e}")))
+    }
+}
+
+impl Address {
+    /// The IP address that the address starts with, if it does.
+    pub fn ip(&self) -> Option<std::net::IpAddr> {
+        match self.0.iter().next()? {
+            libp2p::multiaddr::Protocol::Ip4(ip) => Some(ip.into()),
+            libp2p::multiaddr::Protocol::Ip6(ip) => Some(ip.into()),
+            _ => None,
+        }
     }
 }
 
@@ -336,6 +349,8 @@ struct Rendezvous {
     dialing: HashMap<libp2p::swarm::ConnectionId, (u64, RvRequest)>,
     /// Requests from peers, by our ID: where the answer goes.
     answers: HashMap<u64, request_response::ResponseChannel<RvResponse>>,
+    /// The address at the other end of each connection.
+    remote: HashMap<libp2p::swarm::ConnectionId, Multiaddr>,
     next: u64,
 }
 
@@ -552,8 +567,11 @@ fn handle(
         SwarmEvent::ConnectionEstablished {
             peer_id,
             connection_id,
+            endpoint,
             ..
         } => {
+            rv.remote
+                .insert(*connection_id, endpoint.get_remote_address().clone());
             if let Some((tag, request)) = rv.dialing.remove(connection_id) {
                 let id = swarm
                     .behaviour_mut()
@@ -561,6 +579,9 @@ fn handle(
                     .send_request(peer_id, request);
                 rv.out.insert(id, tag);
             }
+        }
+        SwarmEvent::ConnectionClosed { connection_id, .. } => {
+            rv.remote.remove(connection_id);
         }
         SwarmEvent::OutgoingConnectionError { connection_id, .. } => {
             if let Some((tag, _)) = rv.dialing.remove(connection_id) {
@@ -575,11 +596,11 @@ fn handle(
     let event = match event {
         SwarmEvent::Behaviour(BehaviourEvent::Rendezvous(request_response::Event::Message {
             peer,
+            connection_id,
             message:
                 request_response::Message::Request {
                     request, channel, ..
                 },
-            ..
         })) => {
             let from = node_key(&peer)?;
             rv.next += 1;
@@ -590,6 +611,7 @@ fn handle(
             }
             Event::RendezvousRequest {
                 from,
+                addr: rv.remote.get(&connection_id).cloned().map(Address),
                 id: rv.next,
                 request: Box::new(request),
             }

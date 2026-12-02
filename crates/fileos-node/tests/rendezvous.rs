@@ -49,12 +49,12 @@ async fn someone_with_the_did_and_a_hint_finds_the_nodes() {
     let rv_addr = rv.status().listening[0].clone();
 
     let did = home.identity_new().unwrap();
-    // The project's rendezvous node is the default; this test uses its own.
-    assert_eq!(home.rendezvous_list(), [fileos_node::PROJECT_RENDEZVOUS]);
+    // The default list is the project's, which has no node yet.
+    assert_eq!(home.rendezvous_list(), fileos_node::PROJECT_RENDEZVOUS);
     home.identity_add_rendezvous(&rv_addr, true).unwrap();
-    home.identity_remove_rendezvous(fileos_node::PROJECT_RENDEZVOUS)
-        .unwrap();
     assert_eq!(home.rendezvous_list(), std::slice::from_ref(&rv_addr));
+    home.identity_remove_rendezvous("/ip4/192.0.2.1/tcp/1")
+        .unwrap_err();
     assert!(
         home.identity()
             .unwrap()

@@ -81,8 +81,11 @@ fileos node run --listen /ip4/0.0.0.0/tcp/4001 --rendezvous everyone \
   --rendezvous-records 1000000
 ```
 
-It keeps records in memory only (about 1 KiB each), with limits. People add
-it to their identity with `fileos identity add-rendezvous <address>`.
+It keeps records in memory only (about 2 KiB each, more for identities with
+a long DID log), with limits for each name and each IP address. People add
+it to their identity with `fileos identity add-rendezvous <address>`. Give
+them the address with `/p2p/<peer ID>` at the end (the `listen` lines of
+`fileos node status` have it), so that no other node can answer in its place.
 `--rendezvous off` turns it off.
 
 ## The data directory
