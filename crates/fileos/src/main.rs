@@ -758,6 +758,7 @@ fn serve(
         node.set_rendezvous(rendezvous);
         node.start_net(config)?;
         node.start_schedules();
+        node.start_watches();
         let port = fileos_gateway::start(node.clone(), port, token).await?;
         fileos_node::write_gateway_addr(dir, Some(port))?;
         eprintln!(

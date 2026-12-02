@@ -4,7 +4,7 @@ description: 接口、SDK、.app 文件和 manifest。
 ---
 
 :::note[接下来]
-本页是现在的 App 接口。下一步：授权在运行时进行，App 看不到真实路径（见[模型](../access/)）；App 变成被 `fetch`、`watch` 和 `schedule` 事件唤醒的 Worker（见 [App 作为 Worker](../workers/)）。接口只会增加新东西：今天写的 App 会继续工作。
+本页是现在的 App 接口。App 看到的是自己的视图，而不是真实路径（见[模型](../access/)），它们是被 `fetch`、`watch` 和 `schedule` 事件唤醒的 Worker（见 [App 作为 Worker](../workers/)）。接口只会增加新东西：今天写的 App 会继续工作。
 :::
 
 App 是 WebAssembly 组件。内核用 [wasmtime](https://wasmtime.dev) 运行它们。它们只通过 [`wit/fileos.wit`](https://github.com/nmnmcc/fileOS/blob/main/wit/fileos.wit) 里的接口和内核通信。
@@ -13,18 +13,20 @@ App 是 WebAssembly 组件。内核用 [wasmtime](https://wasmtime.dev) 运行�
 
 App 是 `app` world 的组件。
 
-| 内核提供（导入）         | 作用                                                                         |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `fs`                     | 在节点路径上 `read`、`write`、`append`、`delete`、`list-dir`                 |
-| `kv`                     | 只在本节点的缓存，用来放可以重新生成的索引                                   |
-| `log`                    | 写入节点状态和日志的消息                                                     |
-| `wasi:clocks/wall-clock` | 时间，用于按时间排序的名字                                                   |
-| `access`                 | `ask`：通过选择器请用户给一个文件或文件夹；`share`：把一个文件交给另一个 App |
+| 内核提供（导入）          | 作用                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------- |
+| `fs`                      | 在节点路径上 `read`、`write`、`append`、`delete`、`list-dir`                 |
+| `kv`                      | 只在本节点的缓存，用来放可以重新生成的索引                                   |
+| `log`                     | 写入节点状态和日志的消息                                                     |
+| `wasi:clocks/wall-clock`  | 时间，用于按时间排序的名字                                                   |
+| `access`                  | `ask`：通过选择器请用户给一个文件或文件夹；`share`：把一个文件交给另一个 App |
+| `wasi:filesystem`         | 把 App 的视图作为标准文件：一个预打开目录 `/`，路径和 `fs` 相同              |
+| `wasi:cli`、`wasi:random` | 标准库需要的部分：没有参数、没有环境变量，标准流不输出到任何地方             |
 
-| App 提供（导出）                    | 内核什么时候调用                        |
-| ----------------------------------- | --------------------------------------- |
-| `events.on-change`                  | App 监听的路径发生变化时                |
-| `wasi:http/incoming-handler.handle` | 有发给这个 App 的 origin 的 HTTP 请求时 |
+| App 提供（导出）                    | 内核什么时候调用                                                     |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| `events.on-change`                  | 没有名字的 watch 看到的路径发生变化时                                |
+| `wasi:http/incoming-handler.handle` | 有发给这个 App 的 origin 的 HTTP 请求时；定时任务；命名 watch 的变化 |
 
 每次调用 `fs` 都使用 **App 自己的密钥**，这个密钥由节点从自己的密钥派生出来。每次调用 App 都有 fuel 和内存的限制。
 
@@ -60,9 +62,28 @@ impl Guest for Sizes {
 fileos_app::app::export_app!(Sizes);
 ```
 
+### 用标准库访问文件
+
+把 App 编译成 `wasm32-wasip2`，语言的标准库就能通过 `wasi:filesystem` 访问 App 的视图。内核给出一个预打开目录 `/`，所以 `std::fs::read("/photos/a.jpg")` 和 `fs::read("/photos/a.jpg")` 读的是同一个文件，内核也用同样的方式检查每个调用：
+
+```rust
+std::fs::write("/photos/cat.png", &bytes)?;      // 需要 files.create 或 files.change
+for entry in std::fs::read_dir("/photos")? { /* ... */ }
+std::fs::rename("/photos/cat.png", "/photos/best/cat.png")?; // 文件保留它的 ID
+std::fs::remove_file("/photos/old.png")?;
+```
+
+- **写入在 App 关闭或同步文件时产生一个新版本**，和浏览器 File System Access API 的 `createWritable` 一样。在那之前，别人看到的仍是旧版本。如果实例先停止了（trap，或者 fuel、时间用完），改动会被丢弃：不会留下写了一半的文件。
+- **错误。** 以写方式打开文件时，内核会检查权限，并检查节点现在能不能在那里写，所以大部分错误会早早出现。关闭文件不返回错误（错误写进日志），所以要确认时请调用 `File::sync_all`，photos 和 chat App 就是这样做的。“Permission denied”是内核说“不行”。“Resource busy”表示节点还不能在那里写，因为空间的密钥还没到：稍后再试（HTTP App 可以回答 503 并带上 `Retry-After`）。
+- **`rename`** 保留文件的 ID。它需要删除旧名字的权限，以及建立新名字的权限（如果新名字已有文件，还需要删除它的权限）。内核先检查所有权限，所以不允许的重命名什么也不会改变。
+- **目录是名字的前缀。** `create_dir` 会成功，但什么也不保存；目录里有了文件，目录才存在。
+- 没有链接，时间由内核设置。打开的文件放在内存里。一个实例所有打开的文件加起来最多占 256 MiB（每个句柄一份），一个实例最多同时打开 256 个文件。
+
+photos App 用 `std::fs` 读写照片。
+
 ### HTTP
 
-每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的文件、socket 或外发 HTTP，只有 `fs`、`kv` 和 `log`。
+每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的 socket 或外发 HTTP。它的文件就是它的视图，通过 `fs` 或 `wasi:filesystem` 访问。
 
 SDK 会替你读取请求、写出回应：
 
@@ -108,10 +129,18 @@ access = "read"           # 模板（read、read-write、manage）或具体权�
 reason = "reason.photos"  # resources/locales/ 里的键
 
 [[watch]]                 # on-change 会通知的路径
-path = "/photos"
+path = "/granted"
 filter = ["*.jpg", "*.png"] # 可选：要通知的名字
 kinds = ["made", "changed", "deleted"] # 可选
 recursive = true          # 可选：也包括它下面的路径（默认）
+
+[[watch]]                 # 命名 watch：变化成批发到
+name = "photos"           # POST /.well-known/fileos/watch/photos
+path = "/photos"
+include = "content"       # none、meta 或 content
+limit = 262144            # 带内容时：一个文件的最大字节数
+batch = { changes = 50, wait = "100ms" }
+since = "last"            # last（也包括没运行时错过的变化）或 now
 
 [[schedule]]              # 内核每天发送一次 POST /.well-known/fileos/schedule/reindex，
 name = "reindex"          # 带 fileos-event: schedule 头
@@ -131,4 +160,4 @@ App 安装后，它的文件会放进一个挂载在 `/apps/<name>.app` 的新�
 
 ## 构建
 
-把 crate 放在 `apps/` 下，在它的 `Cargo.toml` 旁边放一个 `<Name>.app/` 文件夹。然后运行 `apps`（`scripts/apps.py`）。它会把 `apps/` 里的每个 crate 编译成 `wasm32-unknown-unknown`，用 `wasm-tools component new` 生成组件，再把 `.app` 文件夹放到 `target/apps/`。`fileos app pack` 可以把它打包成 `.app` 文件。
+把 crate 放在 `apps/` 下，在它的 `Cargo.toml` 旁边放一个 `<Name>.app/` 文件夹。然后运行 `apps`（`scripts/apps.py`）。它会把 `apps/` 里的每个 crate 编译成 `wasm32-wasip2`（链接器生成组件），用 `wasm-tools validate` 检查，再把 `.app` 文件夹放到 `target/apps/`。`fileos app pack` 可以把它打包成 `.app` 文件。

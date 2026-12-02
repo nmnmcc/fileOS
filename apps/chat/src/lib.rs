@@ -13,6 +13,7 @@
 //! one. When a room changes, it keeps the number of messages in `kv`.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 
 use fileos_app::app::exports::fileos::app::events::Guest;
 use fileos_app::app::exports::wasi::http::incoming_handler::Guest as Http;
@@ -153,9 +154,21 @@ fn send(room: &str, req: &Request) -> Response {
         now.nanoseconds,
         fnv(record.as_bytes())
     );
-    match fs::write(&format!("{ROOT}/{room}/{name}"), record.as_bytes()) {
+    // `sync_all` gives the errors of the write, which closing does not.
+    let written = std::fs::File::create(format!("{ROOT}/{room}/{name}")).and_then(|mut file| {
+        file.write_all(record.as_bytes())?;
+        file.sync_all()
+    });
+    match written {
         Ok(()) => redirect(&format!("/room/{room}")),
-        Err(e) => Response::text(500, format!("the message was not sent: {e:?}\n")),
+        // This node cannot write there yet: it waits for the keys of the
+        // space, which come soon after it joins.
+        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+            let mut response = Response::text(503, format!("try again soon: {e}\n"));
+            response.headers.push(("retry-after".into(), b"1".to_vec()));
+            response
+        }
+        Err(e) => Response::text(500, format!("the message was not sent: {e}\n")),
     }
 }
 

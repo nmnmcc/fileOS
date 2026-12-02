@@ -3,10 +3,11 @@
 """Build the WebAssembly apps into .app folders.
 
 Each crate in apps/ that has a `<Name>.app/` folder is built for
-wasm32-unknown-unknown as a cdylib, made into a component with
-`wasm-tools component new`, and put with the files of its `<Name>.app/` folder
-into target/apps/<Name>.app/. The crates themselves are plain libraries, so
-their tests also build and run on the machine itself.
+wasm32-wasip2 as a cdylib, which the linker makes into a component, so the
+standard library of Rust (`std::fs`) works on `wasi:filesystem`. The component
+is checked with `wasm-tools validate`, and put with the files of its
+`<Name>.app/` folder into target/apps/<Name>.app/. The crates themselves are
+plain libraries, so their tests also build and run on the machine itself.
 """
 
 import shutil
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APPS = ROOT / "apps"
 BUILD = ROOT / "target" / "apps-build"
 OUT = ROOT / "target" / "apps"
-TARGET = "wasm32-unknown-unknown"
+TARGET = "wasm32-wasip2"
 
 console = Console()
 
@@ -58,9 +59,8 @@ def main() -> None:
                 shutil.rmtree(out)
             shutil.copytree(bundle, out)
             (out / "bin").mkdir(exist_ok=True)
-            run(
-                ["wasm-tools", "component", "new", str(module), "-o", str(out / "bin" / "app.wasm")]
-            )
+            run(["wasm-tools", "validate", "--features", "component-model", str(module)])
+            shutil.copyfile(module, out / "bin" / "app.wasm")
             console.print(f"[green]built[/green] {out.relative_to(ROOT)}", highlight=False)
 
 

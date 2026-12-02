@@ -159,6 +159,7 @@ fn watch_options_pick_the_changes() {
         recursive,
         filter: filter.iter().map(|f| (*f).to_string()).collect(),
         kinds: kinds.to_vec(),
+        ..Watch::default()
     };
     let all = w(true, &[], &[]);
     assert!(all.wants("/photos/2026/a.jpg", ChangeKind::Made));
@@ -180,6 +181,7 @@ fn watch_options_pick_the_changes() {
         recursive: false,
         filter: Vec::new(),
         kinds: Vec::new(),
+        ..Watch::default()
     };
     assert!(root.wants("/a", ChangeKind::Made));
     assert!(!root.wants("/a/b", ChangeKind::Made));

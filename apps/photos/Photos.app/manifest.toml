@@ -13,9 +13,17 @@ path = "/photos"
 access = "read-write,share.send"
 reason = "reason.photos"
 
+# Changes in /photos come to POST /.well-known/fileos/watch/photos, in
+# batches, with the content of photos up to 256 KiB, and also the changes
+# made while the app was not running.
 [[watch]]
+name = "photos"
 path = "/photos"
 filter = ["*.jpg", "*.jpeg", "*.png", "*.JPG", "*.JPEG", "*.PNG"]
+include = "content"
+limit = 262144
+since = "last"
+batch = { changes = 50, wait = "100ms" }
 
 # Folders that the person picks, when the app asks (POST /import).
 [[watch]]

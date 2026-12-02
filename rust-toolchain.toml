@@ -4,4 +4,4 @@
 channel = "1.100.0"
 components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]
 # Portable crates are also checked for the browser (see CONTRIBUTING.md).
-targets = ["wasm32-unknown-unknown"]
+targets = ["wasm32-unknown-unknown", "wasm32-wasip2"]

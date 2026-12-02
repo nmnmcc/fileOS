@@ -42,6 +42,7 @@ mod identity;
 mod names;
 mod net;
 mod rendezvous;
+mod watch;
 mod work;
 
 #[doc(inline)]
@@ -150,6 +151,11 @@ struct Shared {
     /// True once `start_schedules` ran: apps started later get their
     /// timers at once.
     scheduling: std::sync::atomic::AtomicBool,
+    /// The named watches of the apps, with their positions.
+    named: Mutex<watch::NamedWatches>,
+    /// The Tokio runtime that sends the changes of named watches, once one
+    /// is known.
+    tokio: Mutex<Option<tokio::runtime::Handle>>,
     runtime: Runtime,
     key: PublicKey,
     /// Sign-in for people, once the gateway runs (it needs the port).
@@ -512,6 +518,8 @@ impl Node {
                 asks: Mutex::new(BTreeMap::new()),
                 receives: Mutex::new(BTreeMap::new()),
                 scheduling: std::sync::atomic::AtomicBool::new(false),
+                named: Mutex::new(BTreeMap::new()),
+                tokio: Mutex::new(None),
                 runtime: Runtime::new()?,
                 key: key.public(),
                 auth: Mutex::new(None),
@@ -917,6 +925,42 @@ impl Inner {
                 content,
                 key,
             },
+        };
+        self.write(author, space, vec![act], changed).map(drop)
+    }
+
+    /// Gives the file `from` in `space` the name `to`, with `data` as its
+    /// content. It keeps its ID.
+    fn rename_name(
+        &mut self,
+        author: Option<&SecretKey>,
+        space: Hash,
+        from: &str,
+        to: &str,
+        data: &[u8],
+        changed: &Changed,
+    ) -> Result<(), Error> {
+        let s = self
+            .node
+            .space(space)
+            .ok_or_else(|| Error::unavailable(format!("space {space} is not here yet")))?;
+        let file = s
+            .find(from)
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::not_found(format!("{from:?} is not there")))?;
+        // The key of a file is wrapped for its directory, so the content is
+        // sealed again for the new name.
+        let (content, key, pieces) = self.node.seal(space, to, Some(file.id), data)?;
+        for (hash, bytes) in pieces {
+            self.store.put_piece(hash, &bytes)?;
+        }
+        let act = Act::Change {
+            file: file.id,
+            parents: file.versions.iter().map(|v| v.id).collect(),
+            name: to.to_string(),
+            content: Some(content),
+            key,
         };
         self.write(author, space, vec![act], changed).map(drop)
     }

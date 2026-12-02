@@ -21,6 +21,8 @@ from rich.console import Console
 ROOT = Path(__file__).resolve().parent.parent
 
 WASM_TARGET = "wasm32-unknown-unknown"
+# Apps use the standard library on WASI 0.2 (see scripts/apps.py).
+APPS_TARGET = "wasm32-wasip2"
 APPS = ["--package", "fileos-app", "--package", "chat", "--package", "photos"]
 
 
@@ -58,7 +60,7 @@ CHECKS: list[list[str] | Callable[[], list[str]]] = [
         "clippy",
         *APPS,
         "--target",
-        WASM_TARGET,
+        APPS_TARGET,
         "--all-targets",
         "--locked",
         "--",

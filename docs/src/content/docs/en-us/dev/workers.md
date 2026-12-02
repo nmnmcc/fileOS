@@ -4,10 +4,11 @@ description: Apps belong to an identity and sync with it, are found by the ident
 ---
 
 :::note[Status: built in part]
-Built: a new instance for each event and each HTTP request, watch options,
-schedules, apps that belong to the identity and sync, lists of nodes for each
-event with fallback and heartbeats, requests sent between nodes, and the
-address `<app>.localhost`. Not built yet: `wasi:filesystem`, and the shared
+Built: a new instance for each event and each HTTP request, all the watch
+options (named watches with `include`, `batch` and `since`), schedules,
+`wasi:filesystem`, apps that belong to the identity and sync, lists of nodes
+for each event with fallback and heartbeats, requests sent between nodes, and
+the address `<app>.localhost`. Not built yet: `diff` for CRDT files, and the shared
 domain.
 :::
 
@@ -89,21 +90,73 @@ CouchDB's `_changes` and Kubernetes' watch):
 | `batch`     | How many changes, or how long to wait, before one call                                                 |
 | `since`     | Go on from a position given before                                                                     |
 
-Built today, in `[[watch]]` in the manifest: `recursive` (on when not
-given), `kinds` and `filter` (patterns with `*` and `?`, on the last part of
-the name). The others need a new call into the app, and come later.
+They are in `[[watch]]` in the manifest. `recursive` (on when not given),
+`kinds` and `filter` (patterns with `*` and `?`, on the last part of the
+name) work on every watch. A watch with no `name` calls `on-change` once for
+each path.
+
+A watch with a **`name`** may also have `include`, `limit`, `batch` and
+`since`. Its changes do not come through `on-change` but, as with schedules,
+as a request to the app's own `wasi:http` handler. So it needs nothing new in
+the app interface, and the SDK reads the request (`fileos_app::watch::parse`):
 
 ```toml
 [[watch]]
+name      = "photos"            # POST /.well-known/fileos/watch/photos
 path      = "/photos"
-recursive = true
 filter    = ["*.jpg", "*.png"]
-kinds     = ["made", "deleted"]
+kinds     = ["made", "changed", "deleted"]
+include   = "content"           # none (the default), meta or content
+limit     = 262144              # with content: the most bytes (1 MiB when not given)
+batch     = { changes = 50, wait = "100ms" }  # 100 changes and no wait when not given
+since     = "last"              # last (the default) or now
 ```
 
-Each call gets a batch of changes and a new position. When the call ends
-well, the position moves on; when it fails, the same batch comes again (at
-least once).
+```text
+POST /.well-known/fileos/watch/photos
+fileos-event: watch
+fileos-position: <the position after these changes>
+content-type: multipart/mixed; boundary=<boundary>
+```
+
+The body is `multipart/mixed` (RFC 2046), with one part for each change.
+Each part has the headers `fileos-path` (with `%` escapes) and
+`fileos-change` (`made`, `changed` or `deleted`). With `meta` or `content`, it
+also has `fileos-size`, `fileos-version`, `fileos-author` and `fileos-time`.
+With `content`, `fileos-content: yes` says that the body of the part is the
+content of the file, and `fileos-content: too-large` says that the file is
+larger than the limit, so the app reads it when it needs it.
+
+**The position.** For each named watch, the kernel keeps the version of each
+file that the app last heard of. To make a call, it compares the files that
+the watch sees now with the position, and sends what is different, sorted by
+path, at most `changes` at a time (at most 1000), with at most 64 MiB of
+content in one call. So:
+
+- Each call gets a batch of changes and a new position. When the app answers
+  with a status below 400, the position moves on; when it does not, the same
+  batch comes again after a short time (at least once). The time doubles with
+  each failure in a row, from 10 seconds up to 10 minutes.
+- Many changes to one file in a short time come as one. With `wait`, the
+  kernel waits that long after a change, for more, before a call.
+- With `since = "last"`, the position is kept on the node, over restarts.
+  Changes made while the app or the node was not running come when it runs
+  again: nothing is missed. The first time, every file that is there comes
+  as `made`. With `since = "now"`, the watch starts from the files that are
+  there when the app starts, and nothing is kept.
+- With `include = "content"`, a change to a file whose content is not all on
+  the node yet comes once it is, so the app gets what it asked for. Only that
+  file waits; the other changes come.
+- Calls for one watch never run at the same time, so changes come in order.
+
+The position is node data: it is kept with the app's caches
+(`local/<app>.<name>.watch`), and its size grows with the number of files the
+watch sees, not with time. When an app starts, the positions of watches that
+its manifest no longer has are deleted. Like other change events, the changes are sent by
+the first online node of the list of nodes for `change` of the app. Each node
+keeps its own position, so a node that takes over sends what it has not sent
+yet: a change may come two times, but none is missed. `diff` comes with CRDT
+files.
 
 ### Files: `wasi:filesystem`
 
@@ -119,6 +172,19 @@ directories as their view (see [The model](../access/#what-an-app-sees)).
   the old version until then.
 - fileOS adds only what WASI does not have: watch, old versions, the versions
   of a conflict, and asking for links.
+
+Built today: the kernel gives one preopened directory, `/`, which is the
+root of the app's view, with the same paths as `fileos:app/fs`. Every call
+goes through the same checks with the app's key; when a file is opened for
+writing, the kernel also checks the permission and that the node has the key
+to write there, so the app hears "no" early. A file is written when the app
+closes it or syncs it, and never when the instance stops first. A directory
+is a prefix of names, so an empty one is not kept. A rename keeps the file's
+ID and needs the permission to delete the old name. An open file is kept in
+memory while it is open; the open files of one instance keep at most the
+memory of one instance, all together. Reading and writing in chunks, with no
+full copy, comes later. There are no links, and times come from the kernel. Apps are
+built for `wasm32-wasip2`, so `std::fs` works; the photos app uses it.
 
 ### Schedules
 

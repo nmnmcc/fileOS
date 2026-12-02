@@ -106,7 +106,7 @@ crates/
   fileos-id         identities: did:fileos, node certificates, identity links (portable)
   fileos-core       formats: CBOR, ed25519, BLAKE3 (bottom of the graph, portable)
   fileos-sim        deterministic multi-node simulation, for tests
-apps/               guest crates, built for wasm32-unknown-unknown by `apps`
+apps/               guest crates, built for wasm32-wasip2 by `apps`
   fileos-app        the SDK for apps (MIT OR Apache-2.0)
   photos            the photos app
   chat              the chat app

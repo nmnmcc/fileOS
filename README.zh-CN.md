@@ -67,7 +67,8 @@ fileos node status
   - [x] 聊天 App：聊天室中每条消息一个文件，放在你所分享的空间里
   - [x] App 是 Worker：每个事件、每个请求一个新实例
   - [x] manifest 中的定时任务：内核向 App 自己的处理函数发送请求
-  - [ ] `wasi:filesystem`、监听选项
+  - [x] App 以标准的 `wasi:filesystem` 使用自己的视图（可以用 `std::fs`）
+  - [x] 监听选项：变化成批送达，带上内容，从 App 上次到达的位置继续
   - [x] 在用户选择的节点上处理事件，带接替；把请求转给另一个节点
 - [ ] **网络和密钥**
   - [x] libp2p：TCP、Noise、Yamux、mDNS、中继、打洞、AutoNAT

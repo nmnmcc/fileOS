@@ -103,7 +103,7 @@ crates/
   fileos-id         身份：did:fileos、节点证书、身份链接（可移植）
   fileos-core       格式：CBOR、ed25519、BLAKE3（依赖图最底层，可移植）
   fileos-sim        用于测试的确定性多节点模拟
-apps/               应用 crate，由 `apps` 编译成 wasm32-unknown-unknown
+apps/               应用 crate，由 `apps` 编译成 wasm32-wasip2
   fileos-app        App 的 SDK（MIT OR Apache-2.0）
   photos            照片 App
   chat              聊天 App

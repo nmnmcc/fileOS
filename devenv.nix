@@ -64,7 +64,7 @@ in
     pkgs.git
     pkgs.gh
     pkgs.knope # change files and releases: knope.toml
-    pkgs.wasm-tools # makes components of the apps: scripts/apps.py
+    pkgs.wasm-tools # checks the components of the apps: scripts/apps.py
   ];
 
   # One command formats every file in the repository: `treefmt`.
