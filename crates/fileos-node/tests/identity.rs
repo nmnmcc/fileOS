@@ -66,8 +66,11 @@ async fn an_identity_has_its_nodes() {
     let space = laptop.identity_add_node(vps.key()).unwrap();
     assert_eq!(space, id.space);
     vps.identity_join(space).unwrap();
+    // The VPS may learn the nodes from the laptop before the files of the
+    // identity space are here, so wait for both.
     until("the VPS gets the identity space", || {
         vps.identity().is_some_and(|id| id.nodes.len() == 2)
+            && vps.list("/identity/nodes").is_ok_and(|n| n.len() == 2)
     })
     .await;
     let on_vps = vps.identity().unwrap();
