@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The kernel as an OpenID Provider, end to end through the gateway: an app
-//! reads the Discovery document and the JWK Set, signs the person in with
+//! reads the Discovery document and the JWK Set (other sites cannot), signs the person in with
 //! the `openid` scope and a nonce, and checks the ID token as a Relying
 //! Party does. Uses the chat app from `target/apps` (run `apps` first).
 
@@ -37,7 +37,13 @@ async fn an_app_signs_in_with_openid_connect() {
         // Discovery: the issuer and the endpoints, for any origin.
         let a = http(port, "GET", "fileos.localhost", "/.well-known/openid-configuration", &[("Origin", &app)], "");
         assert_eq!(a.status, 200, "{}", a.body);
-        assert!(a.headers.contains("access-control-allow-origin: *"));
+        assert!(a.headers.contains(&format!("access-control-allow-origin: {app}")));
+        // Other sites cannot read Discovery or the keys: no node, port or
+        // key for them to see.
+        for path in ["/.well-known/openid-configuration", "/.well-known/jwks.json"] {
+            let a = http(port, "GET", "fileos.localhost", path, &[("Origin", "https://tracker.example"), ("Sec-Fetch-Site", "cross-site")], "");
+            assert!(!a.headers.contains("access-control-allow-origin"), "{path}: {}", a.headers);
+        }
         let meta = json(&a.body);
         assert_eq!(meta["issuer"], kernel);
         assert_eq!(meta["authorization_endpoint"], format!("{kernel}/authorize"));

@@ -87,7 +87,8 @@ App 的用法：
 
 内核在上面的 OAuth 2.0 之上，是一个 OpenID 提供方（OpenID Connect Core 1.0 和 Discovery 1.0）：使用同样的 `/authorize`、`/token`、passkey、PKCE 和 DPoP。申请 `openid` scope 的 App 会和令牌一起拿到一个 ID 令牌，这样不用问网关就知道这个人是谁。
 
-- **Discovery** 在 `GET /.well-known/openid-configuration`，**JWK Set** 在 `GET /.well-known/jwks.json`，所有 origin 都可以读取。JWK Set 中有这个人所有节点的密钥（`OKP`、`Ed25519`），所以其中任何一个节点签发的 ID 令牌都能验证。
+- **Discovery** 在 `GET /.well-known/openid-configuration`，**JWK Set** 在 `GET /.well-known/jwks.json`，和 `/token` 一样只对本节点的 App 开放（CORS）：其他网站不应知道这里有节点、它的端口和密钥，否则这些信息会在网站之间跟踪这个人。
+- **每个节点一个 issuer**：`iss` 是浏览器访问到的内核 origin，即 `http://fileos.localhost:<port>`，JWK Set 中只有本节点的密钥（`OKP`、`Ed25519`）。App 在它的浏览器所在的节点登录，授权码和刷新令牌都在这个节点上，所以它的 ID 令牌都来自这个节点。如果每个节点用同一个端口（没有修改时是 7341），各节点的 issuer 文本相同，但密钥不同：ID 令牌要用签发它的节点的 JWK Set 来验证。
 - **`/authorize`** 也接受 `scope`（含 `openid`）和 `nonce`。`prompt=none` 会把浏览器带着 `error=login_required` 送回去：因为没有会话，用户每次都要用 passkey 登录，所以 `prompt=login` 和 `max_age` 总是满足的。`display`、`ui_locales`、`claims_locales` 和 `acr_values` 会被接受但没有作用，这是标准允许的。
 - **ID 令牌**是用节点密钥签名的 JWT（`EdDSA`，`kid` 是节点密钥），含有 `iss`（内核的 origin，和 Discovery 中一致）、`sub`（这个人的 DID：`did:fileos:…`；没有身份时是以 `did:key` 表示的节点密钥）、`aud`（App 的 origin，即它的 `client_id`）、`exp`（10 分钟）、`iat`、`auth_time` 和 `nonce`。令牌回应中还有 `scope: openid`。
 - **刷新**时给出新的 ID 令牌：`iss`、`sub`、`aud` 和 `auth_time` 不变，`iat` 是新的，没有 `nonce`（Core 第 12.2 节）。
@@ -95,7 +96,7 @@ App 的用法：
 
 我们没有遵循标准的地方，以及原因：
 
-- **没有 `RS256`。** Core 第 15.1 节要求 OpenID 提供方支持 `RS256` 签名。内核用节点密钥（Ed25519）签名，这样这个人的每个节点都能验证其他节点，不用再保管别的密钥。`ring` 不能生成 RSA 密钥。Discovery 中写明 `EdDSA` 是唯一的算法。
+- **没有 `RS256`。** Core 第 15.1 节要求 OpenID 提供方支持 `RS256` 签名。内核用节点密钥（Ed25519）签名，签名 URL 也用这把密钥，所以不用再保管别的密钥。`ring` 不能生成 RSA 密钥。Discovery 中写明 `EdDSA` 是唯一的算法。
 - **issuer 是 `http://fileos.localhost:<port>`，不是 `https`。** 浏览器把 `localhost` 看作安全上下文，而且网关只在本机上（见“每个 App 一个 origin”）。
 - **客户端不用注册。** `client_id` 是本节点上某个 App 的 origin，这个 origin 上的任何 `redirect_uri` 都接受。
 - 没有 `id_token` 或 `token` 响应类型（只有 `code`），没有请求对象，没有 `claims` 参数，没有成对的 subject，除 `sub` 以外也没有别的声明：内核不知道这个人更多的信息。

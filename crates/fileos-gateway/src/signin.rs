@@ -19,9 +19,9 @@
 //! | `GET /.well-known/openid-configuration` | OpenID Connect Discovery            |
 //! | `GET /.well-known/jwks.json`   | The keys that sign ID tokens (a JWK Set)            |
 //!
-//! `/token`, `/revoke`, `/links` and `/userinfo` take requests from the
-//! origins of the apps on this node only (CORS). Discovery and the JWK Set
-//! are public. The pages and their requests are same-origin.
+//! `/token`, `/revoke`, `/links`, `/userinfo`, Discovery and the JWK Set
+//! take requests from the origins of the apps on this node only (CORS).
+//! The pages and their requests are same-origin.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -297,14 +297,9 @@ pub fn handle(node: &Node, req: &Request<'_>) -> Reply {
             reply(StatusCode::BAD_REQUEST, format!("{e}\n"))
         }
     };
-    // Discovery and the keys are public.
-    if matches!(req.path, DISCOVERY | JWKS) {
-        answer
-            .headers_mut()
-            .insert("access-control-allow-origin", HeaderValue::from_static("*"));
-        return answer;
-    }
-    // The others: only the origins of the apps on this node.
+    // Only the origins of the apps on this node. Discovery and the keys
+    // too: other sites must not learn that a node is here, its port, or its
+    // key, which would follow the person from site to site.
     if is_cross_origin(req.path)
         && let Some(origin) = req.origin
         && is_app_origin(node, origin, req.host)
@@ -378,11 +373,9 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             Ok(json(StatusCode::OK, &discovery(&issuer)))
         }
         (&Method::GET, JWKS) => {
-            let keys: Vec<serde_json::Value> = node
-                .person_keys()
-                .into_iter()
-                .map(fileos_auth::jws::jwk)
-                .collect();
+            // Only this node makes ID tokens for the apps that sign in
+            // here: the codes and refresh tokens are on this node.
+            let keys = [fileos_auth::jws::jwk(node.key())];
             let mut answer = json(StatusCode::OK, &serde_json::json!({ "keys": keys }));
             answer.headers_mut().insert(
                 header::CONTENT_TYPE,

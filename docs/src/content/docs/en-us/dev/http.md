@@ -176,9 +176,16 @@ PKCE and DPoP. An app that asks for the `openid` scope gets an ID token with
 its tokens, and so it knows who the person is without asking the gateway.
 
 - **Discovery** at `GET /.well-known/openid-configuration` and the **JWK
-  Set** at `GET /.well-known/jwks.json`, open to every origin. The JWK Set has
-  the keys of all the nodes of the person (`OKP`, `Ed25519`), so an ID token
-  of any of them can be checked.
+  Set** at `GET /.well-known/jwks.json`, for the apps of this node only
+  (CORS), as `/token` is: other sites must not learn that a node is here, its
+  port or its key, which would follow the person from site to site.
+- **One issuer for each node**: `iss` is the kernel's origin as the browser
+  reaches it, `http://fileos.localhost:<port>`, and the JWK Set has only the
+  key of this node (`OKP`, `Ed25519`). An app signs in at the node of its
+  browser, whose codes and refresh tokens are on that node, so all its ID
+  tokens come from that node. With the same port on every node (7341 when
+  not changed), the issuer is the same text on every node, but the keys are
+  not: an ID token is checked with the JWK Set of the node that made it.
 - **`/authorize`** takes `scope` (with `openid`) and `nonce` as well.
   `prompt=none` sends the browser back with `error=login_required`: with no
   sessions, the person always signs in with the passkey, so `prompt=login`
@@ -197,9 +204,9 @@ its tokens, and so it knows who the person is without asking the gateway.
 Where we do not follow the standard, and why:
 
 - **No `RS256`.** Core, section 15.1, says an OpenID Provider must sign with
-  `RS256`. The kernel signs with the node key (Ed25519), so that every node
-  of the person can check the others with no other keys to keep. `ring`
-  cannot make RSA keys. Discovery says `EdDSA` is the only algorithm.
+  `RS256`. The kernel signs with the node key (Ed25519), the key that signed
+  URLs use too, so there is no other key to keep. `ring` cannot make RSA
+  keys. Discovery says `EdDSA` is the only algorithm.
 - **The issuer is `http://fileos.localhost:<port>`, not `https`.** Browsers
   take `localhost` as a secure context, and the gateway is on this machine
   only (see "One origin for each app").
