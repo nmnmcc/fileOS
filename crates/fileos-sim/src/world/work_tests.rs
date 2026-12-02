@@ -361,3 +361,125 @@ fn lists_are_read_from_text() {
     assert_eq!("change".parse::<Kind>().unwrap(), Kind::Change);
     "watch".parse::<Kind>().unwrap_err();
 }
+
+/// The ID of the change event for `name`, as one node works it out.
+fn change_on(p: &Person, node: usize, name: &str) -> Hash {
+    let heads = p.world.space(node, p.home).unwrap().heads_of(name);
+    work::change_id("photos", p.home, &format!("/{name}"), &heads)
+}
+
+#[test]
+fn a_node_that_gets_two_changes_in_one_batch_works_out_the_same_event_id() {
+    let mut p = Person::new(2);
+    p.world.disconnect(0, 1);
+    let home = p.home;
+    // The first node makes a file and changes it: two events.
+    let file = p.world.put(0, home, "photos/g.jpg", b"one").unwrap();
+    let made = change_on(&p, 0, "photos/g.jpg");
+    p.world
+        .change(0, home, file, "photos/g.jpg", Some(b"two"))
+        .unwrap();
+    let changed = change_on(&p, 0, "photos/g.jpg");
+    assert_ne!(made, changed);
+    // The second node gets both at once, and sees only the second change:
+    // it has the same ID, so the done mark of the first node stops it.
+    p.world.connect(0, 1);
+    assert_eq!(change_on(&p, 1, "photos/g.jpg"), changed);
+
+    // Each delete is its own event, also of a name used again.
+    p.world.change(0, home, file, "photos/g.jpg", None).unwrap();
+    let deleted = change_on(&p, 0, "photos/g.jpg");
+    let again = p.world.put(0, home, "photos/g.jpg", b"three").unwrap();
+    p.world
+        .change(0, home, again, "photos/g.jpg", None)
+        .unwrap();
+    let deleted_again = change_on(&p, 0, "photos/g.jpg");
+    assert_ne!(deleted, changed);
+    assert_ne!(deleted, deleted_again);
+    assert_eq!(change_on(&p, 1, "photos/g.jpg"), deleted_again);
+}
+
+#[test]
+fn a_heartbeat_that_comes_before_the_event_is_kept() {
+    let mut p = Person::new(2);
+    let job = job(&p, "/photos/early.jpg");
+    // Both nodes see a schedule at the same time; the heartbeat of the
+    // first node comes before the second node sees the event.
+    assert_eq!(p.see(0, &job), Next::Run);
+    p.heartbeat(0, job.id, 2 * T);
+    assert_eq!(p.see(1, &job), Next::Wait(p.world.time + 2 * T + T));
+    p.world.wait(T);
+    assert!(p.none_due(1), "the second node waits for the heartbeat");
+    p.world.wait(2 * T);
+    assert_eq!(p.due(1), std::slice::from_ref(&job));
+}
+
+#[test]
+fn a_node_keeps_only_some_heartbeats_for_events_it_did_not_see() {
+    let p = Person::new(2);
+    let me = p.world.key(1);
+    let online = p.online(1);
+    let event = |n: u64| {
+        let mut job = job(&p, "/photos/h.jpg");
+        job.id = Hash::of(&n.to_le_bytes());
+        job
+    };
+    // More heartbeats than are kept: the one that ends first goes.
+    let mut work = Work::new(me, T);
+    let most = Work::MAX_EARLY as u64;
+    for n in 0..=most {
+        work.heartbeat(event(n).id, 10 * T + n, 0);
+    }
+    assert_eq!(work.seen(event(0), &online, false, 0), Next::Wait(T));
+    assert_eq!(
+        work.seen(event(most), &online, false, 0),
+        Next::Wait(10 * T + most + T)
+    );
+    // A heartbeat whose time is over says nothing any more.
+    let mut work = Work::new(me, T);
+    work.heartbeat(event(1).id, T, 0);
+    work.heartbeat(event(2).id, T, 5 * T);
+    assert_eq!(
+        work.seen(event(1), &online, false, 5 * T),
+        Next::Wait(6 * T)
+    );
+}
+
+#[test]
+fn a_schedule_never_runs_one_slot_two_times() {
+    let day = 24 * 60 * 60 * 1000;
+    assert_eq!(work::next_slot(0, day, 0), 1);
+    assert_eq!(work::next_slot(day + 5, day, 1), 2);
+    // The timer woke up a little before the clock says the slot ended.
+    assert_eq!(work::next_slot(day - 3, day, 1), 2);
+    // The clock went back a long way.
+    assert_eq!(work::next_slot(0, day, 7), 8);
+}
+
+#[test]
+fn when_too_many_events_wait_the_oldest_goes() {
+    let p = Person::new(3);
+    let me = p.world.key(2);
+    let online = p.online(2);
+    let mut work = Work::new(me, T);
+    // The first event waits two turns. The later ones wait one turn each,
+    // so they are due before it, but it is the oldest.
+    let first = job(&p, "/photos/first.jpg");
+    assert_eq!(
+        work.seen(first.clone(), &online, false, 0),
+        Next::Wait(2 * T)
+    );
+    for n in 1..=Work::MAX_WAITING as u64 {
+        let mut later = job(&p, "/photos/later.jpg");
+        later.id = Hash::of(&n.to_le_bytes());
+        later.list = vec![p.world.key(0), me];
+        work.seen(later, &online, false, n);
+    }
+    assert_eq!(work.waiting(), Work::MAX_WAITING);
+    let due = work.due(100 * T, &|_| false);
+    assert_eq!(due.len(), Work::MAX_WAITING);
+    assert!(
+        due.iter().all(|j| j.id != first.id),
+        "the oldest event went"
+    );
+}

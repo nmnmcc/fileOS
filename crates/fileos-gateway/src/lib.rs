@@ -61,7 +61,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use fileos_core::Error;
-use fileos_core::PublicKey;
 use fileos_node::{
     EventKind, Fetch, Node, Route, WorkAnswer, parse_grant, parse_permissions, parse_principal,
 };
@@ -370,8 +369,8 @@ async fn app(node: &Node, id: &str, host: &str, req: Request<Incoming>) -> Reply
     }
     let app = match (app, route) {
         (Some(app), _) => app,
-        (None, Route::To(to)) => {
-            return forward(node, id, to, Request::from_parts(parts, body)).await;
+        (None, Route::To(_)) => {
+            return forward(node, id, Request::from_parts(parts, body)).await;
         }
         (None, _) => return reply(StatusCode::NOT_FOUND, "no such app\n"),
     };
@@ -405,7 +404,7 @@ const MAX_FORWARD_BODY: usize = 16 << 20;
 /// Sends a request for an app to another node of the person, and gives its
 /// answer back. The request was checked here: kernel paths, sign-in and
 /// the headers that only the kernel gives.
-async fn forward(node: &Node, id: &str, to: PublicKey, req: Request<Incoming>) -> Reply {
+async fn forward(node: &Node, id: &str, req: Request<Incoming>) -> Reply {
     let (parts, body) = req.into_parts();
     let Ok(body) = http_body_util::Limited::new(body, MAX_FORWARD_BODY)
         .collect()
@@ -434,7 +433,7 @@ async fn forward(node: &Node, id: &str, to: PublicKey, req: Request<Incoming>) -
             .collect(),
         body,
     };
-    let mut answer = match node.forward(to, fetch).await {
+    let mut answer = match node.fetch_elsewhere(fetch).await {
         Ok(WorkAnswer::Fetched {
             status,
             headers,
@@ -455,15 +454,25 @@ async fn forward(node: &Node, id: &str, to: PublicKey, req: Request<Incoming>) -
             answer
         }
         Ok(WorkAnswer::Failed(error)) => {
-            tracing::warn!(name: "gateway.app.forward.failed", app = id, %to, %error, "the other node could not handle the request");
+            tracing::warn!(name: "gateway.app.forward.failed", app = id, %error, "the other node could not handle the request");
             reply(
                 StatusCode::BAD_GATEWAY,
                 "the node that handles the app could not finish the request\n",
             )
         }
         Ok(WorkAnswer::Ok) => reply(StatusCode::BAD_GATEWAY, "no answer from the app\n"),
+        Ok(WorkAnswer::NoApp) => reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("no online node in the list runs the app {id:?}\n"),
+        ),
         Err(error) => error_reply(&error),
     };
+    // The browser is the one of this node, so this node clears its data.
+    if node.take_clear_site_data(id) {
+        answer
+            .headers_mut()
+            .insert("clear-site-data", HeaderValue::from_static(CLEAR_SITE_DATA));
+    }
     clean_app_headers(answer.headers_mut());
     answer
 }

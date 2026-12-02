@@ -30,6 +30,14 @@ pub(super) const ALWAYS_ON: &str = ".always-on/";
 /// Where the "done" marks of events are, in the home space.
 pub(super) const DONE: &str = ".done/";
 
+/// Says if a name in the home space is a setting or a mark of the kernel
+/// for events, which apps never hear of.
+pub(super) fn kernel_name(name: &str) -> bool {
+    [WORK, ALWAYS_ON, DONE]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 /// T: how long each node in a list waits for the node before it (a policy,
 /// with a default).
 pub(super) const TAKE_OVER_AFTER: u64 = 5_000;
@@ -58,13 +66,13 @@ pub(super) struct WorkState {
 }
 
 impl WorkState {
-    pub(super) fn new(me: PublicKey) -> Self {
+    pub(super) fn new(me: PublicKey, clear: BTreeSet<String>) -> Self {
         Self {
             work: std::sync::Mutex::new(work::Work::new(me, TAKE_OVER_AFTER)),
             ready: std::sync::Mutex::new(VecDeque::new()),
             asked: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             next_ask: std::sync::atomic::AtomicU64::new(1),
-            clear: std::sync::Mutex::new(BTreeSet::new()),
+            clear: std::sync::Mutex::new(clear),
         }
     }
 }
@@ -97,9 +105,16 @@ impl Inner {
     }
 
     /// The list of nodes that the person set for an event of an app, if any.
+    ///
+    /// Only nodes that are nodes of the person now are in it: a node taken
+    /// away from the identity gets no events and no requests. When none is
+    /// left, the default is used.
     fn set_list(&self, app: &str, kind: Kind) -> Option<Vec<PublicKey>> {
         let bytes = self.read_name(self.home, &format!("{WORK}{app}/{kind}"))?;
-        work::parse_list(&String::from_utf8(bytes).ok()?).ok()
+        let list = work::parse_list(&String::from_utf8(bytes).ok()?).ok()?;
+        let nodes = self.person_nodes();
+        let list: Vec<PublicKey> = list.into_iter().filter(|k| nodes.contains(k)).collect();
+        (!list.is_empty()).then_some(list)
     }
 
     /// The list of nodes for an event of an app: the one the person set, or
@@ -143,7 +158,15 @@ impl Inner {
     }
 
     /// Deletes the "done" marks older than [`DONE_KEPT`].
+    ///
+    /// Only one node does it, so that the marks are not deleted many times:
+    /// the first online node of the default list for `change`.
     fn prune_done(&mut self, changed: &super::Changed) {
+        let me = self.key.public();
+        let list = work::default_list(Kind::Change, me, &self.person_nodes(), &self.always_on());
+        if work::rank(&list, me, &self.online()) != Some(0) {
+            return;
+        }
         let now = (self.clock)();
         let Some(home) = self.node.space(self.home) else {
             return;
@@ -262,8 +285,37 @@ impl Node {
     /// Takes the mark that the next answer of an app on this node must
     /// clear the data of the browser for its origin: the name was used by
     /// another app before.
+    ///
+    /// The gateway that answers the browser takes it, also for an answer
+    /// that came from another node. The mark is kept on disk until it is
+    /// taken.
     pub fn take_clear_site_data(&self, app: &str) -> bool {
-        lock(&self.shared.work.clear).remove(app)
+        if !lock(&self.shared.work.clear).remove(app) {
+            return false;
+        }
+        let inner = self.inner();
+        let mut origins = inner.store.kv_load(super::app::ORIGINS);
+        if origins
+            .remove(&format!("{}{app}", super::app::CLEAR))
+            .is_some()
+            && let Err(e) = inner.store.kv_save(super::app::ORIGINS, &origins)
+        {
+            tracing::warn!("{e}");
+        }
+        true
+    }
+
+    /// The online nodes of the list for `fetch` of an app, other than this
+    /// one, in order: where a request goes when this node is not in the
+    /// list. The next is tried when one does not run the app.
+    pub fn fetch_nodes(&self, app: &str) -> Vec<PublicKey> {
+        let inner = self.inner();
+        let online = inner.online();
+        inner
+            .event_list(app, Kind::Fetch)
+            .into_iter()
+            .filter(|k| *k != self.key() && online.contains(k))
+            .collect()
     }
 
     /// Sends an HTTP request for an app to another node of the person, and
@@ -274,6 +326,30 @@ impl Node {
     /// When the network is not started, or the other node does not answer.
     pub async fn forward(&self, to: PublicKey, fetch: Fetch) -> Result<Answer, Error> {
         self.ask(to, Request::Fetch(fetch)).await
+    }
+
+    /// Sends an HTTP request for an app to the online nodes of its list for
+    /// `fetch`, in order, until one runs the app, and gives its answer.
+    /// [`Answer::NoApp`] when none does.
+    ///
+    /// # Errors
+    ///
+    /// When the network is not started, or a node does not answer.
+    pub async fn fetch_elsewhere(&self, fetch: Fetch) -> Result<Answer, Error> {
+        let nodes = {
+            let node = self.clone();
+            let app = fetch.app.clone();
+            tokio::task::spawn_blocking(move || node.fetch_nodes(&app))
+                .await
+                .map_err(|e| Error::internal("the node stopped".into()).with_source(e))?
+        };
+        for to in nodes {
+            match self.forward(to, fetch.clone()).await? {
+                Answer::NoApp => {}
+                answer => return Ok(answer),
+            }
+        }
+        Ok(Answer::NoApp)
     }
 
     async fn ask(&self, to: PublicKey, request: Request) -> Result<Answer, Error> {
@@ -342,17 +418,13 @@ impl Node {
             }
             Request::Fetch(fetch) => {
                 let Some(app) = self.http_app(&fetch.app) else {
-                    answer(Answer::Failed(format!(
-                        "no app {:?} on this node",
-                        fetch.app
-                    )));
+                    answer(Answer::NoApp);
                     return;
                 };
                 let Ok(handle) = tokio::runtime::Handle::try_current() else {
                     answer(Answer::Failed("the node is stopping".into()));
                     return;
                 };
-                let node = self.clone();
                 handle.spawn(async move {
                     let headers: Vec<(String, String)> = fetch
                         .headers
@@ -366,21 +438,14 @@ impl Node {
                     let result = app
                         .request(&fetch.method, &fetch.path, &headers, fetch.body)
                         .await;
+                    // The browser is the one of the node that sent the
+                    // request on: that node clears its data, not this one.
                     let reply = match result {
-                        Ok(a) => {
-                            let mut headers = a.headers;
-                            if node.take_clear_site_data(&fetch.app) {
-                                headers.push((
-                                    "clear-site-data".into(),
-                                    br#""cache", "cookies", "storage""#.to_vec(),
-                                ));
-                            }
-                            Answer::Fetched {
-                                status: a.status,
-                                headers,
-                                body: a.body,
-                            }
-                        }
+                        Ok(a) => Answer::Fetched {
+                            status: a.status,
+                            headers: a.headers,
+                            body: a.body,
+                        },
                         Err(error) => Answer::Failed(error.to_string()),
                     };
                     let _ = net.send(fileos_net::Command::Answer {
@@ -416,8 +481,9 @@ impl Node {
         let node = self.clone();
         let (event, flag) = (job.id, Arc::clone(&stop));
         handle.spawn(async move {
-            // Say "done in 2 T" every T: the others wait while this runs.
-            let mut beat = tokio::time::interval(Duration::from_millis(TAKE_OVER_AFTER));
+            // Say "done in 2 T" every T / 2, from the start: the others wait
+            // while this runs, also when one heartbeat is late or lost.
+            let mut beat = tokio::time::interval(Duration::from_millis(TAKE_OVER_AFTER / 2));
             while !flag.load(Ordering::Relaxed) {
                 beat.tick().await;
                 if flag.load(Ordering::Relaxed) {
@@ -558,5 +624,19 @@ impl Node {
             return Vec::new();
         }
         work.due(now, &|id| inner.is_done(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_hear_nothing_of_the_settings_and_marks_of_the_kernel() {
+        assert!(kernel_name(".done/abc"));
+        assert!(kernel_name(".work/photos/change"));
+        assert!(kernel_name(".always-on/abc"));
+        assert!(!kernel_name("photos/a.jpg"));
+        assert!(!kernel_name(".donekey"));
     }
 }

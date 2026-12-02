@@ -68,18 +68,29 @@ impl std::str::FromStr for Kind {
     }
 }
 
-/// The ID of a change event: the app, the file and the versions of it that
-/// the app is told of. Every node that has the same versions works out the
-/// same ID.
-pub fn change_id(app: &str, space: Hash, name: &str, versions: &[Id]) -> Hash {
-    let mut versions = versions.to_vec();
-    versions.sort();
-    Hash::of_value(&("fileos/change", app, space, name, versions))
+/// The ID of a change event.
+///
+/// It is made from the app, the path it is told of, and the newest versions
+/// of the file ([`crate::Space::heads_of`]). It does not have the kind of
+/// change: a node that gets two changes in one batch sees only
+/// the second, and must work out the same ID for it as a node that saw both.
+pub fn change_id(app: &str, space: Hash, path: &str, heads: &[Id]) -> Hash {
+    let mut heads = heads.to_vec();
+    heads.sort();
+    heads.dedup();
+    Hash::of_value(&("fileos/change", app, space, path, heads))
 }
 
 /// The ID of a schedule event: the app, the schedule and the time slot.
 pub fn schedule_id(app: &str, schedule: &str, slot: u64) -> Hash {
     Hash::of_value(&("fileos/schedule", app, schedule, slot))
+}
+
+/// The next time slot of a schedule: slot `n` ends at `n × period`
+/// milliseconds after 1970. It is always after `last`, the slot run last,
+/// so a clock that goes back never runs one slot two times.
+pub fn next_slot(now: u64, period: u64, last: u64) -> u64 {
+    (now / period.max(1) + 1).max(last + 1)
 }
 
 /// The list of nodes for an event when the person has set none (a policy,
@@ -194,6 +205,8 @@ pub enum Next {
 struct Waiting {
     job: Job,
     rank: usize,
+    /// When this node saw the event.
+    since: u64,
     until: u64,
 }
 
@@ -209,11 +222,17 @@ pub struct Work {
     wait: u64,
     waiting: BTreeMap<Hash, Waiting>,
     running: BTreeSet<Hash>,
+    /// Heartbeats for events that this node has not seen yet, with the time
+    /// until which the other node works: the node that handles an event
+    /// may see it and send a heartbeat before this node sees it.
+    early: BTreeMap<Hash, u64>,
 }
 
 impl Work {
     /// The most events that wait at one time.
     pub const MAX_WAITING: usize = 10_000;
+    /// The most heartbeats for events not seen yet that are kept.
+    pub const MAX_EARLY: usize = 1_000;
 
     /// `wait` is T, in milliseconds.
     pub fn new(me: PublicKey, wait: u64) -> Self {
@@ -222,6 +241,7 @@ impl Work {
             wait,
             waiting: BTreeMap::new(),
             running: BTreeSet::new(),
+            early: BTreeMap::new(),
         }
     }
 
@@ -243,33 +263,69 @@ impl Work {
             self.running.insert(job.id);
             return Next::Run;
         }
-        let until = now.saturating_add(self.wait.saturating_mul(rank as u64));
+        let turn = self.wait.saturating_mul(rank as u64);
+        let mut until = now.saturating_add(turn);
+        // Another node said it works on this event before this node saw it.
+        if let Some(busy) = self.early.remove(&job.id) {
+            until = until.max(busy.saturating_add(turn));
+        }
         if self.waiting.len() >= Self::MAX_WAITING
             && let Some(oldest) = self
                 .waiting
                 .iter()
-                .min_by_key(|(_, w)| w.until)
+                .min_by_key(|(_, w)| w.since)
                 .map(|(id, _)| *id)
         {
             self.waiting.remove(&oldest);
         }
-        self.waiting.insert(job.id, Waiting { job, rank, until });
+        self.waiting.insert(
+            job.id,
+            Waiting {
+                job,
+                rank,
+                since: now,
+                until,
+            },
+        );
         Next::Wait(until)
     }
 
     /// Another node says it works on `event` and is done in `ms`
     /// milliseconds: this node waits that long, plus its own turn.
+    ///
+    /// A heartbeat for an event that this node has not seen yet is kept for
+    /// a short time ([`Work::MAX_EARLY`] at most), for when it sees it.
     pub fn heartbeat(&mut self, event: Hash, ms: u64, now: u64) {
+        let busy = now.saturating_add(ms);
         if let Some(w) = self.waiting.get_mut(&event) {
             let turn = self.wait.saturating_mul(w.rank as u64);
-            w.until = w.until.max(now.saturating_add(ms).saturating_add(turn));
+            w.until = w.until.max(busy.saturating_add(turn));
+            return;
         }
+        if self.running.contains(&event) {
+            return;
+        }
+        // Heartbeats whose time is over say nothing any more.
+        self.early.retain(|_, until| *until > now);
+        if self.early.len() >= Self::MAX_EARLY
+            && !self.early.contains_key(&event)
+            && let Some(first) = self
+                .early
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(id, _)| *id)
+        {
+            self.early.remove(&first);
+        }
+        let until = self.early.entry(event).or_insert(busy);
+        *until = (*until).max(busy);
     }
 
     /// A "done" mark for `event` came, or this node finished it.
     pub fn done(&mut self, event: Hash) {
         self.waiting.remove(&event);
         self.running.remove(&event);
+        self.early.remove(&event);
     }
 
     /// This node stopped working on `event` with no result: it may be seen
@@ -343,4 +399,6 @@ pub enum Answer {
     },
     /// The request could not be done.
     Failed(String),
+    /// The app does not run on this node (yet): try another node.
+    NoApp,
 }

@@ -67,14 +67,12 @@ fn get(path: &str) -> Fetch {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn events_go_to_the_nodes_in_their_list() {
-    let apps = apps();
-    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    Node::init(dir_a.path()).unwrap();
-    Node::init(dir_b.path()).unwrap();
-    let laptop = start(dir_a.path());
-    let vps = start(dir_b.path());
+/// Two nodes that are connected.
+async fn two_nodes(dir_a: &Path, dir_b: &Path) -> (Node, Node) {
+    Node::init(dir_a).unwrap();
+    Node::init(dir_b).unwrap();
+    let laptop = start(dir_a);
+    let vps = start(dir_b);
     until("the laptop listens", || {
         !laptop.status().listening.is_empty()
     })
@@ -84,6 +82,118 @@ async fn events_go_to_the_nodes_in_their_list() {
         laptop.status().peers.contains(&vps.key())
     })
     .await;
+    (laptop, vps)
+}
+
+/// Makes the two nodes the nodes of one person, with an app on both.
+async fn one_person(laptop: &Node, vps: &Node, app: &Path) -> String {
+    laptop.identity_new().unwrap();
+    let id = laptop.install(app).unwrap().id;
+    let space = laptop.identity_add_node(vps.key()).unwrap();
+    vps.identity_join(space).unwrap();
+    until("the VPS runs the app", || vps.http_app(&id).is_some()).await;
+    until("the laptop sees the VPS as a node of the person", || {
+        laptop
+            .identity()
+            .is_some_and(|i| i.nodes.contains(&vps.key()))
+    })
+    .await;
+    id
+}
+
+/// The number of entries in the home space.
+fn home_entries(node: &Node) -> usize {
+    let status = node.status();
+    status
+        .spaces
+        .iter()
+        .find(|s| s.id == status.home)
+        .map_or(0, |s| s.entries)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn done_marks_are_no_events_and_lists_have_only_nodes_of_the_person() {
+    let apps = apps();
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (laptop, vps) = two_nodes(dir_a.path(), dir_b.path()).await;
+    let id = one_person(&laptop, &vps, &apps.join("Chat.app")).await;
+
+    // The chat app watches its /chat with no filter. Make it the whole home
+    // space, where the done marks are: a done mark must not be a new event.
+    let both = [laptop.key(), vps.key()];
+    laptop
+        .set_event_nodes(&id, EventKind::Change, Some(&both))
+        .unwrap();
+    laptop
+        .app_grant(
+            "chat",
+            "/",
+            &fileos_node::parse_permissions("read").unwrap(),
+            Some("chat"),
+        )
+        .unwrap();
+    laptop.put("/family/a.txt", b"hello").unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let before = home_entries(&laptop);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(home_entries(&laptop), before, "no events without end");
+
+    // A node taken away from the identity is no longer in any list.
+    laptop
+        .set_event_nodes(&id, EventKind::Fetch, Some(&[vps.key()]))
+        .unwrap();
+    assert_eq!(laptop.fetch_route(&id), Route::To(vps.key()));
+    laptop.identity_remove_node(vps.key()).unwrap();
+    until("the laptop uses the default list again", || {
+        laptop.fetch_route(&id) == Route::Here
+    })
+    .await;
+    assert_eq!(
+        laptop.event_nodes(&id, EventKind::Change),
+        (vec![laptop.key()], true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_apps_never_get_the_same_address() {
+    let apps = apps();
+    let dir = tempfile::tempdir().unwrap();
+    Node::init(dir.path()).unwrap();
+    let node = Node::open(dir.path()).unwrap();
+    assert_eq!(node.install(&apps.join("Photos.app")).unwrap().id, "photos");
+    // Another app whose manifest ID is "Photos" would also be at
+    // photos.localhost.
+    let other = tempfile::tempdir().unwrap();
+    let copy = other.path().join("Other.app");
+    copy_dir(&apps.join("Photos.app"), &copy);
+    let manifest = std::fs::read_to_string(copy.join("manifest.toml")).unwrap();
+    std::fs::write(
+        copy.join("manifest.toml"),
+        manifest.replace("id = \"photos\"", "id = \"Photos\""),
+    )
+    .unwrap();
+    let error = node.install(&copy).unwrap_err();
+    assert!(error.to_string().contains("photos.localhost"), "{error}");
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_go_to_the_nodes_in_their_list() {
+    let apps = apps();
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (laptop, vps) = two_nodes(dir_a.path(), dir_b.path()).await;
 
     // One person with two nodes, and the photos app on both, with the same
     // address: photos.localhost.

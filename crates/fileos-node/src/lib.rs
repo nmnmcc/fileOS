@@ -461,6 +461,13 @@ impl Node {
         }
         inner.update_proof(&Mutex::new(VecDeque::new()))?;
         inner.rotate_if_due(&Mutex::new(VecDeque::new()))?;
+        // Apps whose next answer clears the data of the browser.
+        let clear = inner
+            .store
+            .kv_load(app::ORIGINS)
+            .into_keys()
+            .filter_map(|k| k.strip_prefix(app::CLEAR).map(str::to_string))
+            .collect();
         let node = Node {
             shared: Arc::new(Shared {
                 inner: Mutex::new(inner),
@@ -474,7 +481,7 @@ impl Node {
                 runtime: Runtime::new()?,
                 key: key.public(),
                 auth: Mutex::new(None),
-                work: work::WorkState::new(key.public()),
+                work: work::WorkState::new(key.public(), clear),
             }),
         };
         node.start_apps();

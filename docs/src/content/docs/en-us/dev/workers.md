@@ -211,32 +211,44 @@ synced, so it is handled once and every node gets the result.
   `change` or `schedule`), one node key on each line. Set them with
   `fileos app nodes photos change <node> <node>`, see them with
   `fileos app nodes photos change`, and go back to the default with
-  `--default`. Only nodes of the person may be in a list.
+  `--default`. Only nodes of the person may be in a list, and a node taken
+  away from the identity drops out of every list; when none is left, the
+  default is used.
 - **Nodes that are always on** say so with `fileos node always-on yes`
   (`.always-on/<node>` in the home space). The default lists for `change` and
   `schedule` have them first, then the others, each group in the order of
   their keys, so every node works out the same list.
-- **Event IDs**: for a change, the hash of the app, the kind of change, the
-  path in the app's view and the versions of the file; for a schedule, the
-  hash of the app, the name and the time slot.
+- **Event IDs**: for a change, the hash of the app, the path in the app's
+  view and the newest versions of the file (also a version that deletes it),
+  not the kind of change, so a node that gets two changes in one batch works
+  out the same ID as a node that saw both; for a schedule, the hash of the
+  app, the name and the time slot. Changes to the settings and marks of the
+  kernel (`.work/`, `.always-on/`, `.done/`) are no events for apps.
 - **T is 5 seconds** (a policy, with a default). The k-th node waits k × T,
   where k counts only the nodes before it that are online.
-- **Heartbeats**: a node that handles an event sends "done in 2 × T" every T
-  to the other online nodes of the list. They go over the libp2p protocol
+- **Heartbeats**: a node that handles an event sends "done in 2 × T" at once
+  and then every T / 2 to the other online nodes of the list. A node keeps a
+  heartbeat for an event it has not seen yet (at most 1000, until their time
+  is over), because the other node may see the event first. They go over the libp2p protocol
   `/fileos/work/0.1.0`, which takes requests only from nodes of the person.
 - **The "done" mark** is `.done/<event ID>` in the home space. Today it is
   written just after the result, not in the same batch: a node that stops
   between the two leaves the event to the next node, which handles it again.
   This is safe because results can be made two times. Marks are kept for one
-  day and then deleted. With only one node in the list, no mark is written.
+  day and then deleted by one node: the first online node of the default list
+  for `change`. With only one node in the list, no mark is written.
 - **Requests**: the gateway sends a request on to the first online node of
-  the list for `fetch`, with a body of at most 16 MiB, over the same
-  protocol, and the whole answer comes back. When no node in the list is
-  online, the answer is `503`: a request cannot wait.
+  the list for `fetch` that runs the app (when one does not, the next is
+  tried), with a body of at most 16 MiB, over the same protocol, and the
+  whole answer comes back. When no node in the list is online, the answer is
+  `503`: a request cannot wait.
 - **Addresses**: the ID of an app is the ID in its manifest, so its address
-  is `http://photos.localhost:7341/` on every node. When an ID is used by
-  another app space than before, the next answer on each node has
-  `Clear-Site-Data`.
+  is `http://photos.localhost:7341/` on every node. IDs that start with
+  `app-` are for the kernel: `fileos` becomes `app-fileos`. An app whose ID
+  another app has already (such as `Photos` and `photos`) is not installed.
+  When an ID is used by another app space than before, the next answer of the
+  gateway of each node has `Clear-Site-Data`, also when the answer came from
+  another node; the node keeps this on disk until then.
 
 ## What changes from today
 

@@ -34,6 +34,12 @@ pub fn pack_app(dir: &Path) -> Result<Vec<u8>, Error> {
 /// every device: `http://photos.localhost:7341/`. When a name is used again
 /// by a different app, the next answer on each node clears what the
 /// browser keeps for the origin (`Clear-Site-Data`).
+///
+/// Names that start with `app-` are for the kernel: `fileos` (the kernel's
+/// own name) becomes `app-fileos`, a name with no letters `app-0`, and a
+/// name that starts with `app-` gets one more `app-` in front. Two manifest
+/// IDs can still give the same app ID (`Photos` and `photos`): the second
+/// app is not installed.
 pub fn app_id(manifest_id: &str) -> String {
     let name: String = manifest_id
         .to_ascii_lowercase()
@@ -42,17 +48,21 @@ pub fn app_id(manifest_id: &str) -> String {
         .take(40)
         .collect();
     let name = name.trim_matches('-');
-    // `fileos.localhost` is the kernel.
-    if name.is_empty() || name == "fileos" {
-        format!("app-{name}").trim_end_matches('-').to_string()
+    if name.is_empty() {
+        "app-0".to_string()
+    } else if name == "fileos" || name.starts_with("app-") {
+        format!("app-{name}")
     } else {
         name.to_string()
     }
 }
 
 /// The node-local record of which app space had each app ID last, for
-/// `Clear-Site-Data`. It is kept with the caches of apps.
-const ORIGINS: &str = ".origins";
+/// `Clear-Site-Data`. It is kept with the caches of apps. A key
+/// `clear:<app>` says that the next answer of the app clears the data of
+/// the browser.
+pub(super) const ORIGINS: &str = ".origins";
+pub(super) const CLEAR: &str = "clear:";
 
 /// An app that was installed.
 #[derive(Clone, Debug)]
@@ -82,6 +92,7 @@ impl Node {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let at = format!("/apps/{name}");
+        self.check_app_id(&bundle)?;
         let app_key;
         let space;
         {
@@ -367,11 +378,14 @@ impl Node {
             shared: Arc::downgrade(&self.shared),
         });
         let id = app_id(&bundle.manifest().id);
+        self.check_app_id(bundle)?;
         let http = self.shared.runtime.http_app(bundle, host.clone())?;
         let app = self.shared.runtime.app(bundle, host)?;
         // Another thread may have started it in the meantime.
         let mut running = lock(&self.shared.http);
         if running.contains_key(&id) {
+            drop(running);
+            self.check_app_id(bundle)?;
             return Ok(id);
         }
         running.insert(id.clone(), http);
@@ -400,6 +414,24 @@ impl Node {
         Ok(id)
     }
 
+    /// Says no when another app, with another manifest ID, has the same
+    /// app ID, and so the same origin, on this node.
+    fn check_app_id(&self, bundle: &Bundle) -> Result<(), Error> {
+        let manifest = &bundle.manifest().id;
+        let id = app_id(manifest);
+        let apps = lock(&self.shared.apps);
+        match apps
+            .iter()
+            .find(|a| app_id(&a.manifest().id) == id && a.manifest().id != *manifest)
+        {
+            Some(other) => Err(Error::invalid(format!(
+                "the app {manifest:?} would have the address {id}.localhost, which the app {:?} has",
+                other.manifest().id
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Notes which app space has the app ID now. When it was another one,
     /// the next answer of the app clears the data of the browser.
     fn note_origin(&self, id: &str, space: Hash) {
@@ -411,6 +443,7 @@ impl Node {
             return;
         }
         if before.is_some() {
+            origins.insert(format!("{CLEAR}{id}"), b"1".to_vec());
             lock(&self.shared.work.clear).insert(id.to_string());
         }
         if let Err(e) = inner.store.kv_save(ORIGINS, &origins) {
@@ -473,6 +506,9 @@ impl Node {
         let (id, name) = (id.to_string(), schedule.name.clone());
         handle.spawn(async move {
             let period = seconds.saturating_mul(1000).max(1);
+            // The slot run last: a clock behind the timer never runs one slot
+            // two times.
+            let mut last = 0;
             loop {
                 // Time slots are counted from 1970, so every node of the
                 // person has the same slots, and the same event IDs.
@@ -480,7 +516,8 @@ impl Node {
                     Some(shared) => (lock(&shared.inner).clock)(),
                     None => return,
                 };
-                let slot = now / period + 1;
+                let slot = work::next_slot(now, period, last);
+                last = slot;
                 let wait = (slot * period).saturating_sub(now);
                 tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                 let Some(shared) = node.upgrade() else {
@@ -546,11 +583,13 @@ fn pump(node: &Node) {
         let jobs: Vec<Vec<Job>> = {
             let inner = lock(&shared.inner);
             let (space, name) = inner.resolve(&path);
-            let versions = inner
-                .seen
-                .get(&space)
-                .and_then(|names| names.get(&name))
-                .cloned()
+            // The settings and marks of the kernel are no events for apps:
+            // a done mark would make a new event, and so on without end.
+            let kernel = space == inner.home && crate::work::kernel_name(&name);
+            let heads = inner
+                .node
+                .space(space)
+                .map(|s| s.heads_of(&name))
                 .unwrap_or_default();
             apps.iter()
                 .map(|a| {
@@ -560,14 +599,14 @@ fn pump(node: &Node) {
                         .into_iter()
                         .filter(|p| a.wants(p, kind))
                         .collect();
-                    if paths.is_empty() {
+                    if paths.is_empty() || kernel {
                         return Vec::new();
                     }
                     let list = inner.event_list(&id, EventKind::Change);
                     paths
                         .into_iter()
                         .map(|p| Job {
-                            id: work::change_id(&id, space, &format!("{kind:?}:{p}"), &versions),
+                            id: work::change_id(&id, space, &p, &heads),
                             app: id.clone(),
                             kind: EventKind::Change,
                             what: p,
@@ -989,5 +1028,21 @@ impl AppHost for Host {
             Ok(id)
         })
         .ok_or("the node stopped")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_id;
+
+    #[test]
+    fn app_ids_that_start_with_app_are_for_the_kernel() {
+        assert_eq!(app_id("photos"), "photos");
+        assert_eq!(app_id("Photos"), "photos");
+        assert_eq!(app_id("com.example.notes"), "com-example-notes");
+        assert_eq!(app_id("fileos"), "app-fileos");
+        assert_eq!(app_id("app-fileos"), "app-app-fileos");
+        assert_eq!(app_id("..."), "app-0");
+        assert_eq!(app_id("app-0"), "app-app-0");
     }
 }
