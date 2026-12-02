@@ -9,7 +9,7 @@ use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
 use fileos_space::{Act, Id, Principal, Space};
 
-use super::{APP_SEED, Changed, Inner, Node, READ, clean};
+use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
 
 /// Where the identity space is mounted in the home space.
 pub const IDENTITY_AT: &str = "/identity";
@@ -24,6 +24,8 @@ pub struct Identity {
     pub space: Hash,
     /// The rotation keys, as `did:key`, the first one with the highest priority.
     pub rotation_keys: Vec<String>,
+    /// The signing key, as `did:key`.
+    pub signing_key: Option<String>,
     /// Other names of the identity.
     pub also_known_as: Vec<String>,
     /// This node holds a rotation key of the identity.
@@ -193,10 +195,222 @@ impl Node {
     pub fn identity(&self) -> Option<Identity> {
         self.inner().identity(self.key())
     }
+
+    /// Writes a new operation of the DID log, signed by the rotation key
+    /// that this node holds, with the state that `change` makes. This node
+    /// must hold the signing key too, to write into the identity space.
+    fn identity_update(
+        &self,
+        change: &dyn Fn(&mut State) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut inner = self.inner();
+        let rotation = inner.rotation_key.clone().ok_or_else(|| {
+            Error::denied("this node does not hold a rotation key of the identity".into())
+        })?;
+        let (did, signing, space) = inner.held_identity()?;
+        let ops = inner.did_ops(space, &did);
+        let op = fileos_id::next_op(&did, &ops, &rotation, change)?;
+        let name = fileos_id::op_path(&op);
+        inner.put_name(
+            Some(&signing),
+            space,
+            name.trim_start_matches('/'),
+            &op.to_bytes(),
+            &self.shared.changed,
+        )?;
+        inner.update_proof(&self.shared.changed)?;
+        drop(inner);
+        self.pump();
+        Ok(())
+    }
+
+    /// Adds a rotation key (a `did:key`, for example of another device) to
+    /// the identity: first, with the highest priority, or last.
+    ///
+    /// # Errors
+    ///
+    /// When this node does not hold a rotation key and the signing key, the
+    /// key is there already, or the identity has 5 rotation keys.
+    pub fn identity_add_rotation_key(&self, key: PublicKey, first: bool) -> Result<(), Error> {
+        let text = fileos_id::did_key(key);
+        self.identity_update(&|s| {
+            if s.rotation_keys.contains(&text) {
+                return Err(Error::invalid(format!("{text} is a rotation key already")));
+            }
+            if first {
+                s.rotation_keys.insert(0, text.clone());
+            } else {
+                s.rotation_keys.push(text.clone());
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes a rotation key out of the identity.
+    ///
+    /// # Errors
+    ///
+    /// When this node does not hold a rotation key and the signing key, the
+    /// key is not a rotation key, or it is the last one.
+    pub fn identity_remove_rotation_key(&self, key: PublicKey) -> Result<(), Error> {
+        let text = fileos_id::did_key(key);
+        self.identity_update(&|s| {
+            if !s.rotation_keys.contains(&text) {
+                return Err(Error::not_found(format!("{text} is not a rotation key")));
+            }
+            s.rotation_keys.retain(|k| *k != text);
+            Ok(())
+        })
+    }
+
+    /// Makes a recovery key, to keep on paper, and adds it to the identity
+    /// as the rotation key with the highest priority. Gives its 24 words.
+    /// No device keeps the key: with the words, it can take back the
+    /// identity from any key with a lower priority (see
+    /// [`Node::identity_recover`]).
+    ///
+    /// # Errors
+    ///
+    /// When this node does not hold a rotation key and the signing key, or
+    /// the identity has 5 rotation keys.
+    pub fn identity_new_recovery_key(&self) -> Result<String, Error> {
+        let words = fileos_id::recovery::words_of(&fileos_store::random_seed()?);
+        let key = fileos_id::did_key(fileos_id::recovery::key_of(&words)?.public());
+        self.identity_update(&|s| {
+            s.rotation_keys.insert(0, key.clone());
+            Ok(())
+        })?;
+        Ok(words)
+    }
+
+    /// Gives the identity a domain name: puts `fileos://<domain>` into
+    /// `alsoKnownAs`. The name is good once the domain points back (see
+    /// [`Node::identity_check_name`]). Gives the domain, in lowercase.
+    ///
+    /// # Errors
+    ///
+    /// When the domain is not good, or this node does not hold a rotation
+    /// key and the signing key.
+    pub fn identity_add_name(&self, domain: &str) -> Result<String, Error> {
+        let domain = fileos_id::name::domain(domain)?;
+        let aka = fileos_id::name::aka(&domain);
+        self.identity_update(&|s| {
+            if s.also_known_as.contains(&aka) {
+                return Err(Error::invalid(format!("{domain} is a name already")));
+            }
+            s.also_known_as.push(aka.clone());
+            Ok(())
+        })?;
+        Ok(domain)
+    }
+
+    /// Checks a domain name: asks DNS and the web where it points, and, when
+    /// it points to the identity of this node, if the DID log points back.
+    /// A name is good only when both point to each other.
+    ///
+    /// # Errors
+    ///
+    /// When it is not a domain name.
+    pub fn identity_check_name(&self, domain: &str) -> Result<NameCheck, Error> {
+        let lookup = crate::names::lookup(domain)?;
+        let aka = fileos_id::name::aka(&lookup.domain);
+        let back = lookup.did().and_then(|did| {
+            let id = self.identity()?;
+            (id.did.as_deref() == Some(did)).then(|| id.also_known_as.contains(&aka))
+        });
+        Ok(NameCheck { lookup, back })
+    }
+
+    /// Takes a domain name away from the identity.
+    ///
+    /// # Errors
+    ///
+    /// When it is not a name of the identity, or this node does not hold a
+    /// rotation key and the signing key.
+    pub fn identity_remove_name(&self, domain: &str) -> Result<(), Error> {
+        let aka = fileos_id::name::aka(&fileos_id::name::domain(domain)?);
+        self.identity_update(&|s| {
+            if !s.also_known_as.contains(&aka) {
+                return Err(Error::not_found(format!("{aka} is not a name")));
+            }
+            s.also_known_as.retain(|a| *a != aka);
+            Ok(())
+        })
+    }
+
+    /// Makes a new signing key on this node, with the rotation key that this
+    /// node holds. The new key owns a new identity space, with the DID log, a
+    /// new certificate for each node, and the other files; the new operation
+    /// names it, and every node of the identity moves to it. Every
+    /// certificate of the old key ends. Gives the ID of the new space.
+    ///
+    /// # Errors
+    ///
+    /// When this node does not hold a rotation key of the identity.
+    pub fn identity_new_signing_key(&self) -> Result<Hash, Error> {
+        let mut inner = self.inner();
+        let rotation = inner.rotation_key.clone().ok_or_else(|| {
+            Error::denied("this node does not hold a rotation key of the identity".into())
+        })?;
+        let space =
+            inner.move_identity(self.key(), &rotation, &|_| Ok(()), &self.shared.changed)?;
+        drop(inner);
+        self.pump();
+        Ok(space)
+    }
+
+    /// Takes back the identity with the recovery key of the 24 `words`: the
+    /// rotation keys become the recovery key and a rotation key of this
+    /// node, and this node gets a new signing key (as
+    /// [`Node::identity_new_signing_key`] does). When a key with a lower
+    /// priority changed the identity, this forks from before that and wins.
+    /// This node must have a copy of the identity space. Gives the ID of
+    /// the new identity space.
+    ///
+    /// # Errors
+    ///
+    /// When the words are not good, or are not of a recovery key of the
+    /// identity.
+    pub fn identity_recover(&self, words: &str) -> Result<Hash, Error> {
+        let recovery = fileos_id::recovery::key_of(words)?;
+        let mut inner = self.inner();
+        if inner.identity_space().is_none() {
+            return Err(Error::invalid(
+                "this node has no identity: join it first, or recover on a node that has it".into(),
+            ));
+        }
+        let rotation = inner.identity_key("rotation")?;
+        let keys = vec![
+            fileos_id::did_key(recovery.public()),
+            fileos_id::did_key(rotation.public()),
+        ];
+        let space = inner.move_identity(
+            self.key(),
+            &recovery,
+            &|s| {
+                s.rotation_keys.clone_from(&keys);
+                Ok(())
+            },
+            &self.shared.changed,
+        )?;
+        drop(inner);
+        self.pump();
+        Ok(space)
+    }
 }
 
 impl Inner {
+    /// The identity space: the one mounted at [`IDENTITY_AT`], or the one
+    /// that the identity moved to from there, once it is here.
     pub(super) fn identity_space(&self) -> Option<Hash> {
+        let mounted = self.mounted_identity_space()?;
+        match self.identity_moved {
+            Some((from, to)) if from == mounted && self.node.space(to).is_some() => Some(to),
+            _ => Some(mounted),
+        }
+    }
+
+    fn mounted_identity_space(&self) -> Option<Hash> {
         self.mounts()
             .into_iter()
             .find(|(at, _)| *at == clean(IDENTITY_AT))
@@ -250,16 +464,39 @@ impl Inner {
             .collect()
     }
 
-    /// The DID and the state of the identity whose log is in `space`: the
-    /// one whose state names this space, and whose signing key owns it.
+    /// The operations of the DID log of `did`: the ones in `space`, and
+    /// the ones that peers showed.
+    fn did_ops(&self, space: Hash, did: &str) -> Vec<DidOp> {
+        let mut ops = self.identity_ops(space);
+        if let Ok(hash) = fileos_id::did_hash(did) {
+            for bytes in self.node.peer_ops(hash) {
+                if let Ok(op) = DidOp::from_bytes(&bytes.0)
+                    && !ops.contains(&op)
+                {
+                    ops.push(op);
+                }
+            }
+        }
+        ops
+    }
+
+    /// The DID and the state now of the identity whose log is in `space`:
+    /// the one whose state named this space at some point, when its signing
+    /// key owned it. The state now may name another space, when the
+    /// identity moved to a new signing key.
     fn resolve_identity(&self, space: Hash) -> Option<(String, State)> {
         let owner = self.node.space(space)?.owner();
         let ops = self.identity_ops(space);
         fileos_id::dids(&ops).into_iter().find_map(|did| {
-            let state = fileos_id::resolve(&did, &ops).ok()?.state?;
-            (state.folder() == Some(space)
-                && state.signing_key().map(Principal::Key) == Some(owner))
-            .then_some((did, state))
+            let ops = self.did_ops(space, &did);
+            let line = fileos_id::line(&did, &ops).ok()?;
+            let named = line.iter().any(|step| {
+                step.state.as_ref().is_some_and(|s| {
+                    s.folder() == Some(space) && s.signing_key().map(Principal::Key) == Some(owner)
+                })
+            });
+            let state = line.last()?.state.clone()?;
+            named.then_some((did, state))
         })
     }
 
@@ -271,10 +508,181 @@ impl Inner {
         let signing = self.signing_key.clone().ok_or_else(none)?;
         let space = self.identity_space().ok_or_else(none)?;
         let (did, state) = self.resolve_identity(space).ok_or_else(none)?;
-        if state.signing_key() != Some(signing.public()) {
-            return Err(none());
+        if state.signing_key() != Some(signing.public()) || state.folder() != Some(space) {
+            return Err(if self.rotation_key.is_some() {
+                Error::denied(
+                    "this node does not hold the signing key of the identity: make a new one \
+                     here with `fileos identity new-signing-key`"
+                        .into(),
+                )
+            } else {
+                none()
+            });
         }
         Ok((did, signing, space))
+    }
+
+    /// Moves the identity to a new signing key, held by this node (`me`),
+    /// and a new identity space that it owns. `signer` is a rotation key;
+    /// `change` makes more changes to the state. Gives the new space.
+    fn move_identity(
+        &mut self,
+        me: PublicKey,
+        signer: &SecretKey,
+        change: &dyn Fn(&mut State) -> Result<(), Error>,
+        changed: &Changed,
+    ) -> Result<Hash, Error> {
+        let none = || Error::invalid("this node has no identity".into());
+        let space = self.identity_space().ok_or_else(none)?;
+        let (did, _) = self.resolve_identity(space).ok_or_else(none)?;
+        let ops = self.did_ops(space, &did);
+        // Check first, so that nothing is made when the key may not do this.
+        fileos_id::next_op(&did, &ops, signer, &|s: &mut State| {
+            change(s)?;
+            s.set_signing_key(signer.public());
+            Ok(())
+        })?;
+        let mut nodes = self.identity(me).map(|i| i.nodes).unwrap_or_default();
+        if !nodes.contains(&me) {
+            nodes.push(me);
+        }
+        let old_signing = self.signing_key.clone();
+        let signing = SecretKey::from_seed(&fileos_store::random_seed()?);
+        self.store.replace_identity_key("signing", &signing)?;
+        self.signing_key = Some(signing.clone());
+        self.node.add_key(signing.clone());
+        let (new, step) = self.node.create_as(&signing, (self.clock)());
+        self.process(step, changed)?;
+        let op = fileos_id::next_op(&did, &ops, signer, &|s: &mut State| {
+            change(s)?;
+            s.set_signing_key(signing.public());
+            s.set_folder(new);
+            Ok(())
+        })?;
+        let mut all = ops;
+        all.push(op.clone());
+        for o in &all {
+            let name = fileos_id::op_path(o);
+            self.put_name(
+                Some(&signing),
+                new,
+                name.trim_start_matches('/'),
+                &o.to_bytes(),
+                changed,
+            )?;
+        }
+        let mut my_cert = None;
+        for node in nodes {
+            let cert = NodeCert::sign(&did, &signing, node);
+            let name = fileos_id::node_path(node);
+            self.put_name(
+                Some(&signing),
+                new,
+                name.trim_start_matches('/'),
+                &cert.to_bytes(),
+                changed,
+            )?;
+            if node == me {
+                my_cert = Some(cert);
+            }
+            if node != signing.public() {
+                self.write(
+                    Some(&signing),
+                    new,
+                    vec![Act::Give {
+                        to: Principal::Key(node),
+                        effect: fileos_space::Effect::Allow,
+                        permissions: READ.to_vec(),
+                        on: fileos_space::Resource::Prefix(String::new()),
+                    }],
+                    changed,
+                )?;
+            }
+        }
+        let mut more = self.files_in(space, fileos_id::REVOKED);
+        for (name, _) in &mut more {
+            *name = format!("{}/{name}", fileos_id::REVOKED.trim_start_matches('/'));
+        }
+        let home = fileos_id::HOME.trim_start_matches('/');
+        if let Some(bytes) = self.read_name(space, home) {
+            more.push((home.to_string(), bytes));
+        }
+        for (name, bytes) in more {
+            self.put_name(Some(&signing), new, &name, &bytes, changed)?;
+        }
+        // The nodes that still read the old space learn of the move there,
+        // when this node held the old key. Others learn of it from peers.
+        if let Some(old) = old_signing
+            && self.node.space(space).map(Space::owner) == Some(Principal::Key(old.public()))
+        {
+            let name = fileos_id::op_path(&op);
+            let _ = self.put_name(
+                Some(&old),
+                space,
+                name.trim_start_matches('/'),
+                &op.to_bytes(),
+                changed,
+            );
+        }
+        // This node shows its new certificate first, so that it may write
+        // into the home space of the identity, then it mounts the new space.
+        if let Some(cert) = my_cert {
+            let ops = all
+                .iter()
+                .map(|o| fileos_core::Bytes(o.to_bytes()))
+                .collect();
+            let step = self
+                .node
+                .set_identity(ops, fileos_core::Bytes(cert.to_bytes()))?;
+            self.process(step, changed)?;
+        }
+        let home = self.home;
+        self.put_name(
+            None,
+            home,
+            &format!("{MOUNTS}{}", clean(IDENTITY_AT)),
+            new.to_string().as_bytes(),
+            changed,
+        )?;
+        self.identity_moved = None;
+        self.update_proof(changed)?;
+        self.log(format!(
+            "the identity moved to a new signing key and space {new}"
+        ));
+        Ok(new)
+    }
+
+    /// When the DID log names another identity space than the one that is
+    /// mounted (the identity has a new signing key), gets that space and,
+    /// once it is here, mounts it in place of the old one.
+    pub(super) fn follow_identity_move(&mut self, changed: &Changed) -> Result<(), Error> {
+        let Some(mounted) = self.mounted_identity_space() else {
+            return Ok(());
+        };
+        let Some((_, state)) = self.resolve_identity(mounted) else {
+            return Ok(());
+        };
+        let Some(new) = state.folder().filter(|new| *new != mounted) else {
+            return Ok(());
+        };
+        if self.identity_moved != Some((mounted, new)) {
+            self.identity_moved = Some((mounted, new));
+            self.log(format!("the identity moved to the space {new}"));
+        }
+        if self.node.space(new).is_none() {
+            if !self.node.wanted().any(|w| *w == new) {
+                let step = self.node.follow(new);
+                self.process(step, changed)?;
+            }
+            return Ok(());
+        }
+        let home = self.home;
+        let name = format!("{MOUNTS}{}", clean(IDENTITY_AT));
+        if let Err(e) = self.put_name(None, home, &name, new.to_string().as_bytes(), changed) {
+            // Not a node of the identity with the new key yet: try later.
+            tracing::debug!("cannot mount the new identity space yet: {e}");
+        }
+        Ok(())
     }
 
     /// Puts the certificate of `node` into the identity space, and lets the
@@ -314,6 +722,7 @@ impl Inner {
                 did: None,
                 space,
                 rotation_keys: Vec::new(),
+                signing_key: None,
                 also_known_as: Vec::new(),
                 holds_rotation_key: false,
                 holds_signing_key: false,
@@ -355,6 +764,7 @@ impl Inner {
                 &state.rotation_keys().unwrap_or_default(),
             ),
             holds_signing_key: holds(&self.signing_key, &signing.into_iter().collect::<Vec<_>>()),
+            signing_key: signing.map(fileos_id::did_key),
             rotation_keys: state.rotation_keys,
             also_known_as: state.also_known_as,
             nodes,
@@ -364,6 +774,7 @@ impl Inner {
     /// When this node is a node of its identity, tells the kernel, so that a
     /// grant to the identity is a grant to this node too.
     pub(super) fn update_proof(&mut self, changed: &Changed) -> Result<(), Error> {
+        self.follow_identity_move(changed)?;
         let Some(space) = self.identity_space() else {
             return Ok(());
         };
@@ -501,6 +912,76 @@ impl Inner {
     }
 }
 
+/// What a check of a domain name found.
+#[derive(Clone, Debug)]
+pub struct NameCheck {
+    pub lookup: crate::names::NameLookup,
+    /// The DID log of the DID that the domain points to has the name: `None`
+    /// when this node does not have that log.
+    pub back: Option<bool>,
+}
+
+impl NameCheck {
+    /// Both point to each other.
+    pub fn good(&self) -> bool {
+        self.lookup.did().is_some() && self.back == Some(true)
+    }
+}
+
+impl fmt::Display for NameCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let l = &self.lookup;
+        let none = "(none)".to_string();
+        writeln!(f, "name     {}", l.domain)?;
+        writeln!(
+            f,
+            "dns      {} (TXT at {})",
+            l.dns.as_ref().unwrap_or(&none),
+            fileos_id::name::txt_name(&l.domain)
+        )?;
+        writeln!(
+            f,
+            "web      {} (https://{}{})",
+            l.web.as_ref().unwrap_or(&none),
+            l.domain,
+            fileos_id::name::WELL_KNOWN
+        )?;
+        match (l.did(), self.back) {
+            (None, _) if l.dns.is_some() && l.web.is_some() => {
+                writeln!(f, "did      (DNS and the web name different DIDs)")?;
+            }
+            (None, _) => writeln!(f, "did      (the name points to no DID)")?,
+            (Some(did), back) => {
+                writeln!(f, "did      {did}")?;
+                let back = match back {
+                    Some(true) => "yes".to_string(),
+                    Some(false) => {
+                        format!("no: the DID log has no {}", fileos_id::name::aka(&l.domain))
+                    }
+                    None => "unknown: this node does not have the DID log of that DID".into(),
+                };
+                writeln!(f, "back     {back}")?;
+            }
+        }
+        for e in &l.errors {
+            writeln!(f, "error    {e}")?;
+        }
+        writeln!(f, "good     {}", if self.good() { "yes" } else { "no" })
+    }
+}
+
+/// Reads a public key: a `did:key`, or a node key in hex.
+///
+/// # Errors
+///
+/// When the text is neither.
+pub fn parse_key(text: &str) -> Result<PublicKey, Error> {
+    if text.starts_with("did:key:") {
+        return fileos_id::parse_did_key(text);
+    }
+    text.parse()
+}
+
 /// Reads a principal: a node or app key in hex, or a `did:fileos` DID for a
 /// person and all their nodes.
 ///
@@ -537,6 +1018,9 @@ impl fmt::Display for Identity {
         }
         for (i, key) in self.rotation_keys.iter().enumerate() {
             let _ = writeln!(out, "rotation {key} (priority {})", i + 1);
+        }
+        if let Some(key) = &self.signing_key {
+            let _ = writeln!(out, "signing  {key}");
         }
         if self.holds_rotation_key {
             let _ = writeln!(out, "         this node holds a rotation key");

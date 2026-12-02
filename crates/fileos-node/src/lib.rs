@@ -39,6 +39,7 @@ pub use fileos_space::Principal;
 mod app;
 mod auth;
 mod identity;
+mod names;
 mod net;
 mod work;
 
@@ -50,7 +51,9 @@ pub use fileos_space::work::{
     parse_list as parse_node_list,
 };
 #[doc(inline)]
-pub use identity::{IDENTITY_AT, Identity, parse_principal};
+pub use identity::{IDENTITY_AT, Identity, NameCheck, parse_key, parse_principal};
+#[doc(inline)]
+pub use names::NameLookup;
 #[doc(inline)]
 pub use net::NetConfig;
 
@@ -176,6 +179,9 @@ struct Inner {
     rotation_key: Option<SecretKey>,
     /// The signing key of the identity, when this node holds it.
     signing_key: Option<SecretKey>,
+    /// The identity space that is mounted, and the one the identity moved
+    /// to from it with a new signing key, while the mount is not changed yet.
+    identity_moved: Option<(Hash, Hash)>,
 }
 
 /// A file version ready to read in chunks.
@@ -451,6 +457,7 @@ impl Node {
             logs: VecDeque::new(),
             rotation_key,
             signing_key,
+            identity_moved: None,
         };
         // Follow the mounted spaces that are not here yet.
         for (_, id) in inner.mounts() {

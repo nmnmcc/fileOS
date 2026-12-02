@@ -632,6 +632,23 @@ impl Node {
         Ok(step)
     }
 
+    /// The DID operations that connected peers showed for the identity
+    /// `did`. They check themselves, so a node may use them to learn of a
+    /// change to its identity before its identity space shows it.
+    pub fn peer_ops(&self, did: Hash) -> Vec<Bytes> {
+        let mut out: Vec<Bytes> = Vec::new();
+        for (d, ops, _) in self.proofs.values() {
+            if *d == did {
+                for op in ops {
+                    if !out.contains(op) {
+                        out.push(op.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Checks that `cert` says `node` is a node of the identity whose log
     /// is `ops`. Gives the identity.
     fn check_proof(node: PublicKey, ops: &[Bytes], cert: &Bytes) -> Result<Hash, Error> {

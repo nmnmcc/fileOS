@@ -4,7 +4,7 @@ description: 一个人怎样拥有一个身份，以及任何知道这个身份�
 ---
 
 :::note[状态：设计，部分已实现]
-`did:fileos`、身份空间、节点证书和身份链接已经实现（[计划](#计划)的第 1 步），其余部分还没有实现。
+`did:fileos`、身份空间、节点证书、身份链接、更多密钥和域名已经实现（[计划](#计划)的第 1、2 步），其余部分还没有实现。
 :::
 
 ## 目标
@@ -69,6 +69,21 @@ DID 日志是每个节点都能验证的事实，所以由内核验证。这些�
 
 `fileos identity remove-node <节点密钥>` 删除这个节点的证书，收回它对身份空间的授权，并在 `/revoked/<节点>` 放一份由签名密钥签名的撤销。身份的每个节点都会把这份撤销写进自己拥有的空间，所以被移除的节点在所有地方都失去它作为这个人的节点所拥有的权限。要重新加入它，身份需要一把新的签名密钥。
 
+### 更换密钥
+
+保存轮换密钥的节点写操作。要把操作放进身份空间，它还必须保存签名密钥。
+
+- `fileos identity add-rotation-key <did:key> [--first]` 和 `fileos identity remove-rotation-key <did:key>` 添加和移除轮换密钥，比如另一台设备的密钥。加上 `--first`，这个密钥的优先级最高。
+- `fileos identity new-signing-key` 在这个节点上生成新的签名密钥。节点创建一个由新密钥拥有的新身份空间，把 DID 日志、home 文件、吊销记录复制进去，并为每个节点签发新证书。新操作指向新空间。身份的每个节点都会看到这个操作（在旧空间里，或者来自对等节点，因为操作可以自我验证），获取新空间，并把它挂载到 `/identity`，取代旧空间。
+
+新操作接在胜出链上最后一个“状态中仍有这个轮换密钥”的操作之后。大多数时候就是最后一个操作。如果优先级更低的密钥把这个密钥移除了，新操作会从那之前分叉，并且胜出。
+
+### 抄在纸上的恢复密钥
+
+`fileos identity new-recovery-key` 生成一个没有任何设备保存的轮换密钥，把它放在第一位，优先级最高。它打印 24 个单词，抄在纸上。这些单词是 [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki) 单词，和许多钱包一样；密钥用 BIP-39（没有口令）和 [SLIP-10](https://github.com/satoshilabs/slips/blob/master/slip-0010.md)（ed25519 主密钥）从单词推导出来。所以了解这些标准的其他工具从这些单词得到的是同一个密钥。每个单词写前四个字母就够了。
+
+`fileos identity recover` 在一个有身份空间副本的节点上读取这些单词。由恢复密钥签名的新操作把轮换密钥改为恢复密钥和这个节点的一个新轮换密钥，并像 `new-signing-key` 一样，让这个节点拥有新的签名密钥和新的身份空间。其他轮换密钥都被移除。拿到另一个密钥的小偷会失去这个身份，因为恢复密钥的优先级更高。
+
 ### 给一个人的授权
 
 `fileos space grant /family did:fileos:… read-write` 把权限给这个人，也就是给他身份的每个节点，包括以后加入的节点。每个节点连接时出示自己的证书；拥有这个空间的节点会为它写下担保（见[模型](../access/#主体)）。`fileos identity remove-node` 让一台设备离开所有空间；新的签名密钥会一次让所有旧证书失效。
@@ -92,6 +107,8 @@ did:fileos:<id>?r=<multiaddr>&r=<multiaddr>
 - 只有两边互相指向时，名字才有效。
 
 唯一的改动是记录和文件的名字（用 `_fileos` 和 `fileos-did`，而不是 `_atproto` 和 `atproto-did`），因为同一个域名可能同时是某个 Bluesky 账号的 handle，而那个账号的 DID 不同。
+
+`fileos identity add-name alice.example` 把名字放进 `alsoKnownAs`，并打印要创建的记录。`fileos identity remove-name` 把它移除。`fileos identity check-name alice.example` 询问 DNS（通过 UDP，问本机的 DNS 服务器）和网站（通过 HTTPS，使用 rustls）这个域名指向哪里，并说明 DID 是否指回来。如果 DNS 和网站给出不同的 DID，这个名字就不指向任何身份。DNS 消息和规则在 `fileos_id::name` 中，不涉及网络，所以测试也不需要网络。
 
 ## 两种记录
 
@@ -196,7 +213,7 @@ Tor 洋葱服务从身份密钥推导出盲化密钥，并用盲化密钥给记�
 ## 计划
 
 1. **身份：** `did:fileos`（DID 日志、轮换密钥、签名密钥），身份空间，节点证书，身份链接，添加节点（`fileos identity`、`fileos identity new`、`fileos identity add-node`、`fileos identity join`）。已实现。
-2. **更多密钥和名字：** 添加和更换轮换密钥与签名密钥，抄在纸上的恢复密钥，以及域名（`_fileos` 和 `/.well-known/fileos-did`）。
+2. **更多密钥和名字：** 添加和更换轮换密钥与签名密钥，抄在纸上的恢复密钥，以及域名（`_fileos` 和 `/.well-known/fileos-did`）。已实现。
 3. **地址记录：** 节点为自己的地址签名，同一个身份的各个节点互相发送。
 4. **会合：** 按时间段推导名字和加密密钥，带限额的会合存储，查找的顺序，以及把项目的会合节点作为默认值。在 `fileos-sim` 中测试。
 5. **项目的会合节点：** 部署到服务器上。

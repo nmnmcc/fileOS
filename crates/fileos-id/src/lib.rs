@@ -32,6 +32,9 @@ use std::str::FromStr;
 use fileos_core::{Error, Hash, PublicKey, SecretKey, Signature, decode, encode};
 use serde::{Deserialize, Serialize};
 
+pub mod name;
+pub mod recovery;
+
 /// The version of the node certificate format.
 pub const VERSION: u64 = 1;
 
@@ -218,6 +221,33 @@ impl State {
         service.endpoint.parse().ok()
     }
 
+    /// Makes `key` the signing key of the identity in fileOS.
+    pub fn set_signing_key(&mut self, key: PublicKey) {
+        self.verification_methods
+            .insert(SIGNING_METHOD.to_string(), did_key(key));
+    }
+
+    /// Names `space` as the identity folder.
+    pub fn set_folder(&mut self, space: Hash) {
+        self.services.insert(
+            FOLDER_SERVICE.to_string(),
+            Service {
+                kind: FOLDER_SERVICE_TYPE.to_string(),
+                endpoint: space.to_string(),
+            },
+        );
+    }
+
+    /// The domain names of the identity: the `fileos://` names in
+    /// `alsoKnownAs`.
+    pub fn names(&self) -> Vec<String> {
+        self.also_known_as
+            .iter()
+            .filter_map(|aka| aka.strip_prefix(name::SCHEME))
+            .map(str::to_string)
+            .collect()
+    }
+
     fn check(&self) -> Result<(), Error> {
         let keys = self.rotation_keys()?;
         if keys.is_empty() || keys.len() > MAX_ROTATION_KEYS {
@@ -353,6 +383,15 @@ pub fn dids(ops: &[Op]) -> Vec<String> {
         .collect()
 }
 
+/// One step of the line that wins: an operation, the key that signed it,
+/// and the state after it (`None` when it ended the identity).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineStep {
+    pub hash: Hash,
+    pub key: PublicKey,
+    pub state: Option<State>,
+}
+
 /// Gives the state of the identity `did` from the operations of its log,
 /// in any order. Operations that are not valid, or that are not in the line
 /// that wins, are not used.
@@ -367,6 +406,20 @@ pub fn dids(ops: &[Op]) -> Vec<String> {
 ///
 /// When no valid first operation makes `did`.
 pub fn resolve(did: &str, ops: &[Op]) -> Result<Resolved, Error> {
+    let steps = line(did, ops)?;
+    Ok(Resolved {
+        did: did.to_string(),
+        state: steps.last().and_then(|s| s.state.clone()),
+        line: steps.iter().map(|s| s.hash).collect(),
+    })
+}
+
+/// The line that wins, step by step, with the state after each operation.
+///
+/// # Errors
+///
+/// When no valid first operation makes `did`.
+pub fn line(did: &str, ops: &[Op]) -> Result<Vec<LineStep>, Error> {
     let genesis = ops
         .iter()
         .find(|op| op.did() == did && valid_genesis(op))
@@ -384,7 +437,11 @@ pub fn resolve(did: &str, ops: &[Op]) -> Result<Resolved, Error> {
     };
     let mut state = first.clone();
     let mut head = genesis.hash();
-    let mut line = vec![head];
+    let mut steps = vec![LineStep {
+        hash: head,
+        key: genesis.key,
+        state: Some(state.clone()),
+    }];
     while let Ok(keys) = state.rotation_keys() {
         let next = children
             .get(&head)
@@ -401,23 +458,86 @@ pub fn resolve(did: &str, ops: &[Op]) -> Result<Resolved, Error> {
             break;
         };
         head = hash;
-        line.push(hash);
         match &op.change {
-            Change::Update(s) => state = s.clone(),
-            Change::Tombstone => {
-                return Ok(Resolved {
-                    did: did.to_string(),
-                    state: None,
-                    line,
+            Change::Update(s) => {
+                state = s.clone();
+                steps.push(LineStep {
+                    hash,
+                    key: op.key,
+                    state: Some(state.clone()),
                 });
+            }
+            Change::Tombstone => {
+                steps.push(LineStep {
+                    hash,
+                    key: op.key,
+                    state: None,
+                });
+                break;
             }
         }
     }
-    Ok(Resolved {
-        did: did.to_string(),
-        state: Some(state),
-        line,
-    })
+    Ok(steps)
+}
+
+/// A new operation of `did`, signed by the rotation key `key`, that gives
+/// the state that `change` makes from the state before it.
+///
+/// It comes after the last operation of the line that wins whose state has
+/// `key` as a rotation key. Most of the time that is the last operation.
+/// When a key with a lower priority took `key` out, the new operation forks
+/// from before that, and wins, because `key` has the higher priority there:
+/// this is how a recovery key takes back the identity.
+///
+/// # Errors
+///
+/// When `key` is not a rotation key at any point of the line, when `key`
+/// itself took itself out, when the new state is not valid, or when the new
+/// operation would not win.
+pub fn next_op(
+    did: &str,
+    ops: &[Op],
+    key: &SecretKey,
+    change: &dyn Fn(&mut State) -> Result<(), Error>,
+) -> Result<Op, Error> {
+    let steps = line(did, ops)?;
+    let public = key.public();
+    let has_key = |s: &LineStep| {
+        s.state
+            .as_ref()
+            .and_then(|s| s.rotation_keys().ok())
+            .is_some_and(|keys| keys.contains(&public))
+    };
+    let at = steps.iter().rposition(has_key).ok_or_else(|| {
+        Error::denied(format!(
+            "{} is not a rotation key of {did}",
+            did_key(public)
+        ))
+    })?;
+    if steps.get(at + 1).is_some_and(|next| next.key == public) {
+        return Err(Error::denied(format!(
+            "{} took itself out of {did}",
+            did_key(public)
+        )));
+    }
+    let mut state = steps[at].state.clone().unwrap_or_default();
+    change(&mut state)?;
+    state.check()?;
+    let op = Op::sign(Change::Update(state), Some(steps[at].hash), key);
+    let mut all = ops.to_vec();
+    all.push(op.clone());
+    if resolve(did, &all)?.line.last() != Some(&op.hash()) {
+        return Err(Error::denied(
+            "the new operation would not win: a key with a higher priority changed the identity"
+                .into(),
+        ));
+    }
+    if op.to_bytes().len() > MAX_OP_BYTES {
+        return Err(Error::invalid(format!(
+            "an operation has at most {MAX_OP_BYTES} bytes"
+        )));
+    }
+    Ok(op)
 }
 
 // Node certificates
@@ -681,6 +801,52 @@ mod tests {
         let resolved = resolve(&did, &ops).unwrap();
         assert_eq!(resolved.line.last(), Some(&fix.hash()));
         assert_eq!(resolved.state.unwrap().signing_key(), Some(s1.public()));
+    }
+
+    #[test]
+    fn next_op_comes_after_the_last_state_with_the_key() {
+        let (recovery, daily, s1, s2, thief) = (key(1), key(2), key(3), key(4), key(9));
+        let genesis = Op::genesis(state(&[&daily], &s1), &daily).unwrap();
+        let did = genesis.did();
+        let mut ops = vec![genesis];
+        // The daily key adds a recovery key with the highest priority.
+        let add = next_op(&did, &ops, &daily, &|s| {
+            s.rotation_keys.insert(0, did_key(recovery.public()));
+            Ok(())
+        })
+        .unwrap();
+        ops.push(add.clone());
+        // Someone with the daily key takes the recovery key out.
+        let stolen = next_op(&did, &ops, &daily, &|s| {
+            *s = state(&[&thief], &thief);
+            Ok(())
+        })
+        .unwrap();
+        ops.push(stolen);
+        assert_eq!(
+            resolve(&did, &ops).unwrap().state.unwrap().signing_key(),
+            Some(thief.public())
+        );
+        // The recovery key forks from before that, and wins.
+        let back = next_op(&did, &ops, &recovery, &|s| {
+            s.set_signing_key(s2.public());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(back.prev, Some(add.hash()));
+        ops.push(back);
+        let state = resolve(&did, &ops).unwrap().state.unwrap();
+        assert_eq!(state.signing_key(), Some(s2.public()));
+        // The daily key can no longer win over it, and a key that was never
+        // a rotation key can do nothing.
+        next_op(&did, &ops, &thief, &|_| Ok(())).unwrap_err();
+        next_op(&did, &ops, &s2, &|_| Ok(())).unwrap_err();
+        // A state that is not valid is refused.
+        next_op(&did, &ops, &recovery, &|s| {
+            s.rotation_keys.clear();
+            Ok(())
+        })
+        .unwrap_err();
     }
 
     #[test]

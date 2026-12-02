@@ -159,6 +159,16 @@ impl Store {
         write_atomic(&self.dir.join(format!("identity-{usage}.key")), &key.seed())
     }
 
+    /// Keeps a new secret key of an identity on this node in place of the
+    /// one it had for that use, such as a new signing key.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn replace_identity_key(&self, usage: &str, key: &SecretKey) -> Result<(), Error> {
+        write_atomic(&self.dir.join(format!("identity-{usage}.key")), &key.seed())
+    }
+
     /// The recipient secrets of this node, with the time each was made.
     ///
     /// # Errors
