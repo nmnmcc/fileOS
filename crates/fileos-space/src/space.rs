@@ -422,6 +422,16 @@ impl Space {
         logs
     }
 
+    /// The entries that waiting entries come after and that are not here,
+    /// and do not wait either.
+    pub fn lacking(&self) -> BTreeSet<Hash> {
+        self.waiting
+            .values()
+            .flat_map(|e| e.header.parents())
+            .filter(|p| !self.is_here(*p) && !self.waiting.contains_key(p))
+            .collect()
+    }
+
     /// Says if a node with `logs` lacks entries that are only in the base
     /// here, so that it needs the snapshot.
     pub fn needs_base(&self, logs: &BTreeMap<PublicKey, u64>) -> bool {
@@ -1580,11 +1590,14 @@ impl Space {
                 )
             })
             .collect();
-        let grants: Vec<(Id, bool)> = self
+        // Sorted: the grants of a base come in another order than the same
+        // grants from entries.
+        let mut grants: Vec<(Id, bool)> = self
             .grants()
             .into_iter()
             .map(|g| (g.given.id, g.in_effect))
             .collect();
+        grants.sort();
         Hash::of_value(&(files, grants))
     }
 }

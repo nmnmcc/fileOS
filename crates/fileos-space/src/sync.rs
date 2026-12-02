@@ -136,6 +136,10 @@ pub struct Node {
     /// Peers that have offered entries for a space.
     sources: BTreeMap<PublicKey, BTreeSet<Hash>>,
     asked: BTreeMap<Hash, Request>,
+    /// For each space and peer: entries that waiting entries come after,
+    /// for which the whole space was asked of that peer already. So a peer
+    /// is not asked again and again for entries that it does not have.
+    asked_whole: BTreeMap<(Hash, PublicKey), BTreeSet<Hash>>,
     ticks: u64,
     nonce: u64,
     /// The identity this node is a node of: its DID operations and the
@@ -192,6 +196,7 @@ impl Node {
             peers: BTreeSet::new(),
             sources: BTreeMap::new(),
             asked: BTreeMap::new(),
+            asked_whole: BTreeMap::new(),
             ticks: 0,
             nonce,
             identity: None,
@@ -1296,6 +1301,7 @@ impl Node {
         self.proof_order.retain(|p| *p != peer);
         self.sources.remove(&peer);
         self.asked.retain(|_, request| request.from != peer);
+        self.asked_whole.retain(|(_, p), _| *p != peer);
     }
 
     /// Releases a request after the transport reports a failure.
@@ -1377,7 +1383,18 @@ impl Node {
                                 },
                             ));
                         }
-                        let entries = s.missing(&logs);
+                        let mut entries = s.missing(&logs);
+                        // And the heads. A log can have two entries with one
+                        // number, when its node wrote the acts of a stale
+                        // entry again on top; a peer that has the other one
+                        // would never get this one by numbers alone.
+                        for head in s.heads() {
+                            if !entries.iter().any(|e| e.hash() == head)
+                                && let Some(e) = s.entry(head)
+                            {
+                                entries.push(e.clone());
+                            }
+                        }
                         if !entries.is_empty() {
                             step.out.push((from, Msg::Entries { space: id, entries }));
                         }
@@ -1596,6 +1613,17 @@ impl Node {
         }
         let s = self.spaces.get_mut(&space).expect("the space is here");
         let (added, _) = s.insert_batch(entries);
+        // Entries that wait for entries that numbers do not bring (from a
+        // log with two entries with one number): ask the peer for the whole
+        // space, once for each set of such entries.
+        let lacking = s.lacking();
+        if !lacking.is_empty() {
+            let asked = self.asked_whole.entry((space, from)).or_default();
+            if !lacking.is_subset(asked) {
+                asked.extend(lacking);
+                step.out.push((from, Msg::Want(space)));
+            }
+        }
         if added.is_empty() {
             return;
         }

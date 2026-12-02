@@ -159,6 +159,11 @@ How sync works:
 
 - Two nodes say how long each log of each space is, and send each other the
   entries that the other does not have, only for spaces the other may keep.
+- They also send their heads (the entries that no entry comes after). A log
+  can have two entries with one number, when its node wrote the acts of a
+  stale entry again on top; the heads bring the one that numbers do not.
+  When entries wait for entries that still do not come, the node asks that
+  peer once for the whole space.
 - New entries go to every connected node that may keep the space, and are
   sent on from there.
 - A node that is far behind can start from the last owner-signed snapshot.
