@@ -27,7 +27,7 @@ use fileos_core::{Bytes, Error, Hash, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 
 use crate::content;
-use crate::crypto::{self, Key, Random, Recipient, Wrapped};
+use crate::crypto::{self, For, Key, Random, Recipient, Wrapped};
 use crate::entry::{
     Act, Content, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed,
 };
@@ -362,10 +362,10 @@ impl Node {
         })
     }
 
-    /// Makes content for the file `file` (a new file when `None`), in the
-    /// dirs `dirs`: encrypted under the newest epoch of the log, with the
-    /// data key wrapped under the key of each of those dirs that this node
-    /// has. Gives back the content, the wraps, and the pieces for the
+    /// Makes content for the file `to` (a file, or the new file that a
+    /// `Create` by an author makes), in the dirs `dirs`: encrypted under the
+    /// newest epoch of the log, with the data key wrapped under the key of
+    /// each of those dirs that this node has. Gives back the content, the wraps, and the pieces for the
     /// content store. With no epoch in the log, the content is not
     /// encrypted.
     ///
@@ -373,13 +373,11 @@ impl Node {
     ///
     /// When the log is not here, or this node has the key of none of the
     /// dirs.
-    pub fn seal(
-        &mut self,
-        log: Hash,
-        dirs: &[Id],
-        file: Option<Id>,
-        data: &[u8],
-    ) -> Result<Sealing, Error> {
+    pub fn seal(&mut self, log: Hash, dirs: &[Id], to: For, data: &[u8]) -> Result<Sealing, Error> {
+        let file = match to {
+            For::Node(id) => Some(id),
+            For::New(_) => None,
+        };
         let s = self
             .logs
             .get(&log)
@@ -412,7 +410,7 @@ impl Node {
         let (content, pieces) = content::seal(data, &data_key);
         let wraps = keks
             .into_iter()
-            .map(|(dir, kek)| crypto::wrap(&kek, epoch, dir, &data_key, &mut self.random))
+            .map(|(dir, kek)| crypto::wrap(&kek, epoch, dir, to, &data_key, &mut self.random))
             .collect();
         Ok((content, wraps, pieces))
     }
@@ -431,13 +429,18 @@ impl Node {
     }
 
     /// A new random key for a new dir in the dir `dir`, wrapped under the
-    /// key of `dir`, for [`Act::Create`]. `None` when the log is not
-    /// encrypted.
+    /// key of `dir`, for an [`Act::Create`] by `author`. `None` when the log
+    /// is not encrypted.
     ///
     /// # Errors
     ///
     /// When the log is not here, or this node has no key for `dir`.
-    pub fn new_dir_key(&mut self, log: Hash, dir: Id) -> Result<Option<Wrapped>, Error> {
+    pub fn new_dir_key(
+        &mut self,
+        log: Hash,
+        dir: Id,
+        author: PublicKey,
+    ) -> Result<Option<Wrapped>, Error> {
         let s = self
             .logs
             .get(&log)
@@ -450,7 +453,14 @@ impl Node {
             .dir(epoch, dir)
             .ok_or_else(|| Error::unavailable("this node has no key for the dir yet".into()))?;
         let key = self.random.key();
-        Ok(Some(crypto::wrap(&kek, epoch, dir, &key, &mut self.random)))
+        Ok(Some(crypto::wrap(
+            &kek,
+            epoch,
+            dir,
+            For::New(author),
+            &key,
+            &mut self.random,
+        )))
     }
 
     /// The key of `child` (the key of a dir, or the data key of a file)
@@ -476,7 +486,14 @@ impl Node {
         let key = s
             .key_of(&ring, child, epoch)
             .ok_or_else(|| Error::unavailable(format!("this node has no key for {child} yet")))?;
-        Ok(Some(crypto::wrap(&kek, epoch, dir, &key, &mut self.random)))
+        Ok(Some(crypto::wrap(
+            &kek,
+            epoch,
+            dir,
+            For::Node(child),
+            &key,
+            &mut self.random,
+        )))
     }
 
     /// The bytes of `version` of `file`, if this node can open them and all
@@ -588,7 +605,7 @@ impl Node {
                     let key = self.random.key();
                     rewrap.push((
                         dir,
-                        crypto::wrap(&kek, epoch, parent, &key, &mut self.random),
+                        crypto::wrap(&kek, epoch, parent, For::Node(dir), &key, &mut self.random),
                     ));
                     keys.insert(dir, key);
                 }
@@ -619,7 +636,14 @@ impl Node {
                     .filter(|d| keys.contains_key(d))
                     .collect();
                 for dir in dirs {
-                    let w = crypto::wrap(&keys[&dir], epoch, dir, &dk, &mut self.random);
+                    let w = crypto::wrap(
+                        &keys[&dir],
+                        epoch,
+                        dir,
+                        For::Node(f.id),
+                        &dk,
+                        &mut self.random,
+                    );
                     rewrap.push((f.id, w));
                 }
             }
@@ -735,7 +759,10 @@ impl Node {
                 else {
                     continue;
                 };
-                rewrap.push((*id, crypto::wrap(&kek, epoch, *dir, &key, &mut self.random)));
+                rewrap.push((
+                    *id,
+                    crypto::wrap(&kek, epoch, *dir, For::Node(*id), &key, &mut self.random),
+                ));
             }
             if rewrap.is_empty() {
                 continue;

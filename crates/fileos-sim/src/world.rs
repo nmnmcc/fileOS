@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_dir::crypto::Wrapped;
+use fileos_dir::crypto::{For, Wrapped};
 use fileos_dir::{
     Act, Content, Contents, Effect, Event, File, FileKind, Id, Log, Msg, Node, Permission,
     Principal, Resource, Retention, Step,
@@ -317,7 +317,8 @@ impl World {
                 dir = found.id;
                 continue;
             }
-            let key = self.nodes[node].node.new_dir_key(space, dir)?;
+            let me = self.nodes[node].node.me();
+            let key = self.nodes[node].node.new_dir_key(space, dir, me)?;
             dir = self.write(
                 node,
                 space,
@@ -420,7 +421,9 @@ impl World {
             .collect();
         let dirs = s.dirs_of(file);
         let Some(bytes) = bytes else {
-            let acts = dirs
+            // Out of every place, also places that lost.
+            let acts = s
+                .linked_in(file)
                 .into_iter()
                 .map(|dir| Act::Unlink { dir, child: file })
                 .collect();
@@ -520,7 +523,8 @@ impl World {
         bytes: &[u8],
     ) -> Result<(Content, Vec<Wrapped>), Error> {
         let n = &mut self.nodes[node];
-        let (content, keys, pieces) = n.node.seal(space, dirs, file, bytes)?;
+        let to = file.map_or_else(|| For::New(n.node.me()), For::Node);
+        let (content, keys, pieces) = n.node.seal(space, dirs, to, bytes)?;
         n.contents.0.extend(pieces);
         Ok((content, keys))
     }

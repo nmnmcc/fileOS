@@ -8,8 +8,12 @@
 //!   keys of every dir under it, but not of the dirs above it or beside it
 //!   (as in Cryptree). Moving a dir wraps only its own key again.
 //! - Each file has a random **data key**. Its chunks are encrypted with it
-//!   (XChaCha20-Poly1305), and it is kept wrapped with the key of each dir
+//!   (XChaCha20-Poly1305), and it is kept wrapped with the key of the dir
 //!   the file is in.
+//! - A wrap says whose key it holds, and it has a public **commitment** to
+//!   the key. Only the act that makes a key (the `Create` of the file or
+//!   dir, a `Change` of a file, or the `Keys` act that starts an epoch)
+//!   says what the key is; every other wrap must have the same commitment.
 //! - Keys go to each device with **HPKE** (RFC 9180: DHKEM X25519 with
 //!   HKDF-SHA256, and ChaCha20-Poly1305), to a recipient key of the device.
 //!
@@ -124,6 +128,17 @@ pub fn open(key: &Key, nonce: &[u8; 24], ciphertext: &[u8], aad: &[u8]) -> Optio
         .ok()
 }
 
+/// What a wrapped key is the key of. It is in the associated data of the
+/// wrap, so a wrap cannot be copied to another file or dir.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum For {
+    /// The file or dir with this ID.
+    Node(Id),
+    /// The file or dir that an [`Act::Create`](crate::entry::Act::Create)
+    /// by this author makes. Its ID is not known before the entry is signed.
+    New(PublicKey),
+}
+
 /// A key (the key of a dir, or the data key of a file), wrapped with the
 /// key of a dir in an epoch.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -131,19 +146,32 @@ pub struct Wrapped {
     pub epoch: fileos_core::Hash,
     /// The dir whose key wraps it.
     pub dir: Id,
+    /// The file or dir it is the key of.
+    pub to: For,
+    /// The commitment to the key (see [`commit`]). It is public, so every
+    /// node can check, with no keys, that two wraps hold the same key.
+    pub commit: fileos_core::Hash,
     pub nonce: Bytes,
     pub sealed: Bytes,
 }
 
-fn wrap_aad(epoch: &fileos_core::Hash, dir: &Id) -> Vec<u8> {
-    fileos_core::encode(&("fileOS wrapped key", epoch, dir))
+/// The public commitment to a key: a BLAKE3 hash of it, with its own
+/// purpose. It shows nothing about the key.
+pub fn commit(key: &Key) -> fileos_core::Hash {
+    fileos_core::Hash(blake3::derive_key("fileOS key commit", key))
 }
 
-/// Wraps `key` with `kek`, the key of the dir `dir` in `epoch`.
+fn wrap_aad(epoch: &fileos_core::Hash, dir: &Id, to: &For) -> Vec<u8> {
+    fileos_core::encode(&("fileOS wrapped key", epoch, dir, to))
+}
+
+/// Wraps `key`, the key of `to`, with `kek`, the key of the dir `dir` in
+/// `epoch`.
 pub fn wrap(
     kek: &Key,
     epoch: fileos_core::Hash,
     dir: Id,
+    to: For,
     key: &Key,
     random: &mut Random,
 ) -> Wrapped {
@@ -152,21 +180,25 @@ pub fn wrap(
     Wrapped {
         epoch,
         dir,
+        to,
+        commit: commit(key),
         nonce: Bytes(nonce.to_vec()),
-        sealed: Bytes(seal(kek, &nonce, key, &wrap_aad(&epoch, &dir))),
+        sealed: Bytes(seal(kek, &nonce, key, &wrap_aad(&epoch, &dir, &to))),
     }
 }
 
-/// Unwraps a key with `kek`, the key of its dir in its epoch.
+/// Unwraps a key with `kek`, the key of its dir in its epoch. `None` also
+/// when the key is not the one its commitment says.
 pub fn unwrap(kek: &Key, wrapped: &Wrapped) -> Option<Key> {
     let nonce: [u8; 24] = wrapped.nonce.0.as_slice().try_into().ok()?;
     let key = open(
         kek,
         &nonce,
         &wrapped.sealed.0,
-        &wrap_aad(&wrapped.epoch, &wrapped.dir),
+        &wrap_aad(&wrapped.epoch, &wrapped.dir, &wrapped.to),
     )?;
-    key.try_into().ok()
+    let key: Key = key.try_into().ok()?;
+    (commit(&key) == wrapped.commit).then_some(key)
 }
 
 /// A key pair that a device uses only to get keys (an HPKE recipient key).
@@ -300,12 +332,18 @@ mod tests {
             entry: fileos_core::Hash::of(b"d"),
             index: 1,
         };
-        let w = wrap(&kek, epoch, dir, &dk, &mut random);
+        let w = wrap(&kek, epoch, dir, For::Node(dir), &dk, &mut random);
         assert_eq!(unwrap(&kek, &w), Some(dk));
         assert_eq!(unwrap(&random.key(), &w), None);
         let mut moved = w.clone();
         moved.dir.index = 2;
         assert_eq!(unwrap(&kek, &moved), None, "the dir is bound to the wrap");
+        let mut copied = w.clone();
+        copied.to = For::Node(moved.dir);
+        assert_eq!(unwrap(&kek, &copied), None, "the key's file is bound too");
+        let mut other = w.clone();
+        other.commit = commit(&kek);
+        assert_eq!(unwrap(&kek, &other), None, "the commitment is checked");
 
         let me = SecretKey::from_seed(&[3; 32]);
         let (enc, ct) = seal_to(me.public(), b"info", b"secret", &mut random).unwrap();

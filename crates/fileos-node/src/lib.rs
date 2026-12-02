@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
+use fileos_dir::crypto::For;
 use fileos_dir::{
     Act, Content, Contents as _, Effect, Event, File, FileKind, Id, Log, Msg, Permission, Resource,
     Retention, Step,
@@ -1103,7 +1104,8 @@ impl Inner {
         let last = last.to_string();
         let acts = if let Some(file) = file {
             let dirs = s.dirs_of(file.id);
-            let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
+            let (content, wraps, pieces) =
+                self.node.seal(space, &dirs, For::Node(file.id), data)?;
             for (hash, bytes) in pieces {
                 self.store.put_piece(hash, &bytes)?;
             }
@@ -1116,7 +1118,8 @@ impl Inner {
             }]
         } else {
             let dir = self.mkdir_p(author, space, dir_path, changed)?;
-            let (content, wraps, pieces) = self.node.seal(space, &[dir], None, data)?;
+            let me = author.map_or_else(|| self.key.public(), SecretKey::public);
+            let (content, wraps, pieces) = self.node.seal(space, &[dir], For::New(me), data)?;
             for (hash, bytes) in pieces {
                 self.store.put_piece(hash, &bytes)?;
             }
@@ -1156,7 +1159,8 @@ impl Inner {
                 dir = found;
                 continue;
             }
-            let key = self.node.new_dir_key(space, dir)?;
+            let me = author.map_or_else(|| self.key.public(), SecretKey::public);
+            let key = self.node.new_dir_key(space, dir, me)?;
             let act = Act::Create {
                 kind: FileKind::Dir,
                 dir,
@@ -1222,7 +1226,7 @@ impl Inner {
                 .map(|s| s.dirs_of(file.id))
                 .unwrap_or_default(),
         };
-        let (content, wraps, pieces) = self.node.seal(space, &dirs, Some(file.id), data)?;
+        let (content, wraps, pieces) = self.node.seal(space, &dirs, For::Node(file.id), data)?;
         for (hash, bytes) in pieces {
             self.store.put_piece(hash, &bytes)?;
         }
@@ -1314,11 +1318,24 @@ impl Inner {
         let dir = s
             .dir_of_path(file.id, name)
             .ok_or_else(|| Error::not_found(format!("{name:?} is not there")))?;
-        let act = Act::Unlink {
-            dir,
-            child: file.id,
-        };
-        self.write(author, space, vec![act], changed).map(drop)
+        // A delete from the place that has effect takes the file out of
+        // every place it has, so a place that lost does not come back.
+        let mut dirs = vec![dir];
+        if s.dirs_of(file.id).contains(&dir) {
+            for d in s.linked_in(file.id) {
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+        let acts = dirs
+            .into_iter()
+            .map(|dir| Act::Unlink {
+                dir,
+                child: file.id,
+            })
+            .collect();
+        self.write(author, space, acts, changed).map(drop)
     }
 
     fn grant(

@@ -42,6 +42,10 @@ pub struct Summary {
     /// Keys of files and dirs wrapped under the keys of dirs, in the newest
     /// epochs.
     pub wraps: Vec<(Id, Wrapped)>,
+    /// The key commitments that the `Create` of a dir or the start of an
+    /// epoch made, in the newest epochs: (the file or dir, the epoch, the
+    /// commitment).
+    pub commits: Vec<(Id, Hash, Hash)>,
     /// The newest recipient key of each device, with the time it was made.
     pub recipients: Vec<(PublicKey, Bytes, u64)>,
 }

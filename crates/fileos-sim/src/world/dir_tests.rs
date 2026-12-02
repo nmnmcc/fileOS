@@ -2,7 +2,8 @@
 
 //! Dirs across nodes: moves at the same time, moves that would make a loop,
 //! a place at the same time as an unlink, references, grants on dirs after moves, and the
-//! keys of dirs after moves and new epochs.
+//! keys of dirs after moves and new epochs: keys that cannot be copied or
+//! made up, and old versions after a move.
 
 use fileos_dir::Permission::{DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead};
 
@@ -374,4 +375,194 @@ fn a_reference_to_a_file_the_reader_may_not_read_lists_but_does_not_open() {
     assert_eq!(world.read_id(bob, space, private).len(), 0);
     // A file he may read opens, by its own grant and key.
     assert_eq!(world.read_id(bob, space, open), [b"open".to_vec()]);
+}
+
+#[test]
+fn a_key_copied_from_another_file_or_dir_or_made_up_is_not_taken() {
+    let mut world = World::default();
+    let (ming, mal, pat) = (world.add(1), world.add(6), world.add(7));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let o = world.mkdir(ming, space, "o").unwrap();
+    let y = world.mkdir(ming, space, "o/y").unwrap();
+    let p = world.mkdir(ming, space, "p").unwrap();
+    let x = world.put(ming, space, "p/x", b"x").unwrap();
+    let w = world.put(ming, space, "o/w", b"w").unwrap();
+    let inside = world.put(ming, space, "o/y/inside", b"inside").unwrap();
+    // Mal may move Y out of O into P, and may read X, but holds no key of
+    // P or Y. Pat reads P.
+    for (perms, on) in [
+        (&[DataKeep][..], top),
+        (&[FilesChange][..], y),
+        (&[FilesCreate][..], p),
+        (&[FilesDelete][..], o),
+        (&[FilesRead][..], x),
+    ] {
+        world
+            .give(ming, space, mal, perms, Resource::Node(on))
+            .unwrap();
+    }
+    world
+        .give(ming, space, pat, &[DataKeep], Resource::Node(top))
+        .unwrap();
+    world
+        .give(ming, space, pat, &[FilesRead], Resource::Node(p))
+        .unwrap();
+    for n in [mal, pat] {
+        world.connect(ming, n);
+        world.follow(n, space);
+    }
+    let s = world.log(mal, space).unwrap();
+    let epoch = s.epoch().unwrap();
+    let copy = |f: Id| s.file(f).unwrap().versions[0].key.clone().unwrap();
+    let (of_x, of_w) = (copy(x), copy(w));
+    let as_y = |mut k: Wrapped| {
+        k.to = For::Node(y);
+        k
+    };
+    // A key that Mal makes up, wrapped under a key she knows.
+    let mut random = fileos_dir::crypto::Random::new([9; 32]);
+    let kek = random.key();
+    let made_up = |dir: Id, random: &mut fileos_dir::crypto::Random| {
+        let key = random.key();
+        fileos_dir::crypto::wrap(&kek, epoch, dir, For::Node(y), &key, random)
+    };
+    let mut keys = vec![of_x.clone(), as_y(of_x), made_up(p, &mut random)];
+    for key in keys.drain(..) {
+        let acts = vec![
+            Act::Unlink { dir: o, child: y },
+            Act::Link {
+                dir: p,
+                child: y,
+                log: None,
+                place: true,
+                key: Some(key),
+            },
+        ];
+        assert!(
+            world.write(mal, space, acts).is_err(),
+            "a move with a key not of Y"
+        );
+    }
+    for key in [of_w.clone(), as_y(of_w), made_up(o, &mut random)] {
+        let act = Act::Keys {
+            epoch: None,
+            sealed: Vec::new(),
+            rewrap: vec![(y, key)],
+        };
+        assert!(
+            world.write(mal, space, vec![act]).is_err(),
+            "a wrap not of Y"
+        );
+    }
+    // A move with no key is good: a node that holds the keys wraps the key
+    // of Y under P, and Pat opens what is in Y.
+    world
+        .write(
+            mal,
+            space,
+            vec![
+                Act::Unlink { dir: o, child: y },
+                Act::Link {
+                    dir: p,
+                    child: y,
+                    log: None,
+                    place: true,
+                    key: None,
+                },
+            ],
+        )
+        .unwrap();
+    let s = world.log(ming, space).unwrap();
+    assert_eq!(s.parent(y), Some(p));
+    assert_eq!(s.wrap_gaps(), []);
+    assert_eq!(world.read_id(pat, space, inside), [b"inside".to_vec()]);
+    // And an honest move by a node with the keys carries the key.
+    let q = world.mkdir(ming, space, "p/q").unwrap();
+    world.mv(ming, space, y, q).unwrap();
+    assert_eq!(world.read_id(pat, space, inside), [b"inside".to_vec()]);
+    agree(&world, &[ming, mal, pat], space);
+}
+
+/// Starts a new epoch: gives a new node read on everything, and takes it
+/// back.
+fn new_epoch(world: &mut World, owner: usize, space: Hash, seed: u8) {
+    let top = World::top(space);
+    let other = world.add(seed);
+    let grant = world
+        .give(
+            owner,
+            space,
+            other,
+            &[DataKeep, FilesRead],
+            Resource::Node(top),
+        )
+        .unwrap();
+    world.connect(owner, other);
+    world.follow(other, space);
+    let before = world.log(owner, space).unwrap().epoch();
+    world.take(owner, space, grant).unwrap();
+    assert_ne!(world.log(owner, space).unwrap().epoch(), before);
+}
+
+/// The bytes of each version of a file that a node can open with its keys,
+/// oldest first (with the pieces of the node `pieces`).
+fn open_history(world: &World, node: usize, pieces: usize, space: Hash, file: Id) -> Vec<String> {
+    let s = world.log(pieces, space).unwrap();
+    s.history(file)
+        .iter()
+        .map(|v| {
+            world.nodes[node]
+                .node
+                .reader(space, file, v)
+                .and_then(|r| r.join(&world.nodes[pieces].contents))
+                .map(|b| String::from_utf8(b).unwrap())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[test]
+fn old_versions_still_open_after_their_dir_moves() {
+    let mut world = World::default();
+    let (ming, olga, nina) = (world.add(1), world.add(2), world.add(3));
+    let space = world.create(ming);
+    let top = World::top(space);
+    let o = world.mkdir(ming, space, "o").unwrap();
+    let n = world.mkdir(ming, space, "n").unwrap();
+    let x = world.mkdir(ming, space, "o/x").unwrap();
+    // Olga reads O, Nina reads N.
+    for (who, on) in [(olga, o), (nina, n)] {
+        world
+            .give(ming, space, who, &[DataKeep], Resource::Node(top))
+            .unwrap();
+        world
+            .give(ming, space, who, &[FilesRead], Resource::Node(on))
+            .unwrap();
+        world.connect(ming, who);
+        world.follow(who, space);
+    }
+    let f = world.put(ming, space, "o/x/f", b"v1").unwrap();
+    new_epoch(&mut world, ming, space, 11);
+    world.change(ming, space, f, "f", Some(b"v2")).unwrap();
+    new_epoch(&mut world, ming, space, 12);
+    world.change(ming, space, f, "f", Some(b"v3")).unwrap();
+    world.mv(ming, space, x, n).unwrap();
+
+    // The owner opens every version: the old keys of X are under the old
+    // keys of O, and those wraps are still followed.
+    assert_eq!(
+        open_history(&world, ming, ming, space, f),
+        ["v1", "v2", "v3"]
+    );
+    // Olga held the keys of O in every epoch, so she still opens every
+    // version.
+    assert_eq!(
+        open_history(&world, olga, ming, space, f),
+        ["v1", "v2", "v3"]
+    );
+    // Nina reads N now: she opens the newest version, and each version
+    // whose key a new epoch wrapped again under X while X is in N. The
+    // oldest key of X is only under the old key of O, which she never had.
+    assert_eq!(open_history(&world, nina, ming, space, f), ["", "v2", "v3"]);
 }

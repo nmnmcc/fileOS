@@ -91,7 +91,8 @@ fn history(seed: u64, steps: usize) {
             3 => {
                 let dir = dirs[random.below(dirs.len())];
                 let name = format!("d{}", random.below(4));
-                let key = world.nodes[node].node.new_dir_key(space, dir);
+                let me = world.nodes[node].node.me();
+                let key = world.nodes[node].node.new_dir_key(space, dir, me);
                 let act = Act::Create {
                     kind: FileKind::Dir,
                     dir,

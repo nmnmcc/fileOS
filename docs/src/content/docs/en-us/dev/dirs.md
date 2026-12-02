@@ -137,6 +137,7 @@ pub enum Act {
         content: Content,
         /// For a file: its data key, wrapped under the key of `dir`.
         /// For a dir: its own key, wrapped under the key of `dir`.
+        /// Its `to` is `For::New(author)`. This act says what the key is.
         key: Option<Wrapped>,
     },
     /// A new version of a file or a dir, after the versions in `parents`.
@@ -164,11 +165,14 @@ pub enum Act {
         /// A place, not a reference.
         place: bool,
         /// For a place: the key of `child` (a dir's key, or a file's data
-        /// key) wrapped under the key of `dir`. None for a reference.
+        /// key) wrapped under the key of `dir`, with the commitment that
+        /// the act that made the key says. None for a reference, and for a
+        /// mover who does not hold the key.
         key: Option<Wrapped>,
     },
     /// Takes `child` out of `dir`: every link of `child` into `dir` that is
-    /// in the causal past of this act.
+    /// in the causal past of this act. Out of the place that has effect,
+    /// it also takes `child` out of every other place, in the same entry.
     Unlink { dir: Id, child: Id },
     /// Brings the files and dirs under one dir into this log (see "Logs").
     Adopt { /* below */ },
@@ -209,6 +213,14 @@ too. In that entry, the `Link` must `Unlink` **every** live place of the
 child, also places with no effect (see the tree rule), so a place that lost
 does not come back later.
 
+A **delete** is the same: an entry that takes a file or dir out of the place
+that has effect must take it out of every live place it has, in the same
+entry. Else, after two moves at the same time, a delete of the place that
+won would let the place that lost come back. `fileos fs rm` does this. A
+place that is written truly at the same time as the delete (not in its
+causal past) can still bring the file back, because the set is add-wins, as
+with any `Link` at the same time as an `Unlink`.
+
 ### Dir membership is an add-wins set
 
 The children of a dir are an **add-wins set**, kept by the kernel with no new
@@ -238,7 +250,14 @@ The time a file or dir went to the trash is the time of the newest `Unlink`
 entry of it (the summary keeps this time for each one). A file or dir under a
 dir in the trash has the trash time of that dir. At a checkpoint, what has
 been in the trash for longer than `retention.deleted_days` is dropped, with
-its versions. The top dir is never dropped.
+its versions. The top dir is never dropped. A dir in the trash is not
+dropped while a file or dir that is kept has a live place in it (also a
+place with no effect), and so on up: so the place of everything that is
+kept is the same in a compacted log and in a full one, also after the place
+that has effect now is taken away. `Log::digest` has the tree (every live
+place of each file and dir in the tree, and every live reference between
+two in the tree, as child, dir and act ID), so nodes that do not agree on it
+show it.
 
 ## The tree rule
 
@@ -292,11 +311,23 @@ These writes are not valid:
   of the child (a file or dir has one place).
 - An entry with two place `Link`s of one child.
 - A reference `Link` with a key.
+- An `Unlink` from the place that has effect that does not, in the same
+  entry, `Unlink` every other live place of the child.
+- Two `Unlink`s of one child from one dir, or two references of one child in
+  one dir, in one entry.
+- A key in a `Create`, `Change`, place `Link` or `Keys` act that breaks the
+  rules in [Keys](#keys).
 - A place `Link` of a dir that makes a cycle in the tree of its causal past.
 - A `Link` whose child is the top dir of the log.
 - A `Create` or `Change` of a dir with content that is not empty, or a
   `Change` of a dir with a key.
 - A name that breaks the rules in [IDs and names](#ids-and-names).
+
+### Costs
+
+`work_out` builds the tree again for each entry, to check it against the
+tree in its causal past: O(n · links) for n entries. `extend` (one new entry
+at a time) does not. Making `work_out` build it step by step is for later.
 
 ### Finding files
 
@@ -343,7 +374,7 @@ Permissions for the acts of files:
 | `Create { dir }`                 | `files.create` on `dir`                                                                        |
 | `Link { place: true }` (a move)  | `files.create` on the new dir, and `files.change` on the child                                 |
 | `Link { place: false }`          | `files.create` on the dir, and `files.read` on the child                                       |
-| `Unlink { dir }`                 | `files.delete` on `dir`                                                                        |
+| `Unlink { dir }`                 | `files.delete` on `dir` (and on each other dir it takes the child out of)                      |
 | `Change { file }` (a rename too) | `files.change` on the file                                                                     |
 | A move                           | `files.delete` on the old dir, `files.create` on the new dir, and `files.change` on what moves |
 | Listing a dir                    | `files.list` on the dir                                                                        |
@@ -375,7 +406,8 @@ of the "Keep" group. `data.checkpoint` is needed on the top dir of the log.
   dirs, and the data keys of its files.
 - **Moving a dir** in its log wraps only that dir's key again, under its new
   parent's key (the `key` of the new `Link`). It is O(1), whatever the size
-  of the dir.
+  of the dir. A mover who does not hold the key gives no key (`key: None`),
+  and a node that holds it wraps it later (see `wrap_gaps` below).
 
 ```rust
 pub enum KeyRef {
@@ -386,16 +418,43 @@ pub enum KeyRef {
     File(Id, Hash),
 }
 
+pub enum For {
+    /// The file or dir with this ID.
+    Node(Id),
+    /// The file or dir that a `Create` by this author makes: its ID is not
+    /// known before the entry is signed.
+    New(PublicKey),
+}
+
 pub struct Wrapped {
     pub epoch: Hash,
     /// The dir whose key wraps this key.
     pub dir: Id,
+    /// The file or dir whose key this is.
+    pub to: For,
+    /// The commitment to the key: BLAKE3 of the key, with the purpose
+    /// "fileOS key commit". It is public and shows nothing of the key.
+    pub commit: Hash,
     pub nonce: Bytes,
     pub sealed: Bytes,
 }
 ```
 
-The AAD of a wrapped key is `("fileOS wrapped key", epoch, dir)`. In a new
+The AAD of a wrapped key is `("fileOS wrapped key", epoch, dir, to)`, so a
+wrap cannot be copied to another file or dir.
+
+**Key commitments.** Only some acts say what a key is: the `Create` of a dir
+(its key in that epoch), the `Keys` act that starts an epoch (the keys of
+the epoch), and the `Create` or `Change` that makes a version of a file (its
+data key). Every other wrap (the `key` of a place `Link`, and
+`Keys { epoch: None, rewrap }`) must be for that file or dir, in a newest
+epoch, and have a commitment that one of those acts made: for a dir, in the
+same epoch; for a file, of a newest version, or of the start of the epoch.
+Every node checks this with no keys. A reader also checks the key it
+unwraps against the commitment, and leaves out a wrap that does not match.
+So no one can make the key of a dir be a key they copied from another file
+or dir, or one they made up. The summary keeps these commitments for the
+newest epochs. In a new
 epoch, every dir gets a new key, from the top dir down (dirs in the trash go
 under the top dir), and `Keys { rewrap }` wraps again the keys of dirs (under
 their parent) and the data keys of files (under their parent).
@@ -403,8 +462,15 @@ their parent) and the data keys of files (under their parent).
 - Moving a file wraps its data key under the new dir (the `key` of the place
   `Link`).
 - **A key counts only under the dir a file or dir is in now**: a wrap under
-  its parent (the top dir for one in the trash with no parent). Keyrings
-  follow only these wraps. A move made at the same time as a new epoch can
+  its parent (the top dir for one in the trash with no parent). In the
+  newest epochs, keyrings follow only these wraps. To open old versions,
+  keyrings follow every wrap of older epochs, also under a dir that a dir
+  left: who held the key of the old dir in that epoch could open it anyway.
+  So after a dir moves, the owner and readers of the old dir still open its
+  old versions. Readers of the new dir open the versions whose keys are
+  under the dir's keys while it is there (the newest version, and the data
+  keys that each new epoch wraps again); an older key of the dir stays only
+  under the old dir. A move made at the same time as a new epoch can
   leave the key of a file or dir in the new epoch only under the dir it
   left. `Log::wrap_gaps` lists such keys, and a node that holds both keys
   and may change the file or dir wraps them again under the dir they are in

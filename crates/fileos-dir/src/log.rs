@@ -222,6 +222,11 @@ struct State {
     /// (place of the entry, a file or dir, its key wrapped under a dir):
     /// from `Create`, `Change`, `Link` and `Keys`.
     wraps: Vec<(usize, Id, Wrapped)>,
+    /// For each file or dir: (place of the entry, an epoch, a key
+    /// commitment), for the keys that a `Create` of a dir and a `Keys` act
+    /// that starts an epoch make. Other wraps of the key in that epoch must
+    /// have one of these commitments.
+    commits: BTreeMap<Id, Vec<(usize, Hash, Hash)>>,
     /// (place of the entry, a device, its recipient key, the time)
     recipients: Vec<(usize, PublicKey, Key, u64)>,
     /// (place of the entry, the group, its owner)
@@ -772,6 +777,9 @@ impl Log {
             state
                 .wraps
                 .extend(summary.wraps.iter().map(|(f, w)| (BASE, *f, w.clone())));
+            for (f, e, c) in &summary.commits {
+                state.commits.entry(*f).or_default().push((BASE, *e, *c));
+            }
             for (device, key, time) in &summary.recipients {
                 if let Ok(key) = key.0.as_slice().try_into() {
                     state.recipients.push((BASE, *device, key, *time));
@@ -1266,17 +1274,22 @@ impl Log {
             }
         }
         // The keys of dirs below: each is wrapped under the key of the dir
-        // it is in now, in the same epoch. Wraps under a dir that a dir was
-        // moved out of are not followed.
+        // it is in, in the same epoch. In the newest epochs, wraps under a
+        // dir that a dir was moved out of are not followed. In older
+        // epochs every wrap is followed, so old versions still open after a
+        // move: who has the key of the old dir in an old epoch could open
+        // its wraps anyway.
+        let newest = view.latest_epochs();
         let mut parents: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         let mut under: BTreeMap<(Hash, Id), Vec<(Id, &Wrapped)>> = BTreeMap::new();
         for (at, id, w) in &self.state.wraps {
             if view.counts(*at)
                 && view.kind(*id) == Some(FileKind::Dir)
-                && parents
-                    .entry(*id)
-                    .or_insert_with(|| view.key_dirs(*id))
-                    .contains(&w.dir)
+                && (!newest.contains(&w.epoch)
+                    || parents
+                        .entry(*id)
+                        .or_insert_with(|| view.key_dirs(*id))
+                        .contains(&w.dir))
             {
                 under.entry((w.epoch, w.dir)).or_default().push((*id, w));
             }
@@ -1297,15 +1310,21 @@ impl Log {
         ring
     }
 
-    /// The counted wraps of the key of a file or dir under the dirs it is
-    /// in now.
+    /// The counted wraps of the key of a file or dir under the dir it is
+    /// in now, and its wraps in older epochs under any dir (to open old
+    /// versions).
     fn wraps_of(&self, id: Id) -> impl Iterator<Item = &Wrapped> {
         let view = self.now();
         let dirs = view.key_dirs(id);
+        let newest = view.latest_epochs();
         self.state
             .wraps
             .iter()
-            .filter(move |(at, f, w)| *f == id && view.counts(*at) && dirs.contains(&w.dir))
+            .filter(move |(at, f, w)| {
+                *f == id
+                    && view.counts(*at)
+                    && (dirs.contains(&w.dir) || !newest.contains(&w.epoch))
+            })
             .map(|(_, _, w)| w)
     }
 
@@ -2015,12 +2034,16 @@ impl Log {
                 )
             })
             .collect();
-        let mut links: Vec<(Id, Id, Id, bool)> = self
+        // The tree: every live place of each file and dir in it (also
+        // places with no effect, whose dir may be in the trash), and every
+        // live reference between two in it, as (the child, the dir, the
+        // act).
+        let mut links: Vec<(bool, Id, Id, Id)> = self
             .state
             .links
             .iter()
-            .filter(|l| view.live(l) && view.in_tree(l.dir) && view.in_tree(l.child))
-            .map(|l| (l.id, l.dir, l.child, l.place))
+            .filter(|l| view.in_tree(l.child) && (l.place || view.in_tree(l.dir)) && view.live(l))
+            .map(|l| (l.place, l.child, l.dir, l.id))
             .collect();
         links.sort();
         links.dedup();
@@ -2109,6 +2132,13 @@ fn record(state: &mut State, at: usize, k: &Known) {
                 add_link(state, at, id, *dir, id, true);
                 if let Some(w) = key {
                     state.wraps.push((at, id, w.clone()));
+                    if *kind == FileKind::Dir {
+                        state
+                            .commits
+                            .entry(id)
+                            .or_default()
+                            .push((at, w.epoch, w.commit));
+                    }
                 }
             }
             Act::Change { file, key, .. } => {
@@ -2182,6 +2212,13 @@ fn record(state: &mut State, at: usize, k: &Known) {
             } => {
                 if let Some(e) = epoch {
                     state.epochs.push((at, *e));
+                    for (f, w) in rewrap {
+                        state
+                            .commits
+                            .entry(*f)
+                            .or_default()
+                            .push((at, *e, w.commit));
+                    }
                 }
                 state.sealed.extend(sealed.iter().map(|x| (at, x.clone())));
                 state

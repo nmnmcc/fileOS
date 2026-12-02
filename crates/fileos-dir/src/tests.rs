@@ -483,6 +483,112 @@ fn the_place_of_a_file_and_its_rights_are_the_same_after_compaction() {
 }
 
 #[test]
+fn a_dir_in_the_trash_stays_while_a_file_has_a_place_in_it() {
+    let ming = key(1);
+    let (mut full, _) = Log::create(who(&ming), &ming, 0, 1);
+    let top = full.top();
+    let o = mkdir(&mut full, &ming, top, "O");
+    let a = mkdir(&mut full, &ming, top, "A");
+    let d = mkdir(&mut full, &ming, top, "D");
+    let x = put(&mut full, &ming, o, "x");
+    // X moved O to A and O to D at the same time: one place wins, and the
+    // other stays live with no effect.
+    let mut other = copy_backwards(&full);
+    full.write(&ming, 1, mv(o, x, a)).unwrap();
+    other.write(&ming, 2, mv(o, x, d)).unwrap();
+    full.insert(other.entries()).unwrap();
+    let won = full.parent(x).unwrap();
+    let lost = if won == a { d } else { a };
+    // The dir that lost goes to the trash, and stays there past the time
+    // that the trash is kept.
+    full.write(
+        &ming,
+        3,
+        vec![Act::Unlink {
+            dir: top,
+            child: lost,
+        }],
+    )
+    .unwrap();
+    let later = 3 + 31 * 24 * 60 * 60 * 1000;
+    let mut compacted = full.clone();
+    compacted
+        .checkpoint(&ming, later, Retention::default())
+        .unwrap();
+    full.insert(vec![compacted.entries().pop().unwrap()])
+        .unwrap();
+    assert!(compacted.compact());
+    // The dir stays, as X still has a place in it.
+    assert_eq!(full.linked_in(x), compacted.linked_in(x));
+    assert_eq!(full.linked_in(x).len(), 2);
+    assert_eq!(compacted.digest(), full.digest());
+    // Taking X out of the place that won only is not allowed: the place
+    // that lost would come back.
+    for log in [&mut full, &mut compacted] {
+        log.write(&ming, later + 1, vec![Act::Unlink { dir: won, child: x }])
+            .unwrap_err();
+    }
+    let acts: Vec<Act> = compacted
+        .linked_in(x)
+        .into_iter()
+        .map(|dir| Act::Unlink { dir, child: x })
+        .collect();
+    let entry = compacted.write(&ming, later + 1, acts).unwrap();
+    full.insert(vec![entry]).unwrap();
+    for log in [&full, &compacted] {
+        assert_eq!(log.parent(x), None);
+        assert!(!log.in_tree(x));
+    }
+    assert_eq!(compacted.digest(), full.digest());
+}
+
+#[test]
+fn a_delete_takes_a_file_out_of_every_place_so_a_place_that_lost_does_not_come_back() {
+    let ming = key(1);
+    let (mut log, _) = Log::create(who(&ming), &ming, 0, 1);
+    let top = log.top();
+    let s = mkdir(&mut log, &ming, top, "S");
+    let b = mkdir(&mut log, &ming, top, "B");
+    let p = mkdir(&mut log, &ming, top, "P");
+    let x = put(&mut log, &ming, s, "x");
+    let mut other = copy_backwards(&log);
+    log.write(&ming, 1, mv(s, x, b)).unwrap();
+    other.write(&ming, 2, mv(s, x, p)).unwrap();
+    log.insert(other.entries()).unwrap();
+    let won = log.parent(x).unwrap();
+    log.write(&ming, 3, vec![Act::Unlink { dir: won, child: x }])
+        .unwrap_err();
+    let acts: Vec<Act> = log
+        .linked_in(x)
+        .into_iter()
+        .map(|dir| Act::Unlink { dir, child: x })
+        .collect();
+    assert_eq!(acts.len(), 2);
+    log.write(&ming, 3, acts).unwrap();
+    assert_eq!(log.parent(x), None);
+    assert!(!log.in_tree(x));
+}
+
+#[test]
+fn one_entry_may_not_unlink_or_reference_the_same_pair_twice() {
+    let ming = key(1);
+    let (mut log, _) = Log::create(who(&ming), &ming, 0, 1);
+    let top = log.top();
+    let d = mkdir(&mut log, &ming, top, "d");
+    let x = put(&mut log, &ming, top, "x");
+    log.write(&ming, 1, vec![link(d, x), link(d, x)])
+        .unwrap_err();
+    log.write(&ming, 1, vec![link(d, x)]).unwrap();
+    let twice = vec![
+        Act::Unlink { dir: d, child: x },
+        Act::Unlink { dir: d, child: x },
+    ];
+    log.write(&ming, 2, twice).unwrap_err();
+    log.write(&ming, 2, vec![Act::Unlink { dir: d, child: x }])
+        .unwrap();
+}
+
+#[test]
 fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     let ming = key(1);
     let (mut log, _) = Log::create(who(&ming), &ming, 0, 1);

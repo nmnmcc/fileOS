@@ -280,7 +280,9 @@ pub enum Act {
         /// [`Content::empty`] for a dir.
         content: Content,
         /// For a file: its data key, when the content is encrypted. For a
-        /// dir: its own key. Wrapped under the key of `dir`.
+        /// dir: its own key. Wrapped under the key of `dir`, in a newest
+        /// epoch, for [`For::New`](crate::crypto::For::New) with the
+        /// author. This act says what the key is.
         key: Option<Wrapped>,
     },
     /// Makes a new version of a file or a dir, after the versions in
@@ -291,8 +293,9 @@ pub enum Act {
         parents: Vec<Id>,
         name: String,
         content: Content,
-        /// The data key of a file, wrapped under the key of a dir it is in.
-        /// `None` for a dir.
+        /// The data key of a file, wrapped under the key of the dir it is
+        /// in, in a newest epoch. This act says what the key is. `None` for
+        /// a dir.
         key: Option<Wrapped>,
     },
     /// Puts `child` into the dir `dir` of this log.
@@ -311,12 +314,17 @@ pub enum Act {
         /// A place, not a reference.
         place: bool,
         /// For a place: the key of `child` (the key of a dir, or the data
-        /// key of a file) wrapped under the key of `dir`, when the log is
-        /// encrypted. `None` for a reference.
+        /// key of a file) wrapped under the key of `dir` in a newest epoch,
+        /// when the log is encrypted. Its commitment must be one that the
+        /// act that made the key says. `None` for a reference, and for a
+        /// mover who does not hold the key: a node that holds it wraps it
+        /// later.
         key: Option<Wrapped>,
     },
     /// Takes `child` out of `dir`: every link of `child` into `dir` that is
-    /// in the causal past of this entry.
+    /// in the causal past of this entry. Taking it out of the place that
+    /// has effect takes it out of every place it has, in the same entry.
+    /// One entry takes one child out of one dir once.
     Unlink { dir: Id, child: Id },
     /// Gives a grant. Its ID is the place of this act.
     Give {
@@ -343,9 +351,11 @@ pub enum Act {
     /// Keys. With `epoch`, starts a new epoch with that ID (random); only
     /// the owner, or a principal with `data.checkpoint` on the top dir, may.
     /// `sealed` sends keys to devices. `rewrap` wraps keys again: with a new
-    /// epoch, the key of each file and dir under its parent; with no new
-    /// epoch, a key under the dir its file or dir is in now (after a move at
-    /// the same time as a new epoch).
+    /// epoch, the key of each file and dir under its parent (this act says
+    /// what the keys of the epoch are); with no new epoch, a key under the
+    /// dir its file or dir is in now (after a move at the same time as a new
+    /// epoch, or by a mover with no key), with a commitment that the act
+    /// that made the key says.
     Keys {
         epoch: Option<Hash>,
         sealed: Vec<Sealed>,

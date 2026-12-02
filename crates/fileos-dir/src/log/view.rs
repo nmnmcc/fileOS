@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fileos_core::{Bytes, Error, Hash, PublicKey};
 use fileos_id::{NodeCert, NodeRevocation, Op as DidOp};
 
-use crate::crypto::{Key, Wrapped};
+use crate::crypto::{For, Key, Wrapped};
 use crate::entry::{
     Act, Content, Effect, Entry, FileKind, Id, KeyRef, Permission, Principal, Resource, Retention,
     Sealed, good_name,
@@ -207,6 +207,53 @@ impl View<'_> {
     /// The live places of `child` (not its references).
     pub(super) fn places_of(&self, child: Id) -> impl Iterator<Item = &Lnk> {
         self.links_of(child).filter(|l| l.place)
+    }
+
+    /// The key commitments that a wrap of the key of `id` in `epoch` may
+    /// have: those that the `Create` of a dir or the start of the epoch
+    /// made, and for a file those of the keys of its newest versions.
+    pub(super) fn commits(&self, id: Id, epoch: Hash) -> Vec<Hash> {
+        let mut out: Vec<Hash> = self
+            .state
+            .commits
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|(at, e, _)| *e == epoch && self.counts(*at))
+            .map(|(_, _, c)| *c)
+            .collect();
+        if self.kind(id) == Some(FileKind::File) {
+            out.extend(
+                self.heads(id)
+                    .iter()
+                    .filter_map(|v| v.key.as_ref().map(|w| w.commit)),
+            );
+        }
+        out
+    }
+
+    /// Says why a wrap of the key of `id` that does not make the key (in a
+    /// `Link`, or in a `Keys` act that starts no epoch) is not allowed: it
+    /// must be for `id`, in a newest epoch, and hold the key that the act
+    /// that made it says (the same commitment). So no one can put another
+    /// key there, also one they do not have.
+    fn check_wrap(&self, w: &Wrapped, id: Id) -> Result<(), Error> {
+        if w.to != For::Node(id) {
+            return Err(Error::invalid(format!(
+                "a wrapped key for {id} that says it is for another file or dir"
+            )));
+        }
+        if !self.latest_epochs().contains(&w.epoch) {
+            return Err(Error::invalid(format!(
+                "a key of {id} wrapped in an epoch that is not the newest"
+            )));
+        }
+        if !self.commits(id, w.epoch).contains(&w.commit) {
+            return Err(Error::invalid(format!(
+                "a wrapped key that is not the key of {id}"
+            )));
+        }
+        Ok(())
     }
 
     /// The parent of a file or dir, if it has one.
@@ -504,6 +551,20 @@ impl View<'_> {
                     .is_none_or(|t| retention.keeps_deleted(*t, time))
             })
             .collect();
+        // A dir in the trash stays while a file or dir that stays has a
+        // live place in it (also one with no effect now), and so on up: so
+        // the place of each one that stays is the same after compaction,
+        // also when a place that has effect now is taken away later.
+        let mut kept = kept;
+        let mut todo: Vec<Id> = kept.iter().copied().collect();
+        while let Some(id) = todo.pop() {
+            let dirs: Vec<Id> = self.places_of(id).map(|l| l.dir).collect();
+            for dir in dirs {
+                if self.kind(dir).is_some() && kept.insert(dir) {
+                    todo.push(dir);
+                }
+            }
+        }
         let files: Vec<(Id, FileKind, Vec<Version>)> = kept
             .iter()
             .filter_map(|id| {
@@ -629,6 +690,19 @@ impl View<'_> {
             ))
         });
         wraps.dedup();
+        let mut commits: Vec<(Id, Hash, Hash)> = self
+            .state
+            .commits
+            .iter()
+            .filter(|(id, _)| kept.contains(id))
+            .flat_map(|(id, cs)| {
+                cs.iter()
+                    .filter(|(at, e, _)| self.counts(*at) && epochs.contains(e))
+                    .map(move |(_, e, c)| (*id, *e, *c))
+            })
+            .collect();
+        commits.sort();
+        commits.dedup();
         let mut sealed: Vec<Sealed> = self
             .state
             .sealed
@@ -668,6 +742,7 @@ impl View<'_> {
             epochs,
             sealed,
             wraps,
+            commits,
             recipients,
         }
     }
@@ -758,7 +833,7 @@ impl View<'_> {
                     dir,
                     name,
                     content,
-                    ..
+                    key,
                 } => {
                     if !good_name(name) {
                         return Err(Error::invalid(format!("{name:?} is not a good name")));
@@ -770,6 +845,16 @@ impl View<'_> {
                         return Err(Error::invalid("a dir with content".into()));
                     }
                     need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
+                    // The key of a new file or dir: this act makes it.
+                    if let Some(w) = key
+                        && (w.to != For::New(author)
+                            || w.dir != *dir
+                            || !self.latest_epochs().contains(&w.epoch))
+                    {
+                        return Err(Error::invalid(
+                            "a new key that is not for this new file or dir, under its dir, in a newest epoch".into(),
+                        ));
+                    }
                 }
                 Act::Change {
                     file,
@@ -792,6 +877,14 @@ impl View<'_> {
                     }
                     if self.is_dir(*file) && (*content != Content::empty() || key.is_some()) {
                         return Err(Error::invalid("a dir with content".into()));
+                    }
+                    // A new data key: this act makes it.
+                    if let Some(w) = key
+                        && (w.to != For::Node(*file) || !self.latest_epochs().contains(&w.epoch))
+                    {
+                        return Err(Error::invalid(
+                            "a data key that is not for this file, in a newest epoch".into(),
+                        ));
                     }
                     need(
                         Permission::FilesChange,
@@ -821,6 +914,18 @@ impl View<'_> {
                         // A reference shows the child, and gives nothing.
                         if key.is_some() {
                             return Err(Error::invalid("a reference with a key".into()));
+                        }
+                        let same = acts
+                            .iter()
+                            .filter(|a| {
+                                matches!(a, Act::Link { dir: d, child: c, place: false, .. }
+                                    if d == dir && c == child)
+                            })
+                            .count();
+                        if same > 1 {
+                            return Err(Error::invalid(format!(
+                                "two references of {child} in {dir} in one entry"
+                            )));
                         }
                         need(Permission::FilesRead, &self.target(&Resource::Node(*child)))?;
                         continue;
@@ -864,10 +969,41 @@ impl View<'_> {
                         Target::Node(*child, BTreeSet::from([*child]))
                     };
                     need(Permission::FilesChange, &target)?;
+                    // The key of the child under its new dir: the same key
+                    // that the act that made it says. A mover with no key
+                    // gives none, and one who holds the key wraps it later.
+                    if let Some(w) = key {
+                        if w.dir != *dir {
+                            return Err(Error::invalid(format!(
+                                "the key of {child} wrapped under a dir that is not {dir}"
+                            )));
+                        }
+                        self.check_wrap(w, *child)?;
+                    }
                 }
                 Act::Unlink { dir, child } => {
                     if !self.links_of(*child).any(|l| l.dir == *dir) {
                         return Err(Error::invalid(format!("{child} is not in {dir}")));
+                    }
+                    let same = |d: Id, c: Id| {
+                        acts.iter()
+                            .filter(|a| matches!(a, Act::Unlink { dir, child } if *dir == d && *child == c))
+                            .count()
+                    };
+                    if same(*dir, *child) > 1 {
+                        return Err(Error::invalid(format!(
+                            "{child} is taken out of {dir} twice in one entry"
+                        )));
+                    }
+                    // Taking a file or dir out of the place that has effect
+                    // (a delete) takes it out of every place it has, as a
+                    // move does: else a place that lost would come back.
+                    if self.parent(*child) == Some(*dir)
+                        && self.places_of(*child).any(|l| same(l.dir, *child) == 0)
+                    {
+                        return Err(Error::invalid(format!(
+                            "{child} is taken out of {dir} but not out of every other place it has"
+                        )));
                     }
                     need(Permission::FilesDelete, &self.target(&Resource::Node(*dir)))?;
                 }
@@ -988,8 +1124,16 @@ impl View<'_> {
                 } => {
                     let top = self.log.top();
                     let whole = self.target(&Resource::Node(top));
-                    if epoch.is_some() {
+                    if let Some(e) = epoch {
                         need(Permission::DataCheckpoint, &whole)?;
+                        // The new keys of the epoch: this act makes them.
+                        for (id, w) in rewrap {
+                            if w.to != For::Node(*id) || w.epoch != *e {
+                                return Err(Error::invalid(format!(
+                                    "a key of {id} in a new epoch that is not for it or not in that epoch"
+                                )));
+                            }
+                        }
                     } else {
                         // With no new epoch, a key is wrapped again only
                         // under the dir it is in now: a key that was wrapped
@@ -1008,6 +1152,7 @@ impl View<'_> {
                                 )));
                             }
                             need(Permission::FilesChange, &self.target(&Resource::Node(*id)))?;
+                            self.check_wrap(w, *id)?;
                         }
                     }
                     for (_, w) in rewrap {
