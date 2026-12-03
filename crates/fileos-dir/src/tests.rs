@@ -1673,16 +1673,20 @@ fn a_stale_entry_does_not_stop_later_compactions() {
     let (time, acts) = stale.into_iter().next().unwrap();
     let r = anas.write(&ana, time, acts).unwrap();
     every.push(r.clone());
-    // A node of the owner that gets `s` first makes a checkpoint on it (so
-    // `s`, stale, is in its past), and gets `r` only then: `r` comes in.
+    // A node of the owner that gets `s` first makes a checkpoint (`s`,
+    // stale, goes), and gets `r` only then: `r` comes in, made at the same
+    // time as that checkpoint, so stale too. It stands for its number only
+    // when asking: peers still send entries at that number.
     let mut other = log.clone();
     other.insert(vec![s.clone()]).unwrap();
     other.checkpoint(&owner, 4, Retention::default()).unwrap();
     assert!(!other.has(s.hash()));
     other.insert(vec![r.clone()]).unwrap();
     assert!(other.has(r.hash()));
+    assert!(other.rejected().contains_key(&r.hash()));
+    assert_eq!(other.lengths().get(&ana.public()), None);
     assert_eq!(
-        other.lengths().get(&ana.public()),
+        other.lengths_with_waiting().get(&ana.public()),
         Some(&(r.header.seq + 1))
     );
     log.insert(vec![s.clone(), r.clone()]).unwrap();
@@ -1776,4 +1780,101 @@ fn entries_that_waited_are_sent_on_when_they_come_in() {
         "{sent:?}"
     );
     assert!(node.last_time() >= 3_000);
+}
+
+/// Ana writes `s` offline while the owner makes a checkpoint `c1`, and
+/// takes `c1`. Gives (owner, Ana, the owner's log with `s` stale in it,
+/// Ana's log with `s` dropped and its acts put on top again as `r`, `s`,
+/// `r`).
+fn stale_s() -> (SecretKey, SecretKey, Log, Log, Entry, Entry) {
+    let (owner, ana) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(&owner, 1, vec![give(&ana, &WRITE, node(top))])
+        .unwrap();
+    let mut anas = log.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+    anas.insert(vec![c1]).unwrap();
+    let (time, acts) = anas.take_stale(ana.public()).remove(0);
+    let r = anas.write(&ana, time, acts).unwrap();
+    log.insert(vec![s.clone()]).unwrap();
+    assert!(log.rejected().contains_key(&s.hash()), "s is stale");
+    (owner, ana, log, anas, s, r)
+}
+
+/// An entry after a stale entry (which no honest node writes) has no
+/// effect on any node: one that has the stale entry, one that dropped it,
+/// and one that started from the snapshot and never had it.
+#[test]
+fn an_entry_after_a_stale_one_has_no_effect_on_any_node() {
+    let (_, ana, log, anas, s, _) = stale_s();
+    let top = log.top();
+    let forged = Entry::sign(
+        Some(log.id()),
+        s.header.seq + 1,
+        Some(s.hash()),
+        vec![log.base().unwrap().checkpoint.hash()],
+        5,
+        &[create(top, "f", b"f")],
+        &ana,
+    );
+    let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+    let mut nodes = [log, anas, fresh.clone()];
+    for n in &mut nodes {
+        let _ = n.insert(vec![forged.clone()]);
+        assert!(n.matches_full_work_out());
+        assert!(
+            n.files().iter().all(|f| f.versions[0].name != "f"),
+            "f has no effect"
+        );
+        assert!(!n.has(forged.hash()) || n.rejected().contains_key(&forged.hash()));
+    }
+    let _ = fresh.insert(vec![forged]);
+    assert_eq!(nodes[0].digest(), nodes[2].digest());
+}
+
+/// A stale entry does not stand for its number: a node that has `s`, and
+/// gets nothing more from Ana, still gets `r`, which Ana wrote at the same
+/// number on top.
+#[test]
+fn an_entry_at_the_number_of_a_stale_one_still_comes() {
+    let (_, ana, mut log, anas, _, r) = stale_s();
+    let missing = anas.missing(&log.lengths());
+    assert!(missing.iter().any(|e| e.hash() == r.hash()), "r is sent");
+    log.insert(missing).unwrap();
+    assert!(log.has(r.hash()));
+    assert!(!log.rejected().contains_key(&r.hash()));
+    assert_eq!(log.digest(), anas.digest());
+    let _ = ana;
+}
+
+/// Ana writes `s` and then `t` before she has the checkpoint. A node that
+/// dropped `s` drops `t` too when it comes (it is stale as well), and then
+/// asks for neither again: nodes do not send them back and forth.
+#[test]
+fn an_entry_after_a_dropped_stale_one_is_dropped_too() {
+    let (owner, ana) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(&owner, 1, vec![give(&ana, &WRITE, node(top))])
+        .unwrap();
+    let mut anas = log.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let t = anas.write(&ana, 3, vec![create(top, "t", b"t")]).unwrap();
+    let mut other = log.clone();
+    let c1 = log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    other.insert(vec![s.clone()]).unwrap();
+    other.insert(vec![c1]).unwrap();
+    assert!(!other.has(s.hash()), "s is dropped");
+    let mut log = other;
+    log.insert(vec![t.clone()]).unwrap();
+    assert!(!log.has(t.hash()), "t is dropped");
+    assert_eq!(log.lacking(), std::collections::BTreeSet::new());
+    assert_eq!(
+        log.lengths_with_waiting().get(&ana.public()),
+        Some(&(t.header.seq + 1)),
+        "had: no need to ask for it again"
+    );
+    assert!(log.local_state().stale.iter().any(|d| d.0 == t.hash()));
 }

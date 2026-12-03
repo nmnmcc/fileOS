@@ -1525,23 +1525,21 @@ impl Inner {
         let Some(s) = self.node.space(space) else {
             return Ok(());
         };
-        // First what the node knows besides the entries (such as the stale
-        // entries a compaction dropped), so that after a crash it never
-        // takes one again and writes its acts two times.
+        // What the node knows besides the entries (such as the stale entries
+        // a compaction dropped, and the stale acts it put on top) goes in
+        // one write with the base and the entries, so that after a crash it
+        // never loses those acts or writes them two times.
         let local = s.local_state();
-        let same = self
+        let base = s.base().map(|b| b.checkpoint.hash());
+        let local_same = self
             .saved_local
             .get(&space)
             .map_or(local == fileos_dir::LocalState::default(), |l| *l == local);
-        if !same {
-            self.store.save_local_state(space, &local)?;
-            self.saved_local.insert(space, local);
-        }
-        let base = s.base().map(|b| b.checkpoint.hash());
         let saved = self.saved.entry(space).or_default();
-        if saved.1 != base {
+        if saved.1 != base || !local_same {
             self.store.save_space(&s)?;
             *saved = (s.iter().map(fileos_dir::Entry::hash).collect(), base);
+            self.saved_local.insert(space, local);
             return Ok(());
         }
         let new: Vec<fileos_dir::Entry> = s
@@ -1898,6 +1896,84 @@ mod tests {
         let names = settle_names(&files);
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
+    }
+
+    /// Entries of `author` that make a file named `name` and count.
+    fn copies(log: &fileos_dir::Log, author: PublicKey, name: &str) -> usize {
+        log.iter()
+            .filter(|e| e.header.author == author && !log.rejected().contains_key(&e.hash()))
+            .filter(|e| {
+                matches!(
+                    e.open().as_deref(),
+                    Ok([fileos_dir::Act::Create { name: n, .. }]) if n == name
+                )
+            })
+            .count()
+    }
+
+    /// The node writes `s` in a log of another owner while the owner makes
+    /// a checkpoint. It takes the checkpoint: `s` goes, and its acts are put
+    /// on top again. It starts again, and the owner sends `s` again: the
+    /// acts of `s` still count once.
+    #[test]
+    fn a_stale_write_is_not_written_again_after_the_node_starts_again() {
+        use fileos_dir::{Act, Effect, Msg, Resource};
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        let me = node.key();
+        let owner = SecretKey::from_seed(&[5; 32]);
+        let (mut log, _) = fileos_dir::Log::create(Principal::Key(owner.public()), &owner, 0, 1);
+        let top = log.top();
+        let give = Act::Give {
+            to: Principal::Key(me),
+            effect: Effect::Allow,
+            permissions: vec![
+                Permission::DataKeep,
+                Permission::FilesRead,
+                Permission::FilesCreate,
+            ],
+            on: Resource::Node(top),
+        };
+        log.write(&owner, 1, vec![give]).unwrap();
+        let id = log.id();
+        let mut inner = node.inner();
+        inner.node.insert(log.clone());
+        inner.save(id).unwrap();
+        drop(inner);
+        let create = Act::Create {
+            kind: fileos_dir::FileKind::File,
+            dir: top,
+            name: "s".into(),
+            content: fileos_dir::Content::of(b"s"),
+            key: None,
+        };
+        let s = {
+            let mut inner = node.inner();
+            let (entry, step) = inner.node.write(id, 2, vec![create]).unwrap();
+            inner.process(step, &node.shared.changed).unwrap();
+            entry
+        };
+        let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+        let receive = |node: &Node, entries: Vec<fileos_dir::Entry>| {
+            let mut inner = node.inner();
+            let Inner { node: n, store, .. } = &mut *inner;
+            let step = n.receive(owner.public(), Msg::Entries { log: id, entries }, store);
+            inner.process(step, &node.shared.changed).unwrap();
+        };
+        receive(&node, vec![c1.clone()]);
+        let inner = node.inner();
+        let l = inner.node.log(id).unwrap();
+        assert!(l.base().is_some() && !l.has(s.hash()), "s went");
+        assert_eq!(copies(l, me, "s"), 1, "put on top once");
+        drop(inner);
+        drop(node);
+        let node = Node::open(dir.path()).unwrap();
+        receive(&node, vec![s.clone(), c1]);
+        let inner = node.inner();
+        let l = inner.node.log(id).unwrap();
+        assert!(!l.has(s.hash()));
+        assert_eq!(copies(l, me, "s"), 1, "still once");
     }
 
     /// With a limit of one entry, a log is over the limit again just after

@@ -615,16 +615,29 @@ impl Log {
 
     /// Gives back what [`local_state`](Self::local_state) gave, after a
     /// restart: before the entries go in again.
-    pub fn set_local_state(&mut self, state: LocalState) {
-        if let Some(base) = self.base.as_mut() {
-            base.stale = state
-                .stale
-                .into_iter()
-                .map(|(h, author, seq, time)| (h, Dropped { author, seq, time }))
-                .collect();
+    ///
+    /// # Errors
+    ///
+    /// When it has dropped stale entries and this log has no base: only a
+    /// compaction drops them.
+    pub fn set_local_state(&mut self, state: LocalState) -> Result<(), Error> {
+        let none = state.stale.is_empty();
+        let stale = state
+            .stale
+            .into_iter()
+            .map(|(h, author, seq, time)| (h, Dropped { author, seq, time }));
+        match self.base.as_mut() {
+            Some(base) => base.stale = stale.collect(),
+            None if none => {}
+            None => {
+                return Err(Error::invalid(
+                    "dropped stale entries for a log with no base".into(),
+                ));
+            }
         }
         self.dropped = state.dropped;
         self.rebased = state.rebased.into_iter().collect();
+        Ok(())
     }
 
     /// For each author, the number of its entries here, with the base.
@@ -633,13 +646,16 @@ impl Log {
             .base()
             .map(|b| b.summary.logs.iter().map(|(k, _, s)| (*k, s + 1)).collect())
             .unwrap_or_default();
-        for k in self.known.values() {
-            let n = logs.entry(k.entry.header.author).or_insert(0);
-            *n = (*n).max(k.entry.header.seq + 1);
-        }
-        for d in self.base.iter().flat_map(|b| b.stale.values()) {
-            let n = logs.entry(d.author).or_insert(0);
-            *n = (*n).max(d.seq + 1);
+        // A stale entry does not stand for its number: its author's node
+        // writes another entry at that number on top, which peers must
+        // still send.
+        for (i, h) in self.state.order.iter().enumerate() {
+            if self.state.stale[i] {
+                continue;
+            }
+            let header = &self.known[h].entry.header;
+            let n = logs.entry(header.author).or_insert(0);
+            *n = (*n).max(header.seq + 1);
         }
         logs
     }
@@ -652,6 +668,30 @@ impl Log {
     /// in the past of the base here).
     pub fn lengths_with_waiting(&self) -> BTreeMap<PublicKey, u64> {
         let mut logs = self.lengths();
+        // Stale entries, here or dropped, count as had here: asking for them
+        // again gives nothing new.
+        let stale = self
+            .state
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.state.stale[*i])
+            .map(|(_, h)| {
+                (
+                    self.known[h].entry.header.author,
+                    self.known[h].entry.header.seq,
+                )
+            })
+            .chain(
+                self.base
+                    .iter()
+                    .flat_map(|b| b.stale.values())
+                    .map(|d| (d.author, d.seq)),
+            );
+        for (author, seq) in stale {
+            let n = logs.entry(author).or_insert(0);
+            *n = (*n).max(seq + 1);
+        }
         let waiting: BTreeSet<(PublicKey, u64)> = self
             .waiting
             .values()
@@ -787,10 +827,16 @@ impl Log {
         let mut added = Vec::new();
         while let Some(hash) = ready.pop_first() {
             let entry = self.waiting.remove(&hash).expect("a waiting entry");
-            match self.check_log(&entry) {
-                Ok(acts) => {
+            let taken = if self.drop_after_dropped(&entry) {
+                Ok(())
+            } else {
+                self.check_log(&entry).map(|acts| {
                     self.known.insert(hash, Known { entry, acts });
                     added.push(hash);
+                })
+            };
+            match taken {
+                Ok(()) => {
                     for c in children.remove(&hash).unwrap_or_default() {
                         if self
                             .waiting
@@ -828,6 +874,42 @@ impl Log {
         })
     }
 
+    /// Drops `entry`, as a compaction did, when it comes right after a
+    /// stale entry that a compaction dropped and after no entry here: then
+    /// it was made before its author had the checkpoint, at the same time
+    /// as it, so it is stale too. Its author's node puts its acts on top
+    /// again. Gives back true when it dropped it.
+    fn drop_after_dropped(&mut self, entry: &Entry) -> bool {
+        let h = &entry.header;
+        if !self.after_dropped(entry)
+            || h.parents().any(|p| self.known.contains_key(&p))
+            || self.check_chain(entry).is_err()
+            || !matches!(entry.open().as_deref(), Ok(acts) if !matches!(acts, [Act::Checkpoint { .. }]))
+        {
+            return false;
+        }
+        let Some(base) = self.base.as_mut() else {
+            return false;
+        };
+        base.stale.insert(
+            entry.hash(),
+            Dropped {
+                author: h.author,
+                seq: h.seq,
+                time: h.time,
+            },
+        );
+        true
+    }
+
+    /// Says if `entry` comes right after a stale entry that a compaction
+    /// dropped.
+    fn after_dropped(&self, entry: &Entry) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|b| entry.header.parents().any(|p| b.stale.contains_key(&p)))
+    }
+
     fn is_here(&self, hash: Hash) -> bool {
         self.known.contains_key(&hash)
             || self
@@ -861,6 +943,23 @@ impl Log {
 
     /// The checks that need the entries this one comes after.
     fn check_log(&self, entry: &Entry) -> Result<Vec<Act>, Error> {
+        self.check_chain(entry)?;
+        let acts = entry.open()?;
+        // An entry after a stale entry that a compaction dropped has no
+        // effect on any node (see `work_out`): it is not taken, so it is not
+        // sent on to nodes that would wait for that stale entry forever.
+        // As in step 2, a checkpoint is never stale.
+        if !matches!(acts.as_slice(), [Act::Checkpoint { .. }]) && self.after_dropped(entry) {
+            return Err(Error::invalid(
+                "an entry after one made at the same time as a checkpoint".into(),
+            ));
+        }
+        Ok(acts)
+    }
+
+    /// Checks that `entry` comes right after the entry before it by its
+    /// author.
+    fn check_chain(&self, entry: &Entry) -> Result<(), Error> {
         let h = &entry.header;
         if let Some(prev) = h.prev {
             let (author, seq) = match self.known.get(&prev) {
@@ -883,7 +982,7 @@ impl Log {
                 return Err(Error::invalid("an entry whose log is broken".into()));
             }
         }
-        entry.open()
+        Ok(())
     }
 
     /// Works out the state from the base and all entries again.
@@ -1054,6 +1153,28 @@ impl Log {
                     .iter()
                     .any(|&c| c != j && !state.past[c].has(j) && !state.past[j].has(c));
         }
+        // An entry after a stale one is stale too: an honest node never
+        // writes one (it writes after the entries that count), and a node
+        // that dropped the stale entry, or never had it, gives it no effect
+        // either. So every node gives it no effect. As in step 2, a
+        // checkpoint is never stale.
+        let mut after_stale = vec![false; n];
+        for j in 0..n {
+            let k = &self.known[&state.order[j]];
+            if self.is_checkpoint(&state, j) {
+                continue;
+            }
+            after_stale[j] = self.after_dropped(&k.entry)
+                || k.entry.header.parents().any(|p| {
+                    state
+                        .place
+                        .get(&p)
+                        .is_some_and(|&i| state.stale[i] || after_stale[i])
+                });
+        }
+        for j in 0..n {
+            state.stale[j] |= after_stale[j];
+        }
         // Step 3.
         let mut valid = vec![false; n];
         for i in 0..n {
@@ -1109,7 +1230,9 @@ impl Log {
                 past.add_parent(j, &self.state.past[j]);
             }
         }
-        if !past.is_all(n) {
+        // After every entry here, so also after the stale ones, if any: then
+        // it is stale too (see `work_out`).
+        if !past.is_all(n) || self.state.stale.contains(&true) || self.after_dropped(&k.entry) {
             return false;
         }
         let state = &mut self.state;
@@ -1330,13 +1453,13 @@ impl Log {
     /// and so have no effect, made ready to be written again on top, with
     /// the time they were first made. Each stale entry is given back once.
     pub fn take_stale(&mut self, author: PublicKey) -> Vec<(u64, Vec<Act>)> {
-        let mut out: Vec<(u64, Vec<Act>)> = Vec::new();
-        self.dropped.retain(|(who, time, acts)| {
-            if *who == author {
-                out.push((*time, acts.clone()));
-            }
-            *who != author
-        });
+        // Only this node takes stale acts, with its own key: the acts of
+        // other authors are never taken here, so they go now.
+        let mut out: Vec<(u64, Vec<Act>)> = std::mem::take(&mut self.dropped)
+            .into_iter()
+            .filter(|(who, _, _)| *who == author)
+            .map(|(_, time, acts)| (time, acts))
+            .collect();
         out.extend(
             self.stale_acts(|who| who == author)
                 .into_iter()
@@ -1509,7 +1632,10 @@ impl Log {
         if !matches!(compacted.take_in(after), (added, None) if added.len() == count) {
             return false;
         }
-        compacted.dropped = self.stale_acts(|_| true);
+        // Added to the acts not taken yet (from an earlier compaction).
+        compacted.dropped = std::mem::take(&mut self.dropped);
+        let more = self.stale_acts(|_| true);
+        compacted.dropped.extend(more);
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
         *self = compacted;
@@ -1551,7 +1677,10 @@ impl Log {
             }
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
-        // The stale entries dropped here stay dropped there.
+        // The stale entries dropped here stay dropped there, and what this
+        // node did about stale acts stays.
+        fresh.dropped = std::mem::take(&mut self.dropped);
+        fresh.rebased = std::mem::take(&mut self.rebased);
         if let (Some(mine), Some(theirs)) = (self.base.as_ref(), fresh.base.as_mut()) {
             theirs
                 .stale
@@ -1563,6 +1692,13 @@ impl Log {
         // time as the checkpoint, get in, stale, so what they say is not
         // lost.
         let _ = fresh.insert(ours);
+        // Each of those given back below is put on top once.
+        let given: Vec<Hash> = self
+            .known
+            .keys()
+            .filter(|h| !fresh.has(**h))
+            .copied()
+            .collect();
         // Our own entries that did not get in, or got in stale, were made at
         // the same time as the checkpoint: their acts go on top again.
         let mut out: Vec<(u64, Vec<Act>)> = self
@@ -1572,6 +1708,11 @@ impl Log {
                 k.entry.header.author == author
                     && !fresh.has(**h)
                     && !fresh.base_has(&k.entry)
+                    && !fresh.rebased.contains(*h)
+                    && !fresh
+                        .base
+                        .as_ref()
+                        .is_some_and(|b| b.stale.contains_key(*h))
                     && !has_move(&k.acts)
             })
             .map(|(_, k)| {
@@ -1581,6 +1722,7 @@ impl Log {
             .filter(|(_, acts): &(u64, Vec<Act>)| !acts.is_empty())
             .collect();
         out.extend(fresh.take_stale(author));
+        fresh.rebased.extend(given);
         *self = fresh;
         Ok(out)
     }

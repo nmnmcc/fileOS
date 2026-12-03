@@ -141,7 +141,7 @@ impl World {
                     Log::from_genesis(s.genesis().expect("the genesis")).expect("a good genesis")
                 };
                 // What the node saves of the log besides its entries.
-                log.set_local_state(s.local_state());
+                log.set_local_state(s.local_state()).expect("its own state");
                 log.insert(s.entries()).expect("good entries");
                 log
             })
@@ -707,8 +707,17 @@ impl World {
     }
 
     /// Delivers messages until there are none.
+    ///
+    /// # Panics
+    ///
+    /// When the messages do not stop (a million of them).
     pub fn run(&mut self) {
+        // Nodes that ask for and send the same entries again and again
+        // never stop: a test fails then, and does not hang.
+        let mut count = 0usize;
         while let Some((from, to, msg)) = self.queue.pop_front() {
+            count += 1;
+            assert!(count < 1_000_000, "the messages do not stop");
             let to = self.index(to);
             if !self.linked(from, to) {
                 continue;

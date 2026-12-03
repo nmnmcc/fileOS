@@ -294,26 +294,6 @@ impl Store {
         self.dir.join("spaces").join(format!("{space}.log"))
     }
 
-    fn local_state_path(&self, space: Hash) -> PathBuf {
-        self.dir.join("spaces").join(format!("{space}.local"))
-    }
-
-    /// Keeps what this node knows of a space besides its entries and
-    /// snapshot (see [`fileos_dir::LocalState`]). It is small: it ends with
-    /// the time the checkpoint keeps deleted files.
-    ///
-    /// # Errors
-    ///
-    /// When the file cannot be written.
-    pub fn save_local_state(
-        &self,
-        space: Hash,
-        state: &fileos_dir::LocalState,
-    ) -> Result<(), Error> {
-        let _lock = self.lock_logs()?;
-        write_atomic(&self.local_state_path(space), &encode(state))
-    }
-
     fn lock_logs(&self) -> Result<fs::File, Error> {
         let path = self.dir.join("spaces").join(".lock");
         let file = fs::OpenOptions::new()
@@ -370,7 +350,10 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces a space's snapshot and log in one write after compaction.
+    /// Replaces a space's snapshot, what this node knows of it besides its
+    /// entries ([`fileos_dir::LocalState`]), and its log, in one write: after
+    /// a compaction, or when that state changed. So after a crash they
+    /// always fit together.
     ///
     /// # Errors
     ///
@@ -380,6 +363,11 @@ impl Store {
         let mut out = Vec::from(LOG_HEADER);
         let base = space.base().map(encode).unwrap_or_default();
         push_frame(&mut out, &base)?;
+        let local = space.local_state();
+        if local != fileos_dir::LocalState::default() {
+            out.extend_from_slice(&LOG_HEADER);
+            push_frame(&mut out, &encode(&local))?;
+        }
         for entry in space.iter() {
             push_frame(&mut out, &encode(entry))?;
         }
@@ -405,7 +393,7 @@ impl Store {
         let mut spaces = Vec::new();
         for path in paths {
             let bytes = fs::read(&path).map_err(|e| io_error(&path, e))?;
-            let (base, entries) = read_log(&bytes).map_err(|e| e.context(path.display()))?;
+            let (base, local, entries) = read_log(&bytes).map_err(|e| e.context(path.display()))?;
             let mut entries = entries.into_iter();
             let mut space = if let Some(snapshot) = base {
                 Log::restore_local_snapshot(snapshot)?
@@ -416,10 +404,10 @@ impl Store {
             };
             // What this node knows besides the entries goes in first, so a
             // stale entry is never taken and written again.
-            let local = path.with_extension("local");
-            if let Ok(bytes) = fs::read(&local) {
-                let state = decode(&bytes).map_err(|e| e.context(local.display()))?;
-                space.set_local_state(state);
+            if let Some(local) = local {
+                space
+                    .set_local_state(local)
+                    .map_err(|e| e.context(path.display()))?;
             }
             space
                 .insert(entries.collect())
@@ -535,7 +523,8 @@ fn safe_name(name: &str) -> String {
 
 // A log that `save_space` wrote starts with this zero-length frame (no
 // entry has zero bytes), then a snapshot frame. A zero-length snapshot means
-// no base. A log that only `append_entries` wrote has no header: it starts
+// no base. Then, when the node knows more of the log than its entries (see
+// `fileos_dir::LocalState`), another zero-length frame and that state. A log that only `append_entries` wrote has no header: it starts
 // with the first entry of the space.
 const LOG_HEADER: [u8; 4] = [0; 4];
 
@@ -592,11 +581,20 @@ fn take_frame<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(frame)
 }
 
-fn read_log(bytes: &[u8]) -> Result<(Option<Snapshot>, Vec<Entry>), Error> {
+type ReadLog = (Option<Snapshot>, Option<fileos_dir::LocalState>, Vec<Entry>);
+
+fn read_log(bytes: &[u8]) -> Result<ReadLog, Error> {
     let mut tail = bytes;
+    let mut local = None;
     let base = if let Some(rest) = tail.strip_prefix(&LOG_HEADER) {
         tail = rest;
         let frame = take_frame(&mut tail).ok_or_else(|| Error::invalid("a cut snapshot".into()))?;
+        if let Some(rest) = tail.strip_prefix(&LOG_HEADER) {
+            tail = rest;
+            let state =
+                take_frame(&mut tail).ok_or_else(|| Error::invalid("a cut local state".into()))?;
+            local = Some(decode(state)?);
+        }
         if frame.is_empty() {
             None
         } else {
@@ -609,7 +607,7 @@ fn read_log(bytes: &[u8]) -> Result<(Option<Snapshot>, Vec<Entry>), Error> {
     while let Some(frame) = take_frame(&mut tail) {
         entries.push(decode(frame)?);
     }
-    Ok((base, entries))
+    Ok((base, local, entries))
 }
 
 #[cfg(unix)]
@@ -663,10 +661,9 @@ mod tests {
         }
     }
 
-    /// Ana writes `s` offline while the owner makes a checkpoint: on her
-    /// node, the checkpoint comes in and `s` (stale) goes. Gives the owner's
-    /// key, Ana's key, her log and `s`.
-    fn stale_history() -> (SecretKey, SecretKey, Log, fileos_dir::Entry) {
+    /// Ana writes `s` offline while the owner makes a checkpoint `c1`.
+    /// Gives Ana's key, her log before `c1` comes, `s` and `c1`.
+    fn stale_history() -> (SecretKey, Log, fileos_dir::Entry, fileos_dir::Entry) {
         let (owner, ana) = (
             SecretKey::from_seed(&[1; 32]),
             SecretKey::from_seed(&[2; 32]),
@@ -686,41 +683,68 @@ mod tests {
         let mut anas = log.clone();
         let s = anas.write(&ana, 2, vec![create(&anas, "s")]).unwrap();
         let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
-        anas.insert(vec![c1]).unwrap();
-        assert!(!anas.has(s.hash()), "s went with the compaction");
-        (owner, ana, anas, s)
+        (ana, anas, s, c1)
     }
 
     fn save_and_load(log: &Log) -> Log {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store.save_space(log).unwrap();
-        store
-            .save_local_state(log.id(), &log.local_state())
-            .unwrap();
         let again = Store::open(dir.path()).unwrap();
         again.load_spaces().unwrap().remove(0)
     }
 
+    /// How many entries of `author` make a file named `s`: the acts of `s`
+    /// that count, one time each.
+    fn copies(log: &Log, author: fileos_core::PublicKey) -> usize {
+        log.iter()
+            .filter(|e| e.header.author == author)
+            .filter(|e| !log.rejected().contains_key(&e.hash()))
+            .filter(
+                |e| matches!(e.open().as_deref(), Ok([Act::Create { name, .. }]) if name == "s"),
+            )
+            .count()
+    }
+
+    /// The node takes `c1`: `s` goes with the compaction and its acts are
+    /// put on top again (`r`), then it saves. A crash can come before that
+    /// save or after it, as it is one write. In both cases the acts of `s`
+    /// count once in the end, also when a peer sends `s` and `c1` again.
     #[test]
     fn a_stale_entry_is_not_written_again_after_a_restart() {
-        let (_, ana, mut anas, s) = stale_history();
+        let (ana, before, s, c1) = stale_history();
+        let mut anas = before.clone();
+        anas.insert(vec![c1.clone()]).unwrap();
+        assert!(!anas.has(s.hash()), "s went with the compaction");
         let acts = anas.take_stale(ana.public());
         assert_eq!(acts.len(), 1);
         let (time, acts) = acts.into_iter().next().unwrap();
         anas.write(&ana, time, acts).unwrap();
-        // The node starts again, and a peer sends `s` again.
-        let mut loaded = save_and_load(&anas);
-        assert_eq!(loaded.local_state(), anas.local_state());
-        let _ = loaded.insert(vec![s.clone()]);
-        assert!(!loaded.has(s.hash()));
-        assert_eq!(loaded.take_stale(ana.public()), Vec::new());
-        assert_eq!(loaded.digest(), anas.digest());
+        assert_eq!(copies(&anas, ana.public()), 1);
+        // A crash after the save: the peer sends `s` again.
+        let mut after = save_and_load(&anas);
+        assert_eq!(after.local_state(), anas.local_state());
+        let _ = after.insert(vec![s.clone(), c1.clone()]);
+        assert!(!after.has(s.hash()));
+        assert_eq!(after.take_stale(ana.public()), Vec::new());
+        assert_eq!(after.digest(), anas.digest());
+        // A crash before it: the node has `s` and not `c1` or `r` (which it
+        // saves before it sends anything). `c1` comes again.
+        let mut old = save_and_load(&before);
+        let _ = old.insert(vec![c1, s.clone()]);
+        let again = old.take_stale(ana.public());
+        assert_eq!(again.len(), 1, "the acts of s, once");
+        let (time, acts) = again.into_iter().next().unwrap();
+        old.write(&ana, time, acts).unwrap();
+        let _ = old.insert(vec![s]);
+        assert_eq!(old.take_stale(ana.public()), Vec::new());
+        assert_eq!(copies(&old, ana.public()), 1);
     }
 
     #[test]
     fn stale_acts_not_put_on_top_yet_are_kept_over_a_restart() {
-        let (_, ana, anas, _) = stale_history();
+        let (ana, mut anas, _, c1) = stale_history();
+        anas.insert(vec![c1]).unwrap();
         // The node stops before it puts the acts of `s` on top, and no peer
         // sends `s` again.
         let mut loaded = save_and_load(&anas);

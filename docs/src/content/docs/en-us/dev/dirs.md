@@ -883,18 +883,30 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   never fails because of them. Their acts that were not put on top again
   yet are given to the node first. Only their hashes stay, for as long as
   the checkpoint keeps deleted files, so that one a peer sends again is not
-  taken (and not written again), and entries after it can come in. A node
-  keeps them on disk next to the log (they are of this node only, not in
-  the signed summary), with the stale entries it put on top already and
-  the acts it did not put on top yet (`LocalState`), so after a restart it
-  still writes no act two times. The
+  taken (and not written again). A node keeps them in the file of the log,
+  written in one step with the base and the entries (they are of this node
+  only, not in the signed summary), with the stale entries it put on top
+  already and the acts it did not put on top yet (`LocalState`): so after
+  a crash it never loses those acts and never writes them two times. An
+  entry after a stale entry (an honest node never writes one, and it is not
+  a checkpoint) has no effect on any node: one that has the stale entry
+  takes it as stale, and one that dropped the stale entry does not take it,
+  so it does not send it on to nodes that never had the stale entry. When
+  it comes after no entry from the checkpoint on, its author made it
+  before it had the checkpoint: it is stale too, and that node keeps its
+  hash with the dropped ones, so it does not ask for it again. A stale entry does not stand for its number in what a
+  node says it has, so peers still send the entry its author wrote at that
+  number on top; it only counts when the node decides to ask for more. The
   summary does not count stale entries in the last entry of each author,
   as the check of the checkpoint does not. `Log::compact` changes nothing
   on a log that is already at its newest checkpoint; it is there for logs
   saved before. Tests:
   `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
   `a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order`,
-  `a_stale_entry_does_not_stop_later_compactions`.
+  `a_stale_entry_does_not_stop_later_compactions`,
+  `an_entry_after_a_stale_one_has_no_effect_on_any_node`,
+  `an_entry_at_the_number_of_a_stale_one_still_comes`,
+  `an_entry_after_a_dropped_stale_one_is_dropped_too`.
 - **After compaction.** A checkpoint keeps the moves out of the log in its
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
   as long as it keeps deleted files. It also keeps the `Again` marks of entries
