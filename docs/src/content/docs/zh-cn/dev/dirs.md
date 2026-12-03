@@ -422,7 +422,7 @@ Again {
 - **给出者不变。** 拆分时，每个被接管的授权保留它在 `O` 中的给出者；写 `Adopt` 的所有者为此担保。授权只给出给出者仍然有的东西，所以给出者自己的授权也一起进来；收回 Bob 被接管的授权，也会收回 Bob 给 Carol 的，和在 `O` 中一样。
 - 拆分接管子树上和 `x` 上面的目录上正在生效的授权（后者放到 `x` 上）。它也带来这些授权提到的**组**，ID 不变，连同组的所有者和让人成为成员的授权，所以成员保留访问权；在 `N` 中把成员移出组，就收回他的访问。
 - 移动只接管移走的东西上的授权。给出者是 `Adopt` 的作者，因为在 `N` 中没有别人为它们担保。所以**如果移动会带走作者在 `N` 中不能重新给出的授权，移动会被拒绝**，错误信息说明去找能在那里给出访问权的人，或者所有者。移动还要求它的授权提到的每个组已经在 `N` 中。这样不会有授权在没有任何提示的情况下丢失。这只是对诚实节点的规则：`N` 看不到 `O` 中节点上有哪些授权，所以手工写的 `Adopt` 可以不带授权。这不给移动者任何新的能力：能移动节点的人也能复制它再删除它。
-- 拆分还带来它的授权和组提到的身份（作为给出者、被给予者或所有者）的 **`Vouch` 和 `Unvouch` 动作**。担保能证明自己（证书由 DID 日志中的密钥签名），所以给身份的授权和由身份给出的授权在 `N` 中立刻生效，不用等该身份的节点出现。测试：`a_split_shows_the_identities_of_its_grants_so_they_work_at_once`。
+- 拆分还带来它的授权和组提到的身份（作为给出者、被给予者或所有者）的 **`Vouch` 和 `Unvouch` 动作**。担保能证明自己（证书由 DID 日志中的密钥签名），所以给身份的授权和由身份给出的授权在 `N` 中立刻生效，不用等该身份的节点出现。`Unvouch` 用同一条目中 `Vouch` 给出的 DID 日志检查，所以被撤销的节点不会让拆分失败。测试：`a_split_shows_the_identities_of_its_grants_so_they_work_at_once`、`a_split_brings_a_revoked_node_of_an_identity_its_grants_name`。
 - **为什么 `Moved` 带着 genesis：** 这样 `O` 的每个节点都能检查 `N` 的所有者相同，并且接管的是 `x`。`O` 中没有别的东西说明 `N` 是什么。
 
 **谁可以写这些动作：**
@@ -468,13 +468,13 @@ Again {
 - **移动的 `Adopt` 没有生效，而它的 `Moved` 生效了。** 这发生在它与检查点同时写，或者同时有一个相同 ID 的 `Adopt` 先到时。后者可能是假的：能写 `N`、能读 `O` 的 Eve 写一个 Ming 的文件的 `Adopt`，内容不同，并通过尝试不同的条目哈希得到更小的动作 ID。数据绝不能两棵树里都没有，所以移动者的节点按顺序做下面之一：
 
   1. 如果这些 ID 在 `N` 中是空的，用新的密钥重新写这个 `Adopt`。
-  2. 否则在 `N` 的同一个目录中写一个**新 ID 的副本**（`Id { entry: hash("fileOS copy", <第一个动作>, <旧 ID>), index: 0 }`）。
+  2. 否则在 `N` 的同一个目录中写一个**新 ID 的副本**。每个新 ID 是 `hash("fileOS copy", <随机种子>, <旧 ID>)`，每个副本用新的随机种子，所以在条目发出之前没有人能知道它，也没有人能抢先占用。
   3. 如果它不能在 `N` 中写（它的访问权同时被收回了），就把副本**写回 `O`**，放在节点原来所在的目录中（该目录不在时放在顶层目录）。
 
-  副本不带授权。会告诉这个人（`Event::MoveLost`）。每种做法最后都有一个指出落选条目的 `Again` 动作，所以只做一次，重启之后也是。如果 Ming 的节点在移动之前就知道假的 `Adopt`，移动会被拒绝，文件留在原处。测试：`a_move_whose_adopt_loses_to_a_false_one_is_not_lost`、`a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`、`a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`。
+  副本不带授权。会告诉这个人（`Event::MoveLost`）。每种做法最后都有一个指出落选条目的 `Again` 动作。只有这样的条目生效时才算做完：如果它输给了同时发生的事（比如收回了移动者的访问权），节点会在每次变化时再按顺序尝试，重启之后也是。如果 Ming 的节点在移动之前就知道假的 `Adopt`，移动会被拒绝，文件留在原处。测试：`a_move_whose_adopt_loses_to_a_false_one_is_not_lost`、`a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`、`a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`、`a_copy_that_loses_is_tried_again_another_way`。
 
 - **拆分输给了移进另一个所有者日志的移动。** Eve 在 Ming 拆分 `x` 的同时，把 `x` 移进她自己的日志，动作 ID 更小。落选的日志不能在 Eve 的日志中继续（顶层目录的 `Moved` 只能去所有者相同的日志）。所以它**仍是一个独立的日志**，保留它有的 `x` 的副本。Ming 的节点在 `O` 中写一个 `Again` 动作，说明它已经知道，并告诉这个人一次。测试：`a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`。
-- **压缩之后。** 检查点在摘要中保留移出日志的记录（`Summary::moves`：移走了什么、去了哪里、`Moved` 动作、时间），保留的时间和已删除文件一样长。所以与移动同时写、在 `O` 压缩之后才到的条目，在 `O` 中仍然不生效，它的作者的节点仍会在 `N` 中重新写它。接收快照的节点把快照所覆盖的自己的条目算作检查点的过去，所以在它们之后的条目能进来（作为过时条目），并被重新写。测试：`a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`、`a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`。
+- **压缩之后。** 检查点在摘要中保留移出日志的记录（`Summary::moves`：移走了什么、去了哪里、`Moved` 动作、时间），保留的时间和已删除文件一样长。所以与移动同时写、在 `O` 压缩之后才到的条目，在 `O` 中仍然不生效，它的作者的节点仍会在 `N` 中重新写它。在每个节点上，检查点覆盖的条目都在它的过去：压缩丢掉的条目，以及（签名检查之后）来到从快照开始的节点的条目。所以在它们之后、与检查点同时写的条目，在每个节点上都一样作为过时条目进来，并被重新写。测试：`a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`、`a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`、`an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`。
 - 带有拆分和日志之间移动的随机历史检查：逐步构建的状态就是从全部条目推出的状态，每个节点在每个日志上都与所有者一致，压缩过的节点与保存全部条目的副本有相同的位置、权限和指向其他日志的链接。
 
 **目前仍有的限制：**

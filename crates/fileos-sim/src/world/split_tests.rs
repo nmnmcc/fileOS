@@ -1520,9 +1520,16 @@ fn a_split_brings_a_revoked_node_of_an_identity_its_grants_name() {
             }],
         )
         .unwrap();
-    assert!(!world.log(ming, home).unwrap().is_node_of(world.key(aunt), did));
+    assert!(
+        !world
+            .log(ming, home)
+            .unwrap()
+            .is_node_of(world.key(aunt), did)
+    );
     // The split brings the vouches and the revocation, in one entry.
-    let (log, _) = world.share(ming, home, photos, world.who(dad), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, photos, world.who(dad), &READ)
+        .unwrap();
     let l = world.log(ming, log).unwrap();
     assert!(l.is_node_of(world.key(mom), did));
     assert!(!l.is_node_of(world.key(aunt), did));
@@ -1540,7 +1547,9 @@ fn a_copy_that_loses_is_tried_again_another_way() {
         world
             .give(ming, home, ana, &WRITE, Resource::Node(private))
             .unwrap();
-        world.give(ming, home, ana, &[DataKeep], all.clone()).unwrap();
+        world
+            .give(ming, home, ana, &[DataKeep], all.clone())
+            .unwrap();
         world.give(ming, home, eve, &READ, all).unwrap();
         let shared = world.mkdir(ming, home, "Shared").unwrap();
         let log = world.split(ming, home, shared).unwrap();
@@ -1560,15 +1569,25 @@ fn a_copy_that_loses_is_tried_again_another_way() {
         // Eve's false f wins over Ana's move; Ana's node writes a copy in
         // the shared dir, while Ming takes Ana's access there.
         world.wait(wait * 1000);
-        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+        world
+            .write(eve, log, false_adopt(&world, home, f, shared, ming))
+            .unwrap();
         world.move_to(ana, home, f, log, shared).unwrap();
         world.connect(ana, eve);
         let l = world.log(ana, log).unwrap();
-        if l.file(f).is_none_or(|x| x.versions[0].content != Content::of(b"false")) {
+        if l.file(f)
+            .is_none_or(|x| x.versions[0].content != Content::of(b"false"))
+        {
             continue;
         }
-        assert_eq!(world.read(ana, log, "f").len(), 1, "a copy in the shared dir");
-        world.write(ming, log, vec![Act::Take { grant: anas }]).unwrap();
+        assert_eq!(
+            world.read(ana, log, "f").len(),
+            1,
+            "a copy in the shared dir"
+        );
+        world
+            .write(ming, log, vec![Act::Take { grant: anas }])
+            .unwrap();
         world.connect(ming, ana);
         world.connect(ming, eve);
         // The copy had no effect: the data goes back where it was.

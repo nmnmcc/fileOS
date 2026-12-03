@@ -683,8 +683,11 @@ the keys of the epoch to the new recipients, as it does for any grant.
   that its grants and groups name (as givers, as the ones given to, or as
   owners). A vouch proves itself (the certificate is signed by the key in
   the DID log), so grants to and from an identity work in `N` at once, also
-  before a node of that identity comes by. Test:
-  `a_split_shows_the_identities_of_its_grants_so_they_work_at_once`.
+  before a node of that identity comes by. An `Unvouch` is checked with the
+  DID log that a `Vouch` in the same entry shows, so a revoked node does not
+  stop the split. Tests:
+  `a_split_shows_the_identities_of_its_grants_so_they_work_at_once`,
+  `a_split_brings_a_revoked_node_of_an_identity_its_grants_name`.
 - **Why `Moved` carries the genesis:** so that every node of `O` checks that
   `N` has the same owner and takes over `x`. Nothing else in `O` says what
   `N` is.
@@ -809,19 +812,24 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
 
   1. When the IDs are free in `N`, it writes the `Adopt` again, with new
      keys.
-  2. Else it writes a **copy with new IDs** in the same dir of `N`
-     (`Id { entry: hash("fileOS copy", <the first act>, <old ID>), index: 0 }`).
+  2. Else it writes a **copy with new IDs** in the same dir of `N`. Each
+     new ID is `hash("fileOS copy", <random seed>, <old ID>)`, with a new
+     random seed for each copy, so no one can know it before the entry is
+     out, and no one can take it first.
   3. When it may not write in `N` (its access went at the same time), it
      writes the copy **back in `O`**, in the dir the node was in (or the top
      dir, when that dir is gone).
 
   A copy brings no grants. The person is told (`Event::MoveLost`). Each ends
-  with an `Again` act that names the lost entry, so it is done once, also
-  after a restart. When Ming's node knew of the false `Adopt` before the
+  with an `Again` act that names the lost entry. It is done only when such
+  an entry takes effect: when it loses to something at the same time (such
+  as a take-back of the mover's access), the node tries the ways again, on
+  each change, also after a restart. When Ming's node knew of the false `Adopt` before the
   move, the move is refused and the file stays where it is. Tests:
   `a_move_whose_adopt_loses_to_a_false_one_is_not_lost`,
   `a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`,
-  `a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`.
+  `a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`,
+  `a_copy_that_loses_is_tried_again_another_way`.
 
 - **A split that loses to a move into a log of another owner.** Eve moves
   `x` into her own log at the same time as Ming splits it, with a lower act
@@ -834,12 +842,15 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
   as long as it keeps deleted files. So an entry made at the same time as a
   move, which comes after `O` was compacted, still has no effect in `O`, and
-  its author's node still writes it again in `N`. A node that takes a
-  snapshot keeps its own entries that the snapshot covers in the past of the
-  checkpoint, so an entry after them gets in, stale, and is written again.
-  Tests:
+  its author's node still writes it again in `N`. On every node, the
+  entries that a checkpoint covers are in its past: those a compaction
+  drops, and those that come to a node that started from the snapshot
+  (after their signatures are checked). So an entry after them, made at the
+  same time as the checkpoint, gets in, stale, on every node alike, and is
+  written again. Tests:
   `a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`,
-  `a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`.
+  `a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`,
+  `an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`.
 - Random histories with splits and moves between logs check that the state
   made step by step is the state worked out from all entries, that every
   node agrees with the owner on every log, and that a compacted node has the
