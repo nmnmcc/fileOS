@@ -131,7 +131,10 @@ pub enum Act {
     },
     /// Makes a file or a dir in the dir `dir`, which is in this log. The ID
     /// is the place of this act in the log. This act is also the first
-    /// place of the new file: its parent is `dir`.
+    /// place of the new file: its parent is `dir`. `dir` may also be a dir
+    /// that an earlier `Create` of the same entry makes, named
+    /// `Id::this_entry(index)` (the hash of the entry is not known before
+    /// it is signed), so a whole tree can be made in one entry.
     Create {
         kind: FileKind,
         dir: Id,
@@ -762,12 +765,18 @@ These rules are in step 3 of the check, as strong removal is. They use the
 - Of two `Moved` acts at the same time on sets of nodes that overlap, the one
   with the lowest act ID takes effect; the other has no effect. The same for
   two `Adopt` acts of one ID.
-- An `Adopt` that brings an ID whose `entry` is the hash of an entry of this
-  log has no effect: that ID belongs to the act there. This depends only on
-  the set of entries, not on the order they came in, and an entry can say
-  it was made at the same time as any other. The one case it allows is an
-  ID that a `Moved` of this log took out: it comes back. Test:
-  `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`.
+- An `Adopt` of an ID has no effect when a file or dir of the state has an
+  ID from the same entry: one that an act in the state made, or one that
+  the base keeps (live or in the trash). That ID belongs to the act that
+  made it. This depends only on the state, which is the same on every node
+  with the same entries, however each was compacted, and not on the order
+  the entries came in (an entry can say it was made at the same time as
+  any other). The one case it allows is an ID that a `Moved` of this log
+  took out: it comes back. An ID of a file that was dropped long ago can be
+  adopted, on every node alike: nothing in this log names it any more.
+  Tests: `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`,
+  `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
+  `a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`.
 - An entry at the same time as a `Moved` that takes effect, and that is about
   a node that moved (or a grant on one), has no effect in the old log. A
   link of the moved node in a dir that stays is not about it.
@@ -819,10 +828,11 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   1. When the IDs are free in `N`, it writes the `Adopt` again, with new
      keys.
   2. Else it writes a **copy** in the same dir of `N`, made of plain
-     `Create` acts: one entry for each depth (a `Create` names a dir that
-     is there), and one file for each newest version of a file. Each new ID
-     is the place of its own `Create`, so it belongs to that entry, and no
-     one can take it (see below).
+     `Create` acts in **one entry**, so all of it takes effect or none
+     (a `Create` names a dir made earlier in the entry by
+     `Id::this_entry`). A file with more than one newest version becomes
+     one file for each. Each new ID is the place of its own `Create`, so it
+     belongs to that entry, and no one can take it (see above).
   3. When it may not write in `N` (its access went at the same time), it
      writes the copy **back in `O`**, in the dir the node was in (or the top
      dir, when that dir is gone).
@@ -848,7 +858,9 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   `a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`.
 - **After compaction.** A checkpoint keeps the moves out of the log in its
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
-  as long as it keeps deleted files. So an entry made at the same time as a
+  as long as it keeps deleted files. It also keeps the `Again` marks of entries
+  that took effect (`Summary::again`) as long, so a node that starts again
+  after a compaction does not write a copy twice. So an entry made at the same time as a
   move, which comes after `O` was compacted, still has no effect in `O`, and
   its author's node still writes it again in `N`. On every node, the
   entries that a checkpoint covers are in its past: those a compaction
@@ -858,7 +870,8 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   written again. Tests:
   `a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`,
   `a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`,
-  `an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`.
+  `an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`,
+  `a_copy_of_a_dir_is_all_or_nothing_and_is_made_once_also_after_compaction`.
 - Random histories with splits and moves between logs check that the state
   made step by step is the state worked out from all entries, that every
   node agrees with the owner on every log, and that a compacted node has the
