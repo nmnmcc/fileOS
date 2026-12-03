@@ -38,7 +38,7 @@ anything on their devices**: they open fileos.app and it works.
 
 | fileOS promises                                                                                     | Left to people                                                                                              |
 | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Open fileos.app and it works: no app to get, no domain, certificate, port forwarding or VPN         | The admin puts fileOS on one always-on machine one time, as the authority                                   |
+| Open fileos.app and it works: nothing to get, no domain, certificate, port forwarding or VPN        | The admin puts fileOS on one always-on machine one time, as the authority                                   |
 | Everyone under one authority sees the same order; a write is final when the authority takes it      | When the authority is offline, writes wait for it                                                           |
 | Rules are exact: no cycles, no two names the same in a dir, a take-back works at once, quotas hold  | More servers give more uptime (see [The authority](#the-authority))                                         |
 | No write is lost without a word: it is taken, or it is refused with a reason and kept on the device | When two devices change one file at the same time, both versions stay, and a person picks                   |
@@ -62,7 +62,7 @@ anything on their devices**: they open fileos.app and it works.
   database. With no ordering node, the log of acts had to be the truth, so
   the design was built around logs. With an authority, it is built around
   files.
-- Clients and copies ask the authority for "changes under dir D after
+- Devices and copies ask the authority for "changes under dir D after
   number n". The authority has the full tree, so it does the filtering: it
   gives only what the asker may see. A node with only part of the tree no
   longer has to work out the tree by itself.
@@ -93,10 +93,23 @@ network splits and offline lines of writes).
 
 ## Access: open fileos.app
 
+:::note[Words]
+This page keeps three things apart:
+
+- **Apps** (or fileOS apps): WebAssembly apps that run on fileOS, such as
+  photos and chat.
+- **The fileOS client**: fileOS's own program for phones and computers.
+  It is not needed.
+- **Clients of outside services**: such as the phone programs of Immich
+  and Bitwarden.
+
+Other programs on a phone are called programs.
+:::
+
 ### What fileos.app is
 
-fileos.app is a static web page of the project (a PWA). In it is a fileOS
-client that runs in the browser: the portable crates built for WebAssembly.
+fileos.app is a static web page of the project (a PWA). In it is fileOS
+code that runs in the browser: the portable crates built for WebAssembly.
 It uses the browser's own WebRTC to connect to the authority at home.
 
 - **Data does not go through project servers.** The browser and the
@@ -108,9 +121,9 @@ It uses the browser's own WebRTC to connect to the authority at home.
   punch a hole through NAT). They move little data. Anyone can run their
   own.
 - **The page is a secure context** (HTTPS), so passkeys, Service Workers
-  and PWAs work. On a phone, add it to the home screen and it is like an
-  app.
-- It is only a client, not the home of the data. The browser may clear its
+  and PWAs work. On a phone, add it to the home screen and it is like a
+  program on the phone.
+- It is only a way in, not the home of the data. The browser may clear its
   storage at any time. That is no problem: the authority has everything.
 
 ### The order of ways to connect
@@ -126,7 +139,8 @@ Every step is a standard: ICE (RFC 8445), STUN (RFC 8489) and TURN (RFC
 8656). Browsers have them all. On nodes, str0m and our own STUN and TURN
 code do them (see [WebRTC first](#webrtc-first) below).
 
-A device with fileOS on it (another computer, for example) uses the same
+A device with a fileOS node or the fileOS client on it (another computer,
+for example) uses the same
 WebRTC to connect to the authority, and uses `<app>.localhost` on the
 device. This is a choice, not a need.
 
@@ -150,14 +164,14 @@ every outside service, has its own origin: `<app>.<family>.<app domain>`.
 ### fileos.app carries everything
 
 Every part of fileOS, with the full web pages of outside services, is used
-in fileos.app. **There is no VPN, and nobody has to get an app first.** The reasons are
+in fileos.app. **There is no VPN, and nobody has to get a program first.** The reasons are
 the rights a phone asks for, and what it is like to use:
 
-- A VPN needs a system right, with a warning that the app can see all your
+- A VPN needs a system right, with a warning that the program can see all your
   traffic. A phone runs only one VPN at a time, and many people already use
   one. It runs all the time and uses power. In mainland China, app stores
-  do not let VPN apps in.
-- Getting an app is a wall in itself: find it, put it on, update it, give
+  do not let VPN programs in.
+- Getting a program is a wall in itself: find it, put it on, update it, give
   it rights. A browser asks for no rights, and any device can open a link.
 
 **Nothing is rewritten.** Web proxies like
@@ -182,21 +196,21 @@ So every problem is solved at one end, with the pages as they are:
 - **Notifications** work with Web Push, also on iOS 16.4 and later for
   pages added to the home screen.
 
-### The fileOS app: what only it can do
+### The fileOS client: what only it can do
 
 fileos.app does nearly all the work, but there are things a web page
-cannot do. Our own **fileOS app** (for phones and computers) does them. It
-is not needed: with no app, everything else works the same; with the app,
-you get the things below. It uses the same Rust code as fileos.app (the
+cannot do. fileOS's own **fileOS client** (for phones and computers) does them. It
+is not needed: with no client, everything else works the same; with the
+client, you get the things below. It uses the same Rust code as fileos.app (the
 portable crates), and it is also a p2p reverse proxy. It **asks for no VPN
 right**, so app stores in mainland China can take it.
 
-| What a web page cannot do                 | How the fileOS app does it                                                                                                                                                                                                                                                     |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run in the background                     | Backs up photos and syncs offline files in the background. With fileos.app open, you can still upload, and share photos to it from the photo app                                                                                                                               |
-| The file manager of the system            | The Files app on iOS (File Provider) and the Storage Access Framework on Android (DocumentsProvider); on a computer, mounted as a disk                                                                                                                                         |
-| Native apps of outside services           | The app opens one port on `127.0.0.1` for every outside service, as a reverse proxy. The phone apps of Immich, Bitwarden and Jellyfin use it as their server address. It sends on only that one service, and does not take the traffic of the system                           |
-| WebSocket of outside services (if needed) | The web pages of outside services open in a WebView in the app. The WebView uses a proxy in the same process (`ProxyController` on Android, `WKWebsiteDataStore.proxyConfigurations` on iOS 17 and later), so WebSocket also goes home over WebRTC, with the pages as they are |
+| What a web page cannot do                 | How the fileOS client does it                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run in the background                     | Backs up photos and syncs offline files in the background. With fileos.app open, you can still upload, and share photos to it from the photo app                                                                                                                                         |
+| The file manager of the system            | Files on iOS (File Provider) and the Storage Access Framework on Android (DocumentsProvider); on a computer, mounted as a disk                                                                                                                                                           |
+| Clients of outside services               | The client opens one port on `127.0.0.1` for every outside service, as a reverse proxy. The phone clients of Immich, Bitwarden and Jellyfin use it as their server address. It sends on only that one service, and does not take the traffic of the system                               |
+| WebSocket of outside services (if needed) | The web pages of outside services open in a WebView in the fileOS client. The WebView uses a proxy in the same process (`ProxyController` on Android, `WKWebsiteDataStore.proxyConfigurations` on iOS 17 and later), so WebSocket also goes home over WebRTC, with the pages as they are |
 
 ### WebRTC first
 
@@ -239,13 +253,13 @@ requests, by name, to one fileOS app or one outside service. It never
 puts a device on the home network, never sends any IP packets or ports
 through, and never changes the routes or DNS of the system.
 
-|             | fileOS app                                        | Outside service                                                                                                                                        |
-| ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| What it is  | A WebAssembly component in a sandbox              | An HTTP service people run themselves, such as `http://127.0.0.1:2283`                                                                                 |
-| Access      | Its origin, through WebRTC to the authority       | The same, and the authority sends the request on to it                                                                                                 |
-| Sign-in     | The kernel signs in for it; it gets `FileOS-User` | With OIDC: fileOS is its OpenID provider. With no OIDC: the authority asks for a sign-in first, then says who it is in a request header (forward auth) |
-| Native apps | Not needed                                        | Not needed: its web pages run in fileos.app. On the home network, or when the authority can be reached straight, its native apps also work             |
-| Files       | fileOS files                                      | Later: give it a fileOS dir as a normal folder                                                                                                         |
+|            | fileOS app                                        | Outside service                                                                                                                                                      |
+| ---------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What it is | A WebAssembly component in a sandbox              | An HTTP service people run themselves, such as `http://127.0.0.1:2283`                                                                                               |
+| Access     | Its origin, through WebRTC to the authority       | The same, and the authority sends the request on to it                                                                                                               |
+| Sign-in    | The kernel signs in for it; it gets `FileOS-User` | With OIDC: fileOS is its OpenID provider. With no OIDC: the authority asks for a sign-in first, then says who it is in a request header (forward auth)               |
+| Clients    | Not needed                                        | Not needed: its web pages run in fileos.app. Its own clients also work on the home network, when the authority can be reached straight, or through the fileOS client |
+| Files      | fileOS files                                      | Later: give it a fileOS dir as a normal folder                                                                                                                       |
 
 This needs:
 
@@ -352,9 +366,9 @@ stolen disk.
    Vaultwarden, Home Assistant and others) work with no rewriting.
 8. **How fast WebAssembly is on home hardware**, for example to make small
    pictures.
-9. **The reverse proxy on iOS:** when another app is in front, iOS stops
-   the fileOS app, and the proxy on `127.0.0.1` may stop answering. Measure
-   how long it keeps working. If it does not, on iOS the native apps of
+9. **The reverse proxy on iOS:** when another program is in front, iOS
+   stops the fileOS client, and the proxy on `127.0.0.1` may stop answering. Measure
+   how long it keeps working. If it does not, on iOS the clients of
    outside services work only when the authority can be reached straight.
 
 ## Not decided yet
@@ -362,7 +376,7 @@ stolen disk.
 - WebSocket of outside services in fileos.app: a Service Worker does not
   see it, so `new WebSocket()` in a page connects to the app domain, not
   to home. A test is checking if one fixed small script can take it over
-  well. If not, it works only in the fileOS app.
+  well. If not, it works only in the fileOS client.
 - Who gives the data relay: will the project run one with limits?
 - The issuer URL for outside services, and how forward auth works.
 - How fileos.app on a new device knows which authority to connect to: the
@@ -382,13 +396,13 @@ stolen disk.
    come first, at the same time as step 2.
 4. **Accounts:** the admin, invites, passkeys, devices and sessions,
    groups, home dirs, quotas.
-5. **fileos.app:** the client in the browser and the web proxy.
+5. **fileos.app:** the web page and the proxy in it.
 6. **Services:** the front door for outside services, standard OIDC,
    forward auth.
 7. **Running it:** packages and system services, updates by themselves,
    backups and checks, warnings, export.
 8. **Files where people use them:** WebDAV (mounting and sync), then
    CalDAV/CardDAV and Bitwarden.
-9. **The fileOS app:** backup and sync in the background, the file manager
-   of the system, and the reverse proxy for native apps of outside
+9. **The fileOS client:** backup and sync in the background, the file
+   manager of the system, and the reverse proxy for clients of outside
    services.
