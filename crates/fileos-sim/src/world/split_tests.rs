@@ -639,3 +639,97 @@ fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
     );
     agree(&world, &[ming, ana, late], home);
 }
+
+/// How many entries of `node`'s log `log` have an act that `pick` takes.
+fn count(world: &World, node: usize, log: Hash, pick: impl Fn(&Act) -> bool) -> usize {
+    world
+        .log(node, log)
+        .unwrap()
+        .entries()
+        .iter()
+        .filter(|e| e.open().is_ok_and(|acts| acts.iter().any(&pick)))
+        .count()
+}
+
+#[test]
+fn a_write_at_the_same_time_as_a_split_is_written_again_once_also_after_a_restart() {
+    let mut world = World::default();
+    let (ming, ana, mom, bob) = (world.add(1), world.add(2), world.add(3), world.add(4));
+    let home = world.create(ming);
+    let x = world.mkdir(ming, home, "Photos").unwrap();
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &WRITE, all.clone()).unwrap();
+    world.connect(ming, ana);
+    world.follow(ana, home);
+    world.disconnect(ming, ana);
+    // Ming shares Photos while Ana, offline, writes in it.
+    let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
+    world.put(ana, home, "Photos/dog.jpg", b"dog").unwrap();
+    // Bob may read the old log from now on, not the new one: Ana gets the
+    // split from him, and cannot get the new log yet.
+    world.give(ming, home, bob, &READ, all).unwrap();
+    world.connect(ming, bob);
+    world.follow(bob, home);
+    world.disconnect(ming, bob);
+    world.connect(ana, bob);
+    assert!(world.log(ana, home).unwrap().moved(x).is_some());
+    assert!(world.log(ana, log).is_none());
+    // Ana's node stops before it can write it again, and starts again.
+    world.restart(ana);
+    world.connect(ming, ana);
+    let dog = |a: &Act| matches!(a, Act::Create { name, .. } if name == "dog.jpg");
+    assert_eq!(count(&world, ming, log, dog), 1);
+    assert_eq!(world.read(ming, log, "dog.jpg"), [b"dog".to_vec()]);
+    // Again, and again: never twice.
+    world.restart(ana);
+    world.connect(ming, ana);
+    world.restart(ming);
+    world.connect(ming, ana);
+    assert_eq!(count(&world, ming, log, dog), 1);
+    assert_eq!(count(&world, ana, log, dog), 1);
+    agree(&world, &[ming, ana], log);
+    agree(&world, &[ming, ana], home);
+}
+
+#[test]
+fn a_take_back_at_the_same_time_as_a_move_is_written_again_once_also_after_a_restart() {
+    let mut world = World::default();
+    let (ming, ana, mom, dad, bob) = (
+        world.add(1),
+        world.add(2),
+        world.add(3),
+        world.add(4),
+        world.add(5),
+    );
+    let home = world.create(ming);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &MANAGE, all.clone()).unwrap();
+    let shared = world.mkdir(ming, home, "Shared").unwrap();
+    let f = world.put(ming, home, "Private/f", b"f").unwrap();
+    let grant = world
+        .give(ming, home, dad, &[DataKeep, FilesRead], Resource::Node(f))
+        .unwrap();
+    world.connect(ming, ana);
+    world.follow(ana, home);
+    world.disconnect(ming, ana);
+    // Ana, offline, takes Dad's access back while Ming shares a dir and
+    // moves f into it.
+    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    world.move_to(ming, home, f, log, shared).unwrap();
+    world.take(ana, home, grant).unwrap();
+    world.give(ming, home, bob, &READ, all).unwrap();
+    world.connect(ming, bob);
+    world.follow(bob, home);
+    world.disconnect(ming, bob);
+    world.connect(ana, bob);
+    assert!(world.log(ana, log).is_none());
+    world.restart(ana);
+    world.connect(ming, ana);
+    let take = |a: &Act| matches!(a, Act::Take { .. });
+    assert_eq!(count(&world, ming, log, take), 1);
+    assert!(!world.log(ming, log).unwrap().may_read(world.who(dad), f));
+    world.restart(ana);
+    world.connect(ming, ana);
+    assert_eq!(count(&world, ming, log, take), 1);
+    agree(&world, &[ming, ana], log);
+}

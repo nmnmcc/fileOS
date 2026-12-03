@@ -303,9 +303,6 @@ pub struct Log {
     waiting: BTreeMap<Hash, Entry>,
     /// Stale entries of this node whose acts were already put on top again.
     rebased: BTreeSet<Hash>,
-    /// Entries of this node already given back by
-    /// [`unsettled`](Self::unsettled), each with the move it was given for.
-    settled: BTreeSet<(Hash, Id)>,
     /// The top dir: made by the first entry, or the dir it takes over.
     top: Id,
     state: State,
@@ -405,7 +402,6 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
-            settled: BTreeSet::new(),
             top,
             state: State::default(),
         };
@@ -456,7 +452,6 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
-            settled: BTreeSet::new(),
             top,
             state: State::default(),
         };
@@ -1289,7 +1284,6 @@ impl Log {
         }
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
-        std::mem::swap(&mut compacted.settled, &mut self.settled);
         *self = compacted;
         true
     }
@@ -1377,7 +1371,8 @@ impl Log {
             Act::Checkpoint { .. }
             | Act::Genesis { .. }
             | Act::Moved { .. }
-            | Act::Adopt { .. } => None,
+            | Act::Adopt { .. }
+            | Act::Again { .. } => None,
             Act::Change {
                 file,
                 name,
@@ -2443,6 +2438,7 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                     .or_default()
                     .push((at, FileKind::Dir));
             }
+            Act::Again { .. } => {}
             Act::Moved { node, to, genesis } => state.moves.push(Mov {
                 at,
                 act: id,

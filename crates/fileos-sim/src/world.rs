@@ -46,6 +46,9 @@ pub struct World {
     /// second; [`World::wait`] moves it on more.
     pub time: u64,
     links: BTreeSet<(usize, usize)>,
+    /// How many times a node was started again, so each start has its own
+    /// nonce.
+    restarts: u32,
     queue: VecDeque<(usize, PublicKey, Msg)>,
 }
 
@@ -109,6 +112,52 @@ impl World {
         self.apply(a, step);
         let step = self.nodes[b].node.connected(ka);
         self.apply(b, step);
+        self.run();
+    }
+
+    /// Stops a node and starts it again from what it keeps on disk: its
+    /// key, its recipient keys and its logs (made again from their entries
+    /// and base). Everything else it had in memory is gone. It is offline
+    /// after.
+    pub fn restart(&mut self, node: usize) {
+        let peers: Vec<usize> = (0..self.nodes.len())
+            .filter(|&other| other != node && self.linked(node, other))
+            .collect();
+        for other in peers {
+            self.disconnect(node, other);
+        }
+        let old = &self.nodes[node].node;
+        let logs: Vec<Log> = old
+            .logs()
+            .map(|s| {
+                let mut log = match s.base() {
+                    Some(base) => Log::from_snapshot(base.clone()).expect("a good base"),
+                    None => {
+                        let entries = s.entries();
+                        let genesis = entries
+                            .iter()
+                            .find(|e| e.hash() == s.id())
+                            .expect("the genesis")
+                            .clone();
+                        Log::from_genesis(&genesis).expect("a good genesis")
+                    }
+                };
+                log.insert(s.entries()).expect("good entries");
+                log
+            })
+            .collect();
+        let recipients = old.recipients();
+        self.restarts += 1;
+        let key = self.nodes[node].key.clone();
+        let mut fresh = Node::new(key, (u64::from(self.restarts) << 40) | node as u64);
+        fresh.set_recipients(recipients);
+        for log in logs {
+            fresh.insert(log);
+        }
+        self.nodes[node].node = fresh;
+        let time = self.tick();
+        let step = self.nodes[node].node.resume(time);
+        self.apply(node, step);
         self.run();
     }
 

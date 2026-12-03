@@ -8,7 +8,7 @@
 //! time has no effect there; its node writes it again in the new log (see
 //! [`Log::unsettled`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Hash, PublicKey};
 
@@ -61,6 +61,8 @@ pub enum Unsettled {
     /// a checkpoint, or the access of its author went at the same time.
     Lost {
         entry: Hash,
+        /// The `Moved` act.
+        act: Id,
         node: Id,
         to: Hash,
         split: bool,
@@ -285,34 +287,70 @@ impl Log {
         Some(Leave { nodes, grants })
     }
 
-    /// What a move between logs left unsettled for `author`, each once:
+    /// Says if this log has anything that moves between logs can leave
+    /// unsettled: a `Moved` or an `Adopt` act.
+    pub fn has_moves(&self) -> bool {
+        !self.state.moves.is_empty() || !self.state.adopts.is_empty()
+    }
+
+    /// The acts of `author` that were written again because of a move
+    /// between logs at the same time, or could not be, as `Again` acts of
+    /// `author` in this log say, with the IDs they have now. An ID written
+    /// again in this log maps to its new ID; others map to `None`.
+    pub fn written_again(&self, author: PublicKey) -> BTreeMap<Id, Option<Id>> {
+        let mut out = BTreeMap::new();
+        for (h, k) in &self.known {
+            if k.entry.header.author != author {
+                continue;
+            }
+            let Some(Act::Again { of, .. }) = k.acts.last() else {
+                continue;
+            };
+            let others = k.acts.len() - 1;
+            for (i, old) in of.iter().enumerate() {
+                let new = (others > 0).then_some(Id {
+                    entry: *h,
+                    index: i as u32,
+                });
+                let slot = out.entry(*old).or_insert(None);
+                if slot.is_none() {
+                    *slot = new;
+                }
+            }
+        }
+        out
+    }
+
+    /// What moves between logs left for `author` to do here, worked out
+    /// from the state of this log alone, so a node that starts again finds
+    /// it again:
     ///
-    /// - its own `Moved` and `Adopt` acts that have no effect;
-    /// - for each move with effect, its acts made at the same time that
-    ///   are about what moved: those that have no effect here go to the
-    ///   new log, with the take-backs (and, for a split, the grants) of
-    ///   access that reached what moved, which did not reach the `Adopt`;
-    /// - for a log that goes on in another log, all its acts here.
-    pub fn unsettled(&mut self, author: PublicKey) -> Vec<Unsettled> {
+    /// - its own `Moved` and `Adopt` acts that had no effect;
+    /// - for each move that counts, its own acts made at the same time
+    ///   (or all of them, when this log goes on in another): those about
+    ///   what moved go to the log it went to, the others with no effect
+    ///   are written again here.
+    ///
+    /// Acts that an `Again` act of `author` here names are left out. The
+    /// node checks the log they go to for its own `Again` acts too, and
+    /// does each thing so that doing it twice changes nothing.
+    pub fn unsettled(&self, author: PublicKey) -> Vec<Unsettled> {
         let mut out = Vec::new();
         let n = self.state.order.len();
         let view = self.now();
         let mine = |i: usize| self.known[&self.state.order[i]].entry.header.author == author;
-        let mut done = Vec::new();
+        let done = self.written_again(author);
         for i in (0..n).filter(|&i| mine(i) && !self.state.valid[i]) {
             let h = self.state.order[i];
             let k = &self.known[&h];
-            let mark = Id {
-                entry: h,
-                index: u32::MAX,
-            };
-            if self.settled.contains(&(h, mark)) {
-                continue;
-            }
-            for act in &k.acts {
+            for (index, act) in k.acts.iter().enumerate() {
                 match act {
                     Act::Moved { node, to, genesis } => out.push(Unsettled::Lost {
                         entry: h,
+                        act: Id {
+                            entry: h,
+                            index: index as u32,
+                        },
                         node: *node,
                         to: *to,
                         split: genesis.is_some(),
@@ -322,12 +360,18 @@ impl Log {
                         time: k.entry.header.time,
                         acts: k.acts.clone(),
                     }),
-                    _ => continue,
+                    _ => {}
                 }
-                done.push((h, mark));
             }
         }
-        for m in &self.state.moves {
+        // Each act once, for the first move it is given for. First the acts
+        // that go to another log, for any move; then the others, which are
+        // written again here.
+        let mut given: BTreeSet<Id> = BTreeSet::new();
+        for (pass, m) in [0, 1]
+            .into_iter()
+            .flat_map(|pass| self.state.moves.iter().map(move |m| (pass, m)))
+        {
             if !view.counts(m.at) {
                 continue;
             }
@@ -346,10 +390,6 @@ impl Log {
             let whole = m.node == self.top;
             for i in (0..n).filter(|&i| mine(i) && i != m.at && (whole || same_time(i))) {
                 let h = self.state.order[i];
-                if self.settled.contains(&(h, m.act)) {
-                    continue;
-                }
-                done.push((h, m.act));
                 let k = &self.known[&h];
                 let valid = self.state.valid[i];
                 let stale = self.state.stale[i];
@@ -360,6 +400,9 @@ impl Log {
                         entry: h,
                         index: index as u32,
                     };
+                    if done.contains_key(&id) || given.contains(&id) {
+                        continue;
+                    }
                     if whole {
                         if carried(act) {
                             there.push((id, act.clone()));
@@ -401,6 +444,12 @@ impl Log {
                         _ => {}
                     }
                 }
+                if pass == 0 {
+                    here.clear();
+                } else {
+                    there.clear();
+                }
+                given.extend(there.iter().chain(&here).map(|(id, _)| *id));
                 let time = k.entry.header.time;
                 if !there.is_empty() {
                     out.push(Unsettled::Carry {
@@ -424,7 +473,6 @@ impl Log {
                 }
             }
         }
-        self.settled.extend(done);
         out
     }
 }

@@ -1387,6 +1387,16 @@ impl View<'_> {
                 Act::Moved { node, to, genesis } => {
                     self.check_moved(who, acts, *node, *to, genesis.as_deref())?;
                 }
+                Act::Again { of, .. } => {
+                    // Alone, or last with one ID for each other act.
+                    let last = matches!(acts.last(), Some(Act::Again { .. }));
+                    let others = acts.len() - 1;
+                    if of.is_empty() || !last || (others > 0 && of.len() != others) {
+                        return Err(Error::invalid(
+                            "an `Again` act that does not name one act for each other act".into(),
+                        ));
+                    }
+                }
                 Act::Adopt {
                     from,
                     nodes,

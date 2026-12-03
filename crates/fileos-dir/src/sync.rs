@@ -31,7 +31,7 @@ use crate::crypto::{self, For, Key, Random, Recipient, Wrapped};
 use crate::entry::{
     Act, Content, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed,
 };
-use crate::log::{Keyring, Log, Snapshot, Unsettled, Version};
+use crate::log::{Keyring, Log, Snapshot, Version};
 
 /// What [`Node::seal`] gives: the content, the data key wrapped under each
 /// dir it can be wrapped under (none when the log is not encrypted), and
@@ -198,14 +198,10 @@ pub struct Node {
     /// newest last. Keys are sealed to the newest; the one before is kept
     /// until keys sealed to it are sealed again to the newest.
     recipients: Vec<(u64, Recipient)>,
-    /// What moves between logs left for this node to do, by (the log,
-    /// the key of this node it is for): kept until it can be done, such
-    /// as when the log to write in is not here yet.
-    pending: Vec<(Hash, SecretKey, Unsettled)>,
-    /// The IDs of files and dirs, and of grants, that this node wrote
-    /// again in another log: (the log they were in, the old ID) to the new
-    /// ID. So later acts about them go to the new ones.
-    carried: BTreeMap<(Hash, Id), Id>,
+    /// True while the node settles what moves between logs left, so the
+    /// entries it writes then do not start it again. What is left to do is
+    /// worked out from the logs each time; nothing else is kept.
+    settling: bool,
 }
 
 impl Node {
@@ -221,8 +217,7 @@ impl Node {
             shared: Vec::new(),
             random,
             rings: RefCell::new(BTreeMap::new()),
-            pending: Vec::new(),
-            carried: BTreeMap::new(),
+            settling: false,
             recipients: Vec::new(),
             key,
             logs: BTreeMap::new(),
@@ -549,7 +544,7 @@ impl Node {
     /// left (see [`moves`](crate::sync)).
     fn upkeep_at(&mut self, log: Hash, now: u64, step: &mut Step) {
         self.keep_keys(log, now, step);
-        self.settle(log, now, step);
+        self.settle(now, step);
     }
 
     fn keep_keys(&mut self, log: Hash, now: u64, step: &mut Step) {
@@ -839,6 +834,15 @@ impl Node {
 
     pub fn logs(&self) -> impl Iterator<Item = &Log> {
         self.logs.values()
+    }
+
+    /// Does what was left to do when the node stopped, after its logs
+    /// are back in place: what moves between logs left. It is worked out
+    /// from the logs, so nothing else needs to be kept. `time` is now.
+    pub fn resume(&mut self, time: u64) -> Step {
+        let mut step = Step::default();
+        self.settle(time, &mut step);
+        step
     }
 
     /// Puts a log that was kept on disk back in place.

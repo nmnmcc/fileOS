@@ -354,13 +354,41 @@ impl Node {
         Ok(acts)
     }
 
-    /// Settles what moves between logs left in `log`: follows the logs
-    /// that files and dirs went to (when this node could read them), takes
-    /// what is unsettled for each of its keys, and does what it can of all
-    /// that waits.
-    pub(super) fn settle(&mut self, log: Hash, time: u64, step: &mut Step) {
-        let Some(s) = self.logs.get(&log) else {
+    /// Settles what moves between logs left, in every log here that has
+    /// a move: follows the logs that files and dirs went to (when this
+    /// node could read them), and does what is unsettled for each of its
+    /// keys. What is left to do comes from the logs alone, and each thing
+    /// is marked done in the logs (with `Again` acts), so a node that stops
+    /// does it when it starts again, and never does it twice.
+    pub(super) fn settle(&mut self, time: u64, step: &mut Step) {
+        if self.settling {
             return;
+        }
+        self.settling = true;
+        // What one round writes can leave more to do, such as the acts of a
+        // log that now goes on in another.
+        for _ in 0..CHAIN_MAX {
+            let logs: Vec<Hash> = self
+                .logs
+                .values()
+                .filter(|s| s.has_moves())
+                .map(Log::id)
+                .collect();
+            let mut wrote = false;
+            for log in logs {
+                wrote |= self.settle_log(log, time, step);
+            }
+            if !wrote {
+                break;
+            }
+        }
+        self.settling = false;
+    }
+
+    /// Settles what moves left in `log`. Gives back true when it wrote.
+    fn settle_log(&mut self, log: Hash, time: u64, step: &mut Step) -> bool {
+        let Some(s) = self.logs.get(&log) else {
+            return false;
         };
         let mine = self.mine();
         let mut follow = Vec::new();
@@ -384,28 +412,20 @@ impl Node {
             let more = self.follow(to);
             step.out.extend(more.out);
         }
+        let mut wrote = false;
         for key in mine {
-            let items = self
-                .logs
-                .get_mut(&log)
-                .map(|s| s.unsettled(key.public()))
-                .unwrap_or_default();
-            self.pending
-                .extend(items.into_iter().map(|u| (log, key.clone(), u)));
-        }
-        if self.pending.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(&mut self.pending);
-        for (from, key, item) in pending {
-            if !self.settle_one(from, &key, &item, time, step) {
-                self.pending.push((from, key, item));
+            let Some(items) = self.logs.get(&log).map(|s| s.unsettled(key.public())) else {
+                break;
+            };
+            for item in items {
+                wrote |= self.settle_one(log, &key, &item, time, step);
             }
         }
+        wrote
     }
 
-    /// Does one unsettled thing. Gives back false when it must wait, for
-    /// a log that is not here yet.
+    /// Does one unsettled thing, if it can now. Gives back true when it
+    /// wrote.
     fn settle_one(
         &mut self,
         from: Hash,
@@ -416,15 +436,17 @@ impl Node {
     ) -> bool {
         match item {
             Unsettled::Lost {
-                node, to, split, ..
-            } => {
-                self.lost(from, key, *node, *to, *split, time, step);
-                true
-            }
-            Unsettled::Adopt { time: at, acts, .. } => {
-                self.adopt_again(from, key, *at, acts, step);
-                true
-            }
+                act,
+                node,
+                to,
+                split,
+                ..
+            } => self.lost(from, key, (*act, *node), *to, *split, time, step),
+            Unsettled::Adopt {
+                entry,
+                time: at,
+                acts,
+            } => self.adopt_again(from, key, *entry, *at, acts, step),
             Unsettled::Carry {
                 to,
                 time: at,
@@ -434,8 +456,10 @@ impl Node {
                 ..
             } => {
                 let Some(end) = self.end_of(*to) else {
-                    let more = self.follow(*to);
-                    step.out.extend(more.out);
+                    if !self.wanted.contains(to) {
+                        let more = self.follow(*to);
+                        step.out.extend(more.out);
+                    }
                     return false;
                 };
                 // Wait for what moved to be there: the `Adopt` of this
@@ -483,26 +507,29 @@ impl Node {
         &mut self,
         from: Hash,
         key: &SecretKey,
-        node: Id,
+        (moved, node): (Id, Id),
         to: Hash,
         split: bool,
         time: u64,
         step: &mut Step,
-    ) {
+    ) -> bool {
         let Some(s) = self.logs.get(&from) else {
-            return;
+            return false;
         };
         let went = s.moved(node);
         if went == Some(to) {
-            return;
+            return false;
         }
         let still = s.file(node).is_some();
-        step.events.push(Event::MoveLost { log: from, node });
-        if !self.logs.contains_key(&to) {
-            return;
-        }
+        let Some(t) = self.logs.get(&to) else {
+            return false;
+        };
         if split {
-            // The log that lost goes on where the dir is now.
+            // The log that lost goes on where the dir is now. Once it says
+            // so, there is nothing more to do.
+            if t.moved_to().is_some() {
+                return false;
+            }
             let winner = match went {
                 Some(w) => Some(w),
                 None if still => self.split(from, node, time).ok().map(|(w, more)| {
@@ -513,40 +540,45 @@ impl Node {
                 None => None,
             };
             let Some(winner) = winner else {
-                return;
+                return false;
             };
-            let t = &self.logs[&to];
-            if t.moved_to().is_none() {
-                let act = Act::Moved {
-                    node: t.top(),
-                    to: winner,
-                    genesis: None,
-                };
-                if let Ok(more) = self.write_inner(to, key, time, vec![act]) {
-                    step.out.extend(more.out);
-                    step.events.extend(more.events);
-                    // Its acts go on in the log that won.
-                    self.settle(to, time, step);
-                }
-            }
-            return;
+            let act = Act::Moved {
+                node: self.logs[&to].top(),
+                to: winner,
+                genesis: None,
+            };
+            let Ok(more) = self.write_inner(to, key, time, vec![act]) else {
+                return false;
+            };
+            step.out.extend(more.out);
+            step.events.extend(more.events);
+            step.events.push(Event::MoveLost { log: from, node });
+            return true;
         }
-        // A move: take its copy out of the tree in `to`, if it is there.
-        let t = &self.logs[&to];
-        if t.file(node).is_none() {
-            return;
+        // A move: take its copy out of the tree in `to`, once. The `Again`
+        // act says it was done, so links made later stay.
+        if t.written_again(key.public()).contains_key(&moved) || t.file(node).is_none() {
+            return false;
         }
-        let acts: Vec<Act> = t
+        let mut acts: Vec<Act> = t
             .linked_in(node)
             .into_iter()
             .map(|dir| Act::Unlink { dir, child: node })
             .collect();
-        if !acts.is_empty()
-            && let Ok(more) = self.write_inner(to, key, time, acts)
-        {
-            step.out.extend(more.out);
-            step.events.extend(more.events);
+        if acts.is_empty() {
+            return false;
         }
+        acts.push(Act::Again {
+            log: from,
+            of: vec![moved; acts.len()],
+        });
+        let Ok(more) = self.write_inner(to, key, time, acts) else {
+            return false;
+        };
+        step.out.extend(more.out);
+        step.events.extend(more.events);
+        step.events.push(Event::MoveLost { log: from, node });
+        true
     }
 
     /// An `Adopt` by this node in `log` had no effect (it was made at the
@@ -557,38 +589,54 @@ impl Node {
         &mut self,
         log: Hash,
         key: &SecretKey,
+        entry: Hash,
         time: u64,
         acts: &[Act],
         step: &mut Step,
-    ) {
+    ) -> bool {
         let Some(Act::Adopt { from, nodes, .. }) =
             acts.iter().find(|a| matches!(a, Act::Adopt { .. }))
         else {
-            return;
+            return false;
         };
         let Some(root) = nodes.first().map(|n| n.id) else {
-            return;
+            return false;
         };
         let Some(s) = self.logs.get(&log) else {
-            return;
+            return false;
         };
-        if s.file(root).is_some() {
-            return;
+        let of: Vec<Id> = (0..acts.len())
+            .map(|index| Id {
+                entry,
+                index: index as u32,
+            })
+            .collect();
+        if s.file(root).is_some() || s.written_again(key.public()).contains_key(&of[0]) {
+            return false;
         }
         if let Some(old) = self.logs.get(from)
             && old.moved(root) != Some(log)
         {
-            return;
+            return false;
         }
-        let Some(acts) = self.rekey_adopt(log, acts) else {
+        let Some(mut acts) = self.rekey_adopt(log, acts) else {
             step.events.push(Event::MoveLost { log, node: root });
-            return;
+            // Mark it done, so the person is told once.
+            let done = Act::Again { log, of };
+            if let Ok(more) = self.write_inner(log, key, time, vec![done]) {
+                step.out.extend(more.out);
+                return true;
+            }
+            return false;
         };
-        if let Ok(more) = self.write_inner(log, key, time, acts) {
-            step.out.extend(more.out);
-            step.events.extend(more.events);
-            step.events.push(Event::Again { log, entries: 1 });
-        }
+        acts.push(Act::Again { log, of });
+        let Ok(more) = self.write_inner(log, key, time, acts) else {
+            return false;
+        };
+        step.out.extend(more.out);
+        step.events.extend(more.events);
+        step.events.push(Event::Again { log, entries: 1 });
+        true
     }
 
     /// The acts of an `Adopt` (and its `Link`) with every key wrapped again
@@ -682,11 +730,16 @@ impl Node {
 
     /// Writes again, in the log `to`, acts of this node from `from` that
     /// were about files that went to `to` at the same time (or in a log
-    /// that went on in `to`). Keys are wrapped again under the keys of
-    /// `to`, and IDs that this node made again there are used in place of
-    /// the old ones. Acts that cannot be written there are left out; the
-    /// person is told. Gives back false, and writes nothing, while this
-    /// node lacks the keys of `to` that it needs.
+    /// that went on in `to`), or (for `to` the same as `from`) acts that
+    /// had no effect for another reason. Keys are wrapped again under the
+    /// keys of `to`, and IDs that this node made again there are used in
+    /// place of the old ones. Each entry ends with an `Again` act that
+    /// names the acts it writes again; then an `Again` act in `from` says
+    /// that all of them are done, also those that could not be written
+    /// there (they are left out, and the person is told). Acts that an
+    /// `Again` act in `to` names already are not written twice. Gives back
+    /// true when it wrote, and writes nothing while this node lacks the
+    /// keys of `to` that it needs.
     #[allow(
         clippy::too_many_arguments,
         reason = "each is a part of what was moved, and they come from one place"
@@ -701,65 +754,56 @@ impl Node {
         acts: &[(Id, Act)],
         step: &mut Step,
     ) -> bool {
+        let done = self.logs[&to].written_again(key.public());
         let mut out = Vec::new();
-        // (the place in `out`, the old ID) of each file, dir or grant that
-        // is made again.
-        let mut made: Vec<(usize, Id)> = Vec::new();
+        // The act that each act in `out` writes again.
+        let mut of = Vec::new();
         for (old, act) in acts {
-            if to == from {
-                out.push(act.clone());
+            if done.contains_key(old) {
                 continue;
             }
-            let Some(again) = self.translate(from, to, node, key, act) else {
+            if to == from {
+                out.push(act.clone());
+                of.push(*old);
+                continue;
+            }
+            let Some(again) = self.translate((from, &done), to, node, key, act) else {
                 return false;
             };
             for again in again {
-                if matches!(again, Act::Create { .. } | Act::Give { .. }) {
-                    made.push((out.len(), *old));
-                }
                 out.push(again);
+                of.push(*old);
             }
         }
-        if out.is_empty() {
-            return true;
-        }
-        // All in one entry; when that is not allowed, each act alone.
         let mut written = 0;
-        let mut ids = BTreeMap::new();
-        match self.write_entry(to, key, time, out.clone()) {
-            Ok((entry, more)) => {
-                written += 1;
-                step.out.extend(more.out);
-                for (i, old) in &made {
-                    ids.insert(
-                        *old,
-                        Id {
-                            entry: entry.hash(),
-                            index: *i as u32,
-                        },
-                    );
+        if !out.is_empty() {
+            // All in one entry; when that is not allowed, each act alone.
+            let mut all = out.clone();
+            all.push(Act::Again {
+                log: from,
+                of: of.clone(),
+            });
+            match self.write_entry(to, key, time, all) {
+                Ok((_, more)) => {
+                    written += 1;
+                    step.out.extend(more.out);
                 }
-            }
-            Err(_) => {
-                for (i, act) in out.into_iter().enumerate() {
-                    if let Ok((entry, more)) = self.write_entry(to, key, time, vec![act]) {
-                        written += 1;
-                        step.out.extend(more.out);
-                        if let Some((_, old)) = made.iter().find(|(j, _)| *j == i) {
-                            ids.insert(
-                                *old,
-                                Id {
-                                    entry: entry.hash(),
-                                    index: 0,
-                                },
-                            );
+                Err(_) => {
+                    for (act, old) in out.into_iter().zip(of) {
+                        let one = vec![
+                            act,
+                            Act::Again {
+                                log: from,
+                                of: vec![old],
+                            },
+                        ];
+                        if let Ok((_, more)) = self.write_entry(to, key, time, one) {
+                            written += 1;
+                            step.out.extend(more.out);
                         }
                     }
                 }
             }
-        }
-        for (old, new) in ids {
-            self.carried.insert((from, old), new);
         }
         if written > 0 {
             step.events.push(Event::Changed(to));
@@ -768,13 +812,21 @@ impl Node {
                 entries: written,
             });
         }
-        true
-    }
-
-    /// The ID in `to` of a file, dir or grant of `from`: the same, or the
-    /// one this node made again in `to`.
-    fn carried_id(&self, from: Hash, id: Id) -> Id {
-        self.carried.get(&(from, id)).copied().unwrap_or(id)
+        // Then `from` says that all of them are done.
+        let noted = self.logs[&from].written_again(key.public());
+        let left: Vec<Id> = acts
+            .iter()
+            .map(|(old, _)| *old)
+            .filter(|old| !noted.contains_key(old))
+            .collect();
+        if !left.is_empty() {
+            let note = Act::Again { log: to, of: left };
+            if let Ok((_, more)) = self.write_entry(from, key, time, vec![note]) {
+                step.out.extend(more.out);
+                written += 1;
+            }
+        }
+        written > 0
     }
 
     /// `act` of the log `from`, as it is written again in the log `to`:
@@ -782,7 +834,7 @@ impl Node {
     /// `None` while this node lacks a key of `to` that it needs.
     fn translate(
         &mut self,
-        from: Hash,
+        (from, done): (Hash, &BTreeMap<Id, Option<Id>>),
         to: Hash,
         node: Id,
         key: &SecretKey,
@@ -790,7 +842,7 @@ impl Node {
     ) -> Option<Vec<Act>> {
         let t = self.logs.get(&to)?;
         let here = |id: Id| t.file(id).is_some();
-        let map = |id: Id| self.carried_id(from, id);
+        let map = |id: Id| done.get(&id).copied().flatten().unwrap_or(id);
         match act {
             Act::Create {
                 kind,

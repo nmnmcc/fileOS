@@ -244,6 +244,9 @@ fn history(seed: u64, steps: usize) {
                 let log = logs[random.below(logs.len())];
                 world.compact(node, log);
             }
+            // A node stops and starts again from its logs: what moves left
+            // to do is found again.
+            12 if random.below(3) == 0 => world.restart(node),
             _ => world.wait(random.next() % 60_000),
         }
         // Logs that nodes made on their own (a split that lost goes on in

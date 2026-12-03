@@ -356,6 +356,17 @@ pub enum Act {
         /// The grants on them in the old log, given again here.
         grants: Vec<AdoptedGrant>,
     },
+    /// Says that acts of the author that had no effect, because of a move
+    /// between logs at the same time, were written again, so that no node
+    /// writes them again a second time (also after it starts again). It
+    /// changes nothing else, and anyone may write it.
+    ///
+    /// - With other acts in the entry, it comes last: the other acts write
+    ///   again the acts `of` of the log `log`, one for one (`of[i]` for act
+    ///   `i`; a take-back of a grant that came in twice is written twice).
+    /// - Alone in its entry: the acts `of` of this log were written again in
+    ///   the log `log`, or could not be.
+    Again { log: Hash, of: Vec<Id> },
     /// Gives a grant. Its ID is the place of this act.
     Give {
         to: Principal,
