@@ -88,7 +88,7 @@ fileos.app 是项目的一个静态网页（PWA）。里面是在浏览器中运
 
 ### 每个 App 一个 origin
 
-浏览器里的隔离靠 origin，所以每个 App，包括每个外部服务，都在单独的 origin 上：`<app>.<家庭>.<App 域名>`。
+浏览器里的隔离靠 origin，所以每个 App，包括每个外部服务，都在单独的 origin 上：`<app>--<家庭>.<App 域名>`。只用一级子域名，是因为一张 `*.<App 域名>` 的通配符证书就能覆盖所有家庭；证书机构不签发 `*.*.<域名>` 这样两级的通配符证书。
 
 - **App 的 origin 在另一个域名下**，这个域名登记在 Public Suffix List 中，就像 github.io 和 googleusercontent.com。这样在浏览器看来，每个家庭、每个 App 都是独立的站点。
 - **登录和 passkey 留在 fileos.app 上**（passkey 的 RP ID 是 fileos.app）。如果 App 在 fileos.app 的子域名下，任何 App 的页面都能以 fileos.app 的名义请求 passkey 签名，所以要用两个域名。权威还会检查每次 passkey 签名中的 origin，只接受 fileos.app 自己的。
@@ -211,6 +211,17 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 7. **网页代理：** Service Worker 经页面上的 WebRTC 连接转发请求；Cookie Store API 在各浏览器中的支持；常用外部服务（Immich、Jellyfin、Vaultwarden、Home Assistant 等）的网页不经改写能否正常工作。
 8. **WebAssembly 在家用硬件上的速度**，比如生成缩略图。
 9. **iOS 上的本机反向代理：** 别的应用在前台时，fileOS 客户端被系统挂起，`127.0.0.1` 上的代理可能不再回应。要测出它能工作多久；如果不行，iOS 上外部服务的客户端只在权威能被直接访问时可用。
+
+## 为开工先定下的
+
+下面是开工用的默认做法。负责人可以改；第 1、2 项要看验证的结果再最后定下。
+
+1. **DTLS：** TLS 仍然是 rustls 加 ring；WebRTC 中的 DTLS 用 str0m 的 dimpl。它用 RustCrypto，还是用 ring 做的后端，看验证 6 的编译时间再定。
+2. **App 的 origin：** `<app>--<家庭>.<App 域名>`（见上）。网页代理的验证结果出来后最后定下。
+3. **名字：** 文件名用 Unicode NFC；在同一目录中，大小写折叠后相同的名字被拒绝，或者按策略改名。这样在 macOS、Windows 和 WebDAV 上都不会出错。
+4. **账号的凭据在日志中：** passkey、应用密码和设备都是日志中的记录，所以换权威时它们跟着走。刷新令牌只是缓存。新设备和受邀的人还没有设备密钥，所以由权威为他们写记录，而不是由设备自己签名。
+5. **浏览器中的 WebAssembly：** 用普通的 `extern "C"` 接口，传 CBOR，不用 wasm-bindgen（为了编译时间，也不用过程宏）。
+6. **fileOS 客户端** 放在后面：前几批工作只依赖 fileos.app。
 
 ## 尚未决定
 

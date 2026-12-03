@@ -147,7 +147,9 @@ device. This is a choice, not a need.
 ### One origin for every app
 
 In the browser, the wall between sites is the origin. So every app, and
-every outside service, has its own origin: `<app>.<family>.<app domain>`.
+every outside service, has its own origin: `<app>--<family>.<app domain>`. It is one
+label, so one wildcard certificate for `*.<app domain>` covers every
+family; certificate authorities do not give wildcards two labels deep.
 
 - **App origins are under another domain**, which is in the Public Suffix
   List, like github.io and googleusercontent.com. Then the browser sees
@@ -370,6 +372,29 @@ stolen disk.
    stops the fileOS client, and the proxy on `127.0.0.1` may stop answering. Measure
    how long it keeps working. If it does not, on iOS the clients of
    outside services work only when the authority can be reached straight.
+
+## Decided for the start of the work
+
+These are the defaults the work starts with. The owner may change them;
+items 1 and 2 are made final after the tests.
+
+1. **DTLS:** TLS is still rustls with ring. DTLS in WebRTC uses dimpl,
+   from str0m. Whether it uses RustCrypto or a back end on ring is decided
+   from the build times of test 6.
+2. **App origins:** `<app>--<family>.<app domain>` (see above). Made final
+   after the test of the web proxy.
+3. **Names:** file names are in Unicode NFC. In one dir, a name that is the
+   same as another after case folding is refused, or renamed by a policy.
+   So nothing goes wrong on macOS, Windows or WebDAV.
+4. **Account credentials are in the journal:** passkeys, app passwords and
+   devices are records in the journal, so they go with a handover to a new
+   authority. Refresh tokens are only a cache. New devices and invited
+   people have no device key yet, so the authority writes their records;
+   the device does not sign them itself.
+5. **WebAssembly in the browser:** a plain `extern "C"` interface with
+   CBOR, and no wasm-bindgen (and, for build time, no procedural macros).
+6. **The fileOS client** comes later: the first waves of work need only
+   fileos.app.
 
 ## Not decided yet
 
