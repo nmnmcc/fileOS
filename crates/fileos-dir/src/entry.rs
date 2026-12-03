@@ -355,6 +355,11 @@ pub enum Act {
         nodes: Vec<Adopted>,
         /// The grants on them in the old log, given again here.
         grants: Vec<AdoptedGrant>,
+        /// For a split: the groups that the grants name, with the grants
+        /// that make their members, so the members keep their access.
+        /// Their IDs do not change. Empty for a move: the groups that its
+        /// grants name must be in this log already.
+        groups: Vec<AdoptedGroup>,
     },
     /// Says that acts of the author that had no effect, because of a move
     /// between logs at the same time, were written again, so that no node
@@ -448,12 +453,27 @@ pub struct AdoptedGrant {
     /// The ID of the grant in the old log, so that a take-back made there
     /// at the same time can be made here too.
     pub was: Id,
+    /// Who gave it in the old log. For a split, it is the giver here too:
+    /// the owner, who writes the `Adopt`, vouches for it. So a grant gives
+    /// only what its giver still has here, and taking back the grant of a
+    /// giver takes back what it gave on, as in the old log. For a move, it
+    /// must be the author of the `Adopt`: no one else is known to vouch.
+    pub giver: Principal,
     pub to: Principal,
     pub effect: Effect,
     pub permissions: Vec<Permission>,
-    /// The adopted node it is on: the node it was on, or the first node
-    /// when it was on a dir above it.
-    pub on: Id,
+    /// What it is on: an adopted node (the node it was on, or the first
+    /// node when it was on a dir above it), or an adopted group (a grant
+    /// that makes a member).
+    pub on: Resource,
+}
+
+/// A group that an [`Act::Adopt`] of a split brings, with the ID it has in
+/// the old log.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AdoptedGroup {
+    pub id: Id,
+    pub owner: Principal,
 }
 
 const HOUR: u64 = 60 * 60 * 1000;

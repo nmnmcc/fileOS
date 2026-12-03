@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Hash, PublicKey};
 
-use crate::entry::{Act, AdoptedGrant, Effect, FileKind, Id, Permission, Principal, Resource};
+use crate::entry::{Act, AdoptedGrant, AdoptedGroup, Effect, FileKind, Id, Permission, Principal, Resource};
 
 use super::{Log, Version, View};
 
@@ -50,6 +50,9 @@ pub struct Leaving {
 pub struct Leave {
     pub nodes: Vec<Leaving>,
     pub grants: Vec<AdoptedGrant>,
+    /// For a split: the groups that the grants name, and the groups those
+    /// name or are owned by.
+    pub groups: Vec<AdoptedGroup>,
 }
 
 /// Something of this node's in a log that a move between logs left
@@ -258,15 +261,21 @@ impl Log {
             todo.extend(below.into_iter().rev());
         }
         let above: BTreeSet<Id> = view.above(node);
+        let all = self.grants();
+        let adopt = |given: &crate::log::Given, on: Resource| AdoptedGrant {
+            was: given.id,
+            giver: given.giver,
+            to: given.to,
+            effect: given.effect,
+            permissions: given.permissions.clone(),
+            on,
+        };
         let mut grants = Vec::new();
-        for g in self.grants() {
+        for g in all.iter().filter(|g| g.in_effect) {
             let given = &g.given;
             let Resource::Node(on) = given.on else {
                 continue;
             };
-            if !g.in_effect || matches!(given.to, Principal::Group(_)) {
-                continue;
-            }
             let on = if set.contains(&on) {
                 on
             } else if split && above.contains(&on) {
@@ -274,17 +283,43 @@ impl Log {
             } else {
                 continue;
             };
-            grants.push(AdoptedGrant {
-                was: given.id,
-                to: given.to,
-                effect: given.effect,
-                permissions: given.permissions.clone(),
-                on,
-            });
+            grants.push(adopt(given, Resource::Node(on)));
+        }
+        // A split brings the groups that the grants name, with the grants
+        // that make their members: the groups they name, and the groups
+        // that own them, too.
+        let mut groups: Vec<AdoptedGroup> = Vec::new();
+        if split {
+            let named = |p: &Principal| match p {
+                Principal::Group(g) => Some(*g),
+                _ => None,
+            };
+            let mut todo: Vec<Id> = grants.iter().filter_map(|g| named(&g.to)).collect();
+            while let Some(id) = todo.pop() {
+                if groups.iter().any(|g| g.id == id) {
+                    continue;
+                }
+                let Some(owner) = view.group_owner(id) else {
+                    continue;
+                };
+                groups.push(AdoptedGroup { id, owner });
+                todo.extend(named(&owner));
+                for g in all.iter().filter(|g| g.in_effect) {
+                    if g.given.on == Resource::Group(id) {
+                        grants.push(adopt(&g.given, Resource::Group(id)));
+                        todo.extend(named(&g.given.to));
+                    }
+                }
+            }
+            groups.sort_by_key(|g| g.id);
         }
         // Denies first, so that one who reads the list sees them.
         grants.sort_by_key(|g| (g.effect != Effect::Deny, g.was));
-        Some(Leave { nodes, grants })
+        Some(Leave {
+            nodes,
+            grants,
+            groups,
+        })
     }
 
     /// Says if this log has anything that moves between logs can leave

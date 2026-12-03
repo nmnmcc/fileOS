@@ -96,6 +96,10 @@ pub enum Event {
     /// it brought into the other log was taken out again when this node
     /// could. The person is told, and can do it again.
     MoveLost { log: Hash, node: Id },
+    /// Acts of this node in the log `log` had no effect because `node`
+    /// went to a log of another owner at the same time, so they were not
+    /// written there. The person is told, and can do them again there.
+    NotCarried { log: Hash, node: Id },
     /// A newer address record of another node of this node's identity
     /// came, and that node is not connected.
     Addresses { node: PublicKey, addrs: Vec<String> },

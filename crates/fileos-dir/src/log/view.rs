@@ -236,6 +236,17 @@ impl View<'_> {
             .map(|(_, kind)| *kind)
     }
 
+    /// The kind `id` had here last, also when it went to another log since.
+    pub(super) fn known_kind(&self, id: Id) -> Option<FileKind> {
+        self.state
+            .kinds
+            .get(&id)?
+            .iter()
+            .rev()
+            .find(|(at, _)| self.counts(*at))
+            .map(|(_, kind)| *kind)
+    }
+
     /// Says if `id` is a dir of this log here, or was one before it went to
     /// another log: its old keys still open what was wrapped under them.
     pub(super) fn was_dir(&self, id: Id) -> bool {
@@ -653,7 +664,7 @@ impl View<'_> {
     }
 
     /// The owner of a group, if the group is there at this point.
-    fn group_owner(&self, group: Id) -> Option<Principal> {
+    pub(super) fn group_owner(&self, group: Id) -> Option<Principal> {
         self.state
             .groups
             .iter()
@@ -1119,16 +1130,29 @@ impl View<'_> {
         if self.kind(node).is_none() {
             return Err(Error::invalid(format!("{node} is not in this log")));
         }
-        let whole = self.target(&Resource::Node(self.log.top()));
         if node == self.log.top() {
-            // This log goes on in `to`: only for the owner, as a checkpoint.
-            if acts.len() != 1 || genesis.is_some() {
+            // This log goes on in `to`, as when it lost to another split of
+            // the same dir: only the owner may say so, alone in its entry,
+            // and `to` must be a log of the same owner that took over the
+            // same dir, as its first entry, held here, shows.
+            if acts.len() != 1 {
                 return Err(Error::invalid(
                     "a move of the top dir that is not alone in its entry".into(),
                 ));
             }
-            if !self.acts_for_owner(who) && !self.holds(who, Permission::DataCheckpoint, &whole) {
-                return denied("move this log to another log");
+            if !self.acts_for_owner(who) {
+                return denied("move this log to another log: only the owner may");
+            }
+            let Some(g) = genesis else {
+                return Err(Error::invalid(
+                    "a move of the top dir with no first entry of the log it goes to".into(),
+                ));
+            };
+            let (owner, top) = Log::genesis_of(g)?;
+            if g.hash() != to || owner != self.log.owner || top != node {
+                return Err(Error::invalid(format!(
+                    "the first entry of log {to} is not one of the same owner that took over {node}"
+                )));
             }
             return Ok(());
         }
@@ -1201,7 +1225,7 @@ impl View<'_> {
         acts: &[Act],
         from: Hash,
         nodes: &[crate::entry::Adopted],
-        grants: &[crate::entry::AdoptedGrant],
+        (grants, groups): (&[crate::entry::AdoptedGrant], &[crate::entry::AdoptedGroup]),
     ) -> Result<(), Error> {
         let bad = |why: String| Err(Error::invalid(why));
         if acts
@@ -1268,6 +1292,16 @@ impl View<'_> {
             })
             .collect();
         let root_dir = if root.id == top {
+            // Only into a log that took over its top dir from another log
+            // (a split), once, as a dir.
+            let split = top
+                != Id {
+                    entry: self.log.id,
+                    index: 0,
+                };
+            if !split || root.kind != FileKind::Dir {
+                return bad("the top dir of this log cannot come in".into());
+            }
             if !links.is_empty() || self.versions(top).next().is_some() {
                 return bad("the top dir of this log came in already".into());
             }
@@ -1292,9 +1326,17 @@ impl View<'_> {
             w.to == For::Node(id) && Some(w.dir) == dir && epochs.contains(&w.epoch)
         };
         for n in nodes {
+            // The top dir comes in only as the first node of a split.
+            if n.id == top && n.id != root.id {
+                return bad("the top dir of this log cannot come in under another dir".into());
+            }
             if n.id != top {
                 if self.kind(n.id).is_some() {
                     return bad(format!("{} is in this log already", n.id));
+                }
+                // One that comes back has the kind it had.
+                if self.known_kind(n.id).is_some_and(|k| k != n.kind) {
+                    return bad(format!("{} comes back as another kind", n.id));
                 }
                 // One that comes back: the links to it from before it left
                 // stop counting, so taking them away needs files.delete.
@@ -1349,9 +1391,63 @@ impl View<'_> {
                 ));
             }
         }
+        let split = root_dir.is_none();
+        if split {
+            // The groups that come in are new here, and their owners are
+            // here or come in too.
+            let ids: BTreeSet<Id> = groups.iter().map(|g| g.id).collect();
+            if ids.len() != groups.len() {
+                return bad("a group comes in twice".into());
+            }
+            for g in groups {
+                if self.group_owner(g.id).is_some() {
+                    return bad(format!("the group {} is in this log already", g.id));
+                }
+                if let Principal::Group(o) = g.owner
+                    && !ids.contains(&o)
+                    && self.group_owner(o).is_none()
+                {
+                    return bad(format!("the group {} has an owner that is not here", g.id));
+                }
+            }
+        } else if !groups.is_empty() {
+            return bad("only a split brings groups".into());
+        }
+        // A move gives the grants as its author: who moves must be able to
+        // give them again where it goes, so no grant is lost.
+        let place = root_dir.map(|d| self.target(&Resource::Node(d)));
         for g in grants {
-            if !kinds.contains_key(&g.on) || g.permissions.is_empty() {
+            let on_ok = match &g.on {
+                Resource::Node(id) => kinds.contains_key(id),
+                Resource::Group(id) => split && groups.iter().any(|x| x.id == *id),
+            };
+            if !on_ok || g.permissions.is_empty() {
                 return bad("a grant that is not on what comes in".into());
+            }
+            let Some(place) = &place else {
+                continue;
+            };
+            if let Principal::Group(to) = g.to
+                && self.group_owner(to).is_none()
+            {
+                return bad(format!(
+                    "this move would take a grant to the group {to}, which is not in the log it \
+                     goes to; ask the owner to share the dir instead"
+                ));
+            }
+            let can = g.giver == who
+                && self.holds(who, Permission::AccessGive, place)
+                && (g.effect == Effect::Deny
+                    || g.permissions.iter().all(|p| self.holds(who, *p, place)));
+            if !can {
+                let given: Vec<String> = g.permissions.iter().map(ToString::to_string).collect();
+                return Err(Error::denied(format!(
+                    "{who} may not move this: it would take a grant ({} to {}) that {who} \
+                     cannot give again where it goes; ask someone who can give access there, \
+                     or the owner",
+                    given.join(", "),
+                    g.to
+                )));
             }
         }
         Ok(())
@@ -1401,9 +1497,10 @@ impl View<'_> {
                     from,
                     nodes,
                     grants,
+                    groups,
                     ..
                 } => {
-                    self.check_adopt(who, acts, *from, nodes, grants)?;
+                    self.check_adopt(who, acts, *from, nodes, (grants, groups))?;
                 }
                 Act::Create {
                     kind,

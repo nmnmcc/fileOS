@@ -386,6 +386,14 @@ impl Log {
         }
     }
 
+    /// The first entry of this log.
+    pub fn genesis(&self) -> Option<&Entry> {
+        self.known
+            .get(&self.id)
+            .map(|k| &k.entry)
+            .or_else(|| self.base().map(|b| &b.genesis))
+    }
+
     /// Starts a log from its first entry, as a node that follows it does.
     ///
     /// # Errors
@@ -2448,7 +2456,15 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                 causal: BTreeSet::new(),
                 valid: BTreeSet::new(),
             }),
-            Act::Adopt { nodes, grants, .. } => {
+            Act::Adopt {
+                nodes,
+                grants,
+                groups,
+                ..
+            } => {
+                for g in groups {
+                    state.groups.push((at, g.id, g.owner));
+                }
                 for n in nodes {
                     state.kinds.entry(n.id).or_default().push((at, n.kind));
                     if let [dir] = n.dirs.as_slice() {
@@ -2468,16 +2484,17 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                 state
                     .adopts
                     .push((at, id, nodes.iter().map(|n| n.id).collect()));
-                // The grants of a split are given by the owner, who alone
-                // may write it; those of a move by its author, so they
-                // give only what the author has.
+                // The grants of a split have the givers they had: the owner,
+                // who alone may write it, vouches for them. Those of a move
+                // are given by its author, so they give only what the
+                // author has.
                 let split = nodes.first().is_some_and(|n| n.id == log.0);
-                let giver = if split {
-                    log.1
-                } else {
-                    Principal::Key(k.entry.header.author)
-                };
                 for (n, g) in grants.iter().enumerate() {
+                    let giver = if split {
+                        g.giver
+                    } else {
+                        Principal::Key(k.entry.header.author)
+                    };
                     state.gives.push(Giv {
                         at,
                         given: Given {
@@ -2486,7 +2503,7 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                             to: g.to,
                             effect: g.effect,
                             permissions: g.permissions.clone(),
-                            on: Resource::Node(g.on),
+                            on: g.on.clone(),
                         },
                     });
                 }

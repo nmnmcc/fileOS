@@ -336,11 +336,20 @@ impl Node {
                 keys: wraps,
             });
         }
+        // The grants of a move are given by its author: only they vouch
+        // for them here.
+        let mut grants = leave.grants.clone();
+        if dir.is_some() {
+            for g in &mut grants {
+                g.giver = Principal::Key(self.key.public());
+            }
+        }
         let mut acts = vec![Act::Adopt {
             from,
             moved,
             nodes,
-            grants: leave.grants.clone(),
+            grants,
+            groups: leave.groups.clone(),
         }];
         if let Some(dir) = dir {
             acts.push(Act::Link {
@@ -465,6 +474,12 @@ impl Node {
                 // Wait for what moved to be there: the `Adopt` of this
                 // move, or the top dir of the log it went on in.
                 let t = &self.logs[&end];
+                // Never into a log of another owner: what this node wrote
+                // there would go to people it was not for. It stays out;
+                // the person is told.
+                if self.logs.get(&from).is_some_and(|s| s.owner() != t.owner()) {
+                    return self.not_carried(from, end, *node, key, acts, *at, step);
+                }
                 let whole = self.logs.get(&from).is_some_and(|s| s.top() == *node);
                 let there = if end == from {
                     true
@@ -479,6 +494,33 @@ impl Node {
                 self.carry(from, end, *node, key, *at, acts, step)
             }
         }
+    }
+
+    /// Acts of this node that had no effect in `from` because of a move to
+    /// `to`, a log of another owner: they are not written there. `from`
+    /// says so (an `Again` act alone), and the person is told once.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a part of what was moved, and they come from one place"
+    )]
+    fn not_carried(
+        &mut self,
+        from: Hash,
+        to: Hash,
+        node: Id,
+        key: &SecretKey,
+        acts: &[(Id, Act)],
+        time: u64,
+        step: &mut Step,
+    ) -> bool {
+        let of: Vec<Id> = acts.iter().map(|(id, _)| *id).collect();
+        let note = Act::Again { log: to, of };
+        let Ok((_, more)) = self.write_entry(from, key, time, vec![note]) else {
+            return false;
+        };
+        step.out.extend(more.out);
+        step.events.push(Event::NotCarried { log: from, node });
+        true
     }
 
     /// The log that `log` goes on in, after every log that went on in
@@ -542,10 +584,15 @@ impl Node {
             let Some(winner) = winner else {
                 return false;
             };
+            // The log that won is one of the same owner that took over the
+            // same dir; its first entry shows it.
+            let Some(genesis) = self.logs.get(&winner).and_then(|w| w.genesis()).cloned() else {
+                return false;
+            };
             let act = Act::Moved {
                 node: self.logs[&to].top(),
                 to: winner,
-                genesis: None,
+                genesis: Some(Box::new(genesis)),
             };
             let Ok(more) = self.write_inner(to, key, time, vec![act]) else {
                 return false;
@@ -663,6 +710,7 @@ impl Node {
                 moved,
                 nodes,
                 grants,
+                groups,
             } = act
             else {
                 out.push(act.clone());
@@ -723,6 +771,7 @@ impl Node {
                 moved: *moved,
                 nodes,
                 grants: grants.clone(),
+                groups: groups.clone(),
             });
         }
         Some(out)

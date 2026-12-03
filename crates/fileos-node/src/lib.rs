@@ -1640,6 +1640,13 @@ impl Inner {
                          {space} were written again on top"
                     ));
                 }
+                Event::NotCarried { log: space, node } => {
+                    tracing::info!(name: "node.space.not_carried", %space, %node, "acts were not written again in a space of another owner");
+                    self.log(format!(
+                        "what you did in {node} in space {space} at the same time as it moved to a \
+                         space of another owner had no effect; do it again there"
+                    ));
+                }
                 Event::MoveLost { log: space, node } => {
                     tracing::info!(name: "node.space.move_lost", %space, %node, "a move to another space had no effect");
                     self.log(format!(

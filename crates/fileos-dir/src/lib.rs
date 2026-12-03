@@ -29,7 +29,7 @@ pub mod work;
 
 #[doc(inline)]
 pub use entry::{
-    Act, Adopted, AdoptedGrant, Content, Effect, Entry, FileKind, Head, Header, Id, KeyRef,
+    Act, Adopted, AdoptedGrant, AdoptedGroup, Content, Effect, Entry, FileKind, Head, Header, Id, KeyRef,
     NAME_MAX, Permission, Principal, Resource, Retention, Sealed, good_name,
 };
 #[doc(inline)]
