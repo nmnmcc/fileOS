@@ -25,6 +25,9 @@ pub(super) enum Target {
     Group(Id),
 }
 
+/// The most acts that one `Again` act may name.
+const AGAIN_MAX: usize = 1024;
+
 impl std::fmt::Display for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -110,6 +113,9 @@ impl View<'_> {
         self.away.get_or_init(|| {
             let mut out: BTreeMap<Id, Vec<(usize, Hash)>> = BTreeMap::new();
             for (id, to) in &self.state.away {
+                out.entry(*id).or_default().push((BASE, *to));
+            }
+            for (id, to, ..) in &self.state.base_moves {
                 out.entry(*id).or_default().push((BASE, *to));
             }
             for m in &self.state.moves {
@@ -765,6 +771,30 @@ impl View<'_> {
         }
         moved.sort();
         moved.dedup();
+        let mut moves: Vec<(Id, Hash, Id, Id, u64)> = self
+            .state
+            .base_moves
+            .iter()
+            .copied()
+            .filter(|m| retention.keeps_deleted(m.4, time))
+            .collect();
+        for m in &self.state.moves {
+            if !self.counts(m.at) {
+                continue;
+            }
+            let at = self.log.known[&self.state.order[m.at]].entry.header.time;
+            if !retention.keeps_deleted(at, time) {
+                continue;
+            }
+            let set = if self.causal.is_some() {
+                &m.valid
+            } else {
+                &m.causal
+            };
+            moves.extend(set.iter().map(|id| (*id, m.to, m.act, m.node, at)));
+        }
+        moves.sort();
+        moves.dedup();
         let unlinked: Vec<(Id, u64)> = self
             .unlinked()
             .into_iter()
@@ -913,6 +943,7 @@ impl View<'_> {
             refs,
             outside,
             moved,
+            moves,
             unlinked,
             grants,
             groups,
@@ -1104,6 +1135,26 @@ impl View<'_> {
     /// Says if `who` acts for the owner of the log.
     fn acts_for_owner(&self, who: Principal) -> bool {
         self.acts_as(who, self.log.owner, 0)
+    }
+
+    /// Says if `who` may write anything in this log: it acts for the owner,
+    /// or a grant that counts gives it a permission to write.
+    fn may_write(&self, who: Principal) -> bool {
+        const WRITE: [Permission; 5] = [
+            Permission::FilesCreate,
+            Permission::FilesChange,
+            Permission::FilesDelete,
+            Permission::AccessGive,
+            Permission::AccessTake,
+        ];
+        self.acts_for_owner(who)
+            || self.state.gives.iter().any(|g| {
+                self.gives_count(g)
+                    && !self.taken(g.given.id)
+                    && g.given.effect == Effect::Allow
+                    && g.given.permissions.iter().any(|p| WRITE.contains(p))
+                    && self.acts_as(who, g.given.to, 0)
+            })
     }
 
     /// Says why a `Moved` act is not allowed here, if it is not.
@@ -1491,6 +1542,30 @@ impl View<'_> {
                         return Err(Error::invalid(
                             "an `Again` act that does not name one act for each other act".into(),
                         ));
+                    }
+                    if of.len() > AGAIN_MAX {
+                        return Err(Error::invalid(format!(
+                            "an `Again` act that names more than {AGAIN_MAX} acts"
+                        )));
+                    }
+                    // Only for acts of its own author, and only by one who
+                    // may write here.
+                    let names_here = others == 0
+                        || matches!(act, Act::Again { log, .. } if *log == self.log.id);
+                    if names_here
+                        && of.iter().any(|id| {
+                            self.log
+                                .known
+                                .get(&id.entry)
+                                .is_none_or(|k| k.entry.header.author != author)
+                        })
+                    {
+                        return Err(Error::invalid(
+                            "an `Again` act that names acts of another author".into(),
+                        ));
+                    }
+                    if !self.may_write(who) {
+                        return Err(Error::denied(format!("{who} may not write in this log")));
                     }
                 }
                 Act::Adopt {

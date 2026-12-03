@@ -982,3 +982,132 @@ fn a_move_that_would_take_grants_its_author_cannot_give_again_is_refused() {
     world.move_to(ming, home, f, log, shared).unwrap();
     assert!(world.log(ming, log).unwrap().may_read(world.who(dad), f));
 }
+
+#[test]
+fn a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted() {
+    let mut world = World::default();
+    let (ming, ana, mom) = (world.add(1), world.add(2), world.add(3));
+    let home = world.create(ming);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &WRITE, all).unwrap();
+    let shared = world.mkdir(ming, home, "Shared").unwrap();
+    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let f = world.put(ming, home, "Private/f", b"f").unwrap();
+    world.connect(ming, ana);
+    world.follow(ana, home);
+    world.follow(ana, log);
+    world.disconnect(ming, ana);
+    // Ana changes f offline while Ming moves it, makes a checkpoint and
+    // compacts: the entries of the move are gone from the old log.
+    world.change(ana, home, f, "f", Some(b"f by Ana")).unwrap();
+    world.move_to(ming, home, f, log, shared).unwrap();
+    world.checkpoint(ming, home).unwrap();
+    assert!(world.compact(ming, home));
+    world.connect(ming, ana);
+    agree(&world, &[ming, ana], home);
+    agree(&world, &[ming, ana], log);
+    assert_eq!(world.read(ming, log, "f"), [b"f by Ana".to_vec()]);
+    let changes = |a: &Act| matches!(a, Act::Change { file, .. } if *file == f);
+    assert_eq!(count(&world, ming, log, changes), 1);
+}
+
+/// Ming's identity with two devices that both act for it, and a log of it
+/// with `Photos/cat.jpg`: (laptop, phone, the log, Photos).
+fn two_devices(world: &mut World) -> (usize, usize, Hash, Id) {
+    let (laptop, phone) = (world.add(1), world.add(2));
+    let rotation = SecretKey::from_seed(&[50; 32]);
+    let signing = SecretKey::from_seed(&[51; 32]);
+    let state = fileos_id::State {
+        rotation_keys: vec![fileos_id::did_key(rotation.public())],
+        verification_methods: [(
+            fileos_id::SIGNING_METHOD.to_string(),
+            fileos_id::did_key(signing.public()),
+        )]
+        .into(),
+        ..fileos_id::State::default()
+    };
+    let genesis = fileos_id::Op::genesis(state, &rotation).unwrap();
+    let did = genesis.did();
+    let ops = vec![fileos_core::Bytes(genesis.to_bytes())];
+    for node in [laptop, phone] {
+        let cert = fileos_id::NodeCert::sign(&did, &signing, world.key(node));
+        world
+            .set_identity(node, ops.clone(), fileos_core::Bytes(cert.to_bytes()))
+            .unwrap();
+    }
+    let home = world.create_owned(laptop, Principal::Identity(genesis.hash()));
+    let x = world.mkdir(laptop, home, "Photos").unwrap();
+    world.put(laptop, home, "Photos/cat.jpg", b"cat").unwrap();
+    world.connect(laptop, phone);
+    world.follow(phone, home);
+    world.disconnect(laptop, phone);
+    (laptop, phone, home, x)
+}
+
+/// A log that goes on in another (its top dir moved) is compacted; a write
+/// made in it at the same time comes after. Its author's node, which takes
+/// the snapshot, still finds it to write again in the log it goes on in.
+#[test]
+fn a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction() {
+    let owner = SecretKey::from_seed(&[1; 32]);
+    let dad = SecretKey::from_seed(&[4; 32]);
+    let key = |k: &SecretKey| Principal::Key(k.public());
+    let x = Id {
+        entry: Hash::of(b"Photos"),
+        index: 0,
+    };
+    let (mut lost, _) = Log::create_split(key(&owner), &owner, 1, 1, x);
+    let (_, winner) = Log::create_split(key(&owner), &owner, 1, 2, x);
+    lost.write(
+        &owner,
+        2,
+        vec![Act::Give {
+            to: key(&dad),
+            effect: Effect::Allow,
+            permissions: WRITE.to_vec(),
+            on: Resource::Node(x),
+        }],
+    )
+    .unwrap();
+    // Dad writes while the owner says the log goes on in the winner, and
+    // makes a checkpoint, and compacts.
+    let mut dads = lost.clone();
+    let write = dads
+        .write(
+            &dad,
+            3,
+            vec![Act::Create {
+                kind: FileKind::File,
+                dir: x,
+                name: "dad.txt".into(),
+                content: Content::of(b"dad"),
+                key: None,
+            }],
+        )
+        .unwrap();
+    lost.write(
+        &owner,
+        4,
+        vec![Act::Moved {
+            node: x,
+            to: winner.hash(),
+            genesis: Some(Box::new(winner.clone())),
+        }],
+    )
+    .unwrap();
+    assert_eq!(lost.moved_to(), Some(winner.hash()));
+    lost.checkpoint(&owner, 5, Retention::default()).unwrap();
+    assert!(lost.compact());
+    // Dad's node takes the snapshot: his write comes after it, stale.
+    dads.adopt(lost.base().unwrap().clone(), dad.public()).unwrap();
+    assert!(dads.base().is_some());
+    let items = dads.unsettled(dad.public());
+    assert!(
+        items.iter().any(|u| matches!(
+            u,
+            fileos_dir::Unsettled::Carry { to, acts, .. }
+                if *to == winner.hash() && acts.iter().any(|(id, _)| id.entry == write.hash())
+        )),
+        "{items:?}"
+    );
+}

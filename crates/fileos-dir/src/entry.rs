@@ -440,6 +440,10 @@ pub struct Head {
     pub version: Id,
     pub name: String,
     pub content: Content,
+    /// Who wrote it, and when, as the old log says. Only a split (which
+    /// the owner writes) keeps them: in a move, the new log cannot check
+    /// them, so the version counts as written by the author of the
+    /// `Adopt`, at its time, and these are only a note.
     pub author: PublicKey,
     pub time: u64,
     /// For a file with encrypted content: its data key, wrapped under the

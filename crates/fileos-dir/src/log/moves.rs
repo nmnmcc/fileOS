@@ -327,7 +327,9 @@ impl Log {
     /// Says if this log has anything that moves between logs can leave
     /// unsettled: a `Moved` or an `Adopt` act.
     pub fn has_moves(&self) -> bool {
-        !self.state.moves.is_empty() || !self.state.adopts.is_empty()
+        !self.state.moves.is_empty()
+            || !self.state.adopts.is_empty()
+            || !self.state.base_moves.is_empty()
     }
 
     /// The acts of `author` that were written again because of a move
@@ -506,6 +508,47 @@ impl Log {
                         moved: m.act,
                         time,
                         acts: here,
+                    });
+                }
+            }
+        }
+        // Moves from before the base: the entries are gone, so every own
+        // entry with no effect that is about what they took goes there
+        // (such an entry was made at the same time as the checkpoint).
+        let mut base: BTreeMap<Id, (Hash, Id, BTreeSet<Id>)> = BTreeMap::new();
+        for (id, to, act, node, _) in &self.state.base_moves {
+            base.entry(*act)
+                .or_insert_with(|| (*to, *node, BTreeSet::new()))
+                .2
+                .insert(*id);
+        }
+        for (act_id, (to, node, ids)) in &base {
+            let whole = *node == self.top;
+            for i in (0..n).filter(|&i| mine(i) && !self.state.valid[i]) {
+                let h = self.state.order[i];
+                let k = &self.known[&h];
+                let mut there = Vec::new();
+                for (index, act) in k.acts.iter().enumerate() {
+                    let id = Id {
+                        entry: h,
+                        index: index as u32,
+                    };
+                    if done.contains_key(&id) || given.contains(&id) || !carried(act) {
+                        continue;
+                    }
+                    if whole || view.act_touches(act, *node, ids).is_some() {
+                        there.push((id, act.clone()));
+                    }
+                }
+                given.extend(there.iter().map(|(id, _)| *id));
+                if !there.is_empty() {
+                    out.push(Unsettled::Carry {
+                        entry: h,
+                        to: *to,
+                        node: *node,
+                        moved: *act_id,
+                        time: k.entry.header.time,
+                        acts: there,
                     });
                 }
             }

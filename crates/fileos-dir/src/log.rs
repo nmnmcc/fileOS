@@ -227,6 +227,8 @@ struct State {
     /// From the base: files and dirs that went to another log, and links
     /// still name.
     away: BTreeMap<Id, Hash>,
+    /// From the base: the moves out of this log (see `Summary::moves`).
+    base_moves: Vec<(Id, Hash, Id, Id, u64)>,
     links: Vec<Lnk>,
     /// Places in `links`, by child.
     by_child: BTreeMap<Id, Vec<usize>>,
@@ -829,6 +831,9 @@ impl Log {
                 .away
                 .extend(base.snapshot.summary.moved.iter().copied());
             state
+                .base_moves
+                .extend(base.snapshot.summary.moves.iter().copied());
+            state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
             for (id, owner) in &base.snapshot.summary.groups {
@@ -1326,6 +1331,17 @@ impl Log {
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
         let ours: Vec<Entry> = self.known.values().map(|k| k.entry.clone()).collect();
+        // Entries here that the checkpoint covers are in its past: entries
+        // that come after them (made at the same time as the checkpoint)
+        // get in, stale, so what they were about is not lost.
+        let covered: Vec<Hash> = ours
+            .iter()
+            .filter(|e| fresh.base_has(e))
+            .map(Entry::hash)
+            .collect();
+        if let Some(base) = fresh.base.as_mut() {
+            base.gone.extend(covered);
+        }
         let _ = fresh.insert(ours);
         // Our own entries that did not get in, or got in stale, were made at
         // the same time as the checkpoint: their acts go on top again.
@@ -2433,7 +2449,7 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
     let h = state.order[at];
     let first = state.versions.len();
     for (index, act) in k.acts.iter().enumerate() {
-        state.versions.extend(versions_of(&k.entry, index, act, at));
+        state.versions.extend(versions_of(&k.entry, index, act, (at, log.0)));
         let id = Id {
             entry: h,
             index: index as u32,
@@ -2614,8 +2630,13 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
 }
 
 /// The versions that `act` makes.
-fn versions_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Vec<Ver> {
+/// In the `Adopt` of a move, every version counts as written by the
+/// author of the entry, at its time: this log cannot check the old one, so
+/// the author and time that the act says are only a note in it. In the
+/// `Adopt` of a split (into the top dir `top`), the owner vouches for them.
+fn versions_of(entry: &Entry, index: usize, act: &Act, (at, top): (usize, Id)) -> Vec<Ver> {
     if let Act::Adopt { nodes, .. } = act {
+        let split = nodes.first().is_some_and(|n| n.id == top);
         return nodes
             .iter()
             .flat_map(|n| {
@@ -2627,8 +2648,8 @@ fn versions_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Vec<Ver> {
                         id: h.version,
                         name: h.name.clone(),
                         content: h.content,
-                        author: h.author,
-                        time: h.time,
+                        author: if split { h.author } else { entry.header.author },
+                        time: if split { h.time } else { entry.header.time },
                         parents: Vec::new(),
                         key: h.key.clone(),
                     },

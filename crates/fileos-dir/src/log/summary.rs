@@ -25,6 +25,11 @@ pub struct Summary {
     /// Files and dirs that went to another log, with the log: those that
     /// links name, and the top dir when this log goes on in another.
     pub moved: Vec<(Id, Hash)>,
+    /// The moves out of this log, kept as long as deleted files are, so
+    /// acts made at the same time as one still go where the files went
+    /// after a checkpoint: (a file or dir that went, the log it went to,
+    /// the `Moved` act, the node that moved, the time of the move).
+    pub moves: Vec<(Id, Hash, Id, Id, u64)>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.
