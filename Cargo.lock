@@ -1036,6 +1036,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileos-content"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chacha20poly1305",
+ "fileos-core",
+ "serde",
+]
+
+[[package]]
 name = "fileos-core"
 version = "0.1.0"
 dependencies = [
@@ -1050,7 +1060,7 @@ name = "fileos-dir"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "chacha20poly1305",
+ "fileos-content",
  "fileos-core",
  "fileos-id",
  "hpke",
@@ -1155,6 +1165,15 @@ dependencies = [
  "fileos-dir",
  "getrandom 0.4.3",
  "tempfile",
+]
+
+[[package]]
+name = "fileos-tree"
+version = "0.1.0"
+dependencies = [
+ "fileos-content",
+ "fileos-core",
+ "serde",
 ]
 
 [[package]]
