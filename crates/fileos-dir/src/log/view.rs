@@ -1145,19 +1145,30 @@ impl View<'_> {
             }
         }
         // An ID that an entry of this log made belongs to the act there:
-        // an adopt of it has no effect, whatever order the entries came in,
-        // unless a move took it out of this log (it comes back).
-        let base = self.log.base.as_ref();
-        let made_here = |entry: Hash| {
-            state.place.contains_key(&entry)
-                || base.is_some_and(|b| {
-                    b.gone.contains(&entry) || b.snapshot.checkpoint.hash() == entry
-                })
+        // an adopt of an ID has no effect when a file or dir of the state
+        // (one that an act of this log made, or that the base keeps, live
+        // or in the trash) has an ID from the same entry. It depends only
+        // on the state, whatever order the entries came in, unless a move
+        // took the ID out of this log (it comes back).
+        let made_here = |x: Id| {
+            let from = Id {
+                entry: x.entry,
+                index: 0,
+            };
+            let to = Id {
+                entry: x.entry,
+                index: u32::MAX,
+            };
+            state.kinds.range(from..=to).any(|(id, records)| {
+                records
+                    .iter()
+                    .any(|(at, _)| *at == BASE || state.order.get(*at) == Some(&id.entry))
+            })
         };
         for (_, _, ids) in state.adopts.iter().filter(|(at, ..)| *at == i) {
             if let Some(id) = ids
                 .iter()
-                .find(|id| made_here(id.entry) && self.gone_to(**id).is_none())
+                .find(|id| made_here(**id) && self.gone_to(**id).is_none())
             {
                 return Err(Error::invalid(format!(
                     "an adopt of {id}, which an entry of this log made"

@@ -1761,3 +1761,110 @@ fn a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it() {
     }
     panic!("Eve's adopt never came first");
 }
+
+/// Two nodes with the same entries, compacted at different checkpoints,
+/// agree on an adopt of the ID of a file that was deleted and dropped:
+/// the rule depends only on the state.
+#[test]
+fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
+    let (owner, ming) = person(1);
+    let (eve, eve_who) = person(5);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        2,
+        vec![Act::Give {
+            to: eve_who,
+            effect: Effect::Allow,
+            permissions: WRITE.to_vec(),
+            on: Resource::Node(top),
+        }],
+    )
+    .unwrap();
+    let made = log
+        .write(
+            &owner,
+            3,
+            vec![Act::Create {
+                kind: FileKind::File,
+                dir: top,
+                name: "f".into(),
+                content: Content::of(b"f"),
+                key: None,
+            }],
+        )
+        .unwrap();
+    let f = Id {
+        entry: made.hash(),
+        index: 0,
+    };
+    log.write(&owner, 4, vec![Act::Unlink { dir: top, child: f }])
+        .unwrap();
+    let drop = Retention {
+        deleted_days: 0,
+        ..Retention::default()
+    };
+    let mut once = log.clone();
+    let mut twice = log.clone();
+    twice.checkpoint(&owner, 5, drop.clone()).unwrap();
+    assert!(twice.compact());
+    once.insert(twice.entries()).unwrap();
+    once.write(&owner, 6, vec![create_in(top, "g")]).unwrap();
+    twice.insert(once.entries()).unwrap();
+    let c2 = once.checkpoint(&owner, 7, drop).unwrap();
+    twice.insert(vec![c2]).unwrap();
+    assert!(once.compact());
+    assert!(twice.compact());
+    assert_eq!(once.digest(), twice.digest());
+    let mut acts = false_adopt_of(f, top);
+    if let Act::Adopt { from, .. } = &mut acts[0] {
+        *from = Hash::of(b"another log");
+    }
+    let fake = once.clone().write(&eve, 8, acts).unwrap();
+    once.insert(vec![fake.clone()]).unwrap();
+    twice.insert(vec![fake]).unwrap();
+    assert_eq!(once.digest(), twice.digest());
+    // Nothing here names the old file any more: the adopt is taken alike.
+    assert!(once.file(f).is_some());
+}
+
+fn create_in(dir: Id, name: &str) -> Act {
+    Act::Create {
+        kind: FileKind::File,
+        dir,
+        name: name.into(),
+        content: Content::of(name.as_bytes()),
+        key: None,
+    }
+}
+
+/// A file made in a log goes out, the log forgets the move, and the file
+/// comes back: every node takes it back alike.
+#[test]
+fn a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten() {
+    let mut world = World::default();
+    let (ming, mom) = (world.add(1), world.add(2));
+    let home = world.create(ming);
+    let shared = world.mkdir(ming, home, "Shared").unwrap();
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, mom, &READ, all).unwrap();
+    let log = world.split(ming, home, shared).unwrap();
+    world.give(ming, log, mom, &READ, Resource::Node(shared)).unwrap();
+    let f = world.put(ming, log, "f", b"f").unwrap();
+    world.connect(ming, mom);
+    world.follow(mom, home);
+    world.follow(mom, log);
+    let home_top = top(&world, ming, home);
+    world.move_to(ming, log, f, home, home_top).unwrap();
+    // Long after, the log is compacted, and its checkpoint keeps no move.
+    world.wait(40 * 24 * 3600 * 1000);
+    world.checkpoint(ming, log).unwrap();
+    assert!(world.compact(ming, log));
+    assert!(world.log(ming, log).unwrap().base().unwrap().summary.moves.is_empty());
+    world.move_to(ming, home, f, log, shared).unwrap();
+    assert_eq!(world.read(ming, log, "f"), [b"f".to_vec()]);
+    assert_eq!(world.read(mom, log, "f"), [b"f".to_vec()]);
+    agree(&world, &[ming, mom], log);
+    agree(&world, &[ming, mom], home);
+}
