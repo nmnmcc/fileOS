@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Spike S1: WebRTC through NAT with str0m, and browsers. Not part of the
+# workspace (see `exclude` in the root Cargo.toml). It has its own lock file.
+[package]
+name = "rtc-nat"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+# The commit the research checked. str0m 0.26.0 on crates.io has no
+# `secure_random` in the crypto provider: ICE credentials come from fastrand.
+str0m = { git = "https://github.com/algesten/str0m", rev = "481357da9c53a86b995b9e0a202a2fca47da350e", default-features = false }
+dimpl = { version = "0.9.0", default-features = false, features = [
+  "rust-crypto",
+] }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+hkdf = { version = "0.13", default-features = false }
+aes = { version = "0.9", default-features = false }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+ctr = { version = "0.10", default-features = false }
+p256 = { version = "0.14", default-features = false, features = [
+  "ecdsa",
+  "pkcs8",
+] }
+x509-cert = { version = "0.3.1", default-features = false, features = [
+  "builder",
+  "std",
+] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = [
+  "fast",
+  "zeroize",
+] }
+getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
+# Only for the spike's signaling relay and its messages.
+tungstenite = { version = "0.28", default-features = false, features = [
+  "handshake",
+] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+# To see str0m's logs: RUST_LOG=str0m=debug,is=debug.
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+  "fmt",
+  "env-filter",
+  "std",
+  "tracing-log",
+] }
+
+
+[profile.release]
+debug = 1
+
+# A workspace of its own. `exclude` in the root Cargo.toml is not enough: in
+# a worktree under .worktrees/, cargo then finds the main folder's workspace.
+[workspace]
