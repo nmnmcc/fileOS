@@ -1640,6 +1640,12 @@ impl Inner {
                          {space} were written again on top"
                     ));
                 }
+                Event::MoveLost { log: space, node } => {
+                    tracing::info!(name: "node.space.move_lost", %space, %node, "a move to another space had no effect");
+                    self.log(format!(
+                        "a move of {node} out of space {space} had no effect; move it again"
+                    ));
+                }
             }
         }
         if proof_changed {

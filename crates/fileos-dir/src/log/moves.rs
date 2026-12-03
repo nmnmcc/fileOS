@@ -74,13 +74,14 @@ pub enum Unsettled {
     },
     /// Acts of this node to write again on top in the log `to`, because
     /// `node` went there at the same time (or this log goes on there). For
-    /// `to` the same as this log, they are written again here.
+    /// `to` the same as this log, they are written again here. Each act
+    /// comes with its ID here.
     Carry {
         entry: Hash,
         to: Hash,
         node: Id,
         time: u64,
-        acts: Vec<Act>,
+        acts: Vec<(Id, Act)>,
     },
 }
 
@@ -334,10 +335,14 @@ impl Log {
                 let stale = self.state.stale[i];
                 let mut there = Vec::new();
                 let mut here = Vec::new();
-                for act in &k.acts {
+                for (index, act) in k.acts.iter().enumerate() {
+                    let id = Id {
+                        entry: h,
+                        index: index as u32,
+                    };
                     if whole {
                         if carried(act) {
-                            there.push(act.clone());
+                            there.push((id, act.clone()));
                         }
                         continue;
                     }
@@ -353,24 +358,24 @@ impl Log {
                             })
                     };
                     match act {
-                        _ if !valid && about && carried(act) => there.push(act.clone()),
+                        _ if !valid && about && carried(act) => there.push((id, act.clone())),
                         // A take-back of access that reached what moved:
                         // the adopted grant is there again.
                         Act::Take { grant }
                             if grant_on(grant)
                                 .is_some_and(|on| m.valid.contains(&on) || above.contains(&on)) =>
                         {
-                            there.push(act.clone());
+                            there.push((id, act.clone()));
                         }
                         // A grant on a dir above a dir that got its own log
                         // at the same time: it reaches the dir there too.
                         Act::Give {
                             on: Resource::Node(on),
                             ..
-                        } if valid && above.contains(on) => there.push(act.clone()),
+                        } if valid && above.contains(on) => there.push((id, act.clone())),
                         _ if !valid && !stale && !about => {
                             if let Some(again) = self.again(act) {
-                                here.push(again);
+                                here.push((id, again));
                             }
                         }
                         _ => {}

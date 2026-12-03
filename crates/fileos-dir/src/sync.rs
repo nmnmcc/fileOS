@@ -31,7 +31,7 @@ use crate::crypto::{self, For, Key, Random, Recipient, Wrapped};
 use crate::entry::{
     Act, Content, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed,
 };
-use crate::log::{Keyring, Log, Snapshot, Version};
+use crate::log::{Keyring, Log, Snapshot, Unsettled, Version};
 
 /// What [`Node::seal`] gives: the content, the data key wrapped under each
 /// dir it can be wrapped under (none when the log is not encrypted), and
@@ -86,8 +86,16 @@ pub enum Event {
     /// Content came. The caller keeps it.
     Content { from: PublicKey, data: Vec<u8> },
     /// Acts of this node made at the same time as a checkpoint had no
-    /// effect, and were written again on top. The person is told.
+    /// effect, and were written again on top: in the same log, or in the
+    /// log that what they were about went to at the same time. The person
+    /// is told.
     Again { log: Hash, entries: usize },
+    /// A move of `node` between logs, or a split, by this node had no
+    /// effect in the log `log` (a move of the same files at the same time
+    /// came first, or it was made at the same time as a checkpoint). What
+    /// it brought into the other log was taken out again when this node
+    /// could. The person is told, and can do it again.
+    MoveLost { log: Hash, node: Id },
     /// A newer address record of another node of this node's identity
     /// came, and that node is not connected.
     Addresses { node: PublicKey, addrs: Vec<String> },
@@ -190,6 +198,14 @@ pub struct Node {
     /// newest last. Keys are sealed to the newest; the one before is kept
     /// until keys sealed to it are sealed again to the newest.
     recipients: Vec<(u64, Recipient)>,
+    /// What moves between logs left for this node to do, by (the log,
+    /// the key of this node it is for): kept until it can be done, such
+    /// as when the log to write in is not here yet.
+    pending: Vec<(Hash, SecretKey, Unsettled)>,
+    /// The IDs of files and dirs, and of grants, that this node wrote
+    /// again in another log: (the log they were in, the old ID) to the new
+    /// ID. So later acts about them go to the new ones.
+    carried: BTreeMap<(Hash, Id), Id>,
 }
 
 impl Node {
@@ -205,6 +221,8 @@ impl Node {
             shared: Vec::new(),
             random,
             rings: RefCell::new(BTreeMap::new()),
+            pending: Vec::new(),
+            carried: BTreeMap::new(),
             recipients: Vec::new(),
             key,
             logs: BTreeMap::new(),
@@ -527,8 +545,14 @@ impl Node {
     }
 
     /// [`upkeep`](Self::upkeep), when the time now is `now` (or the newest
-    /// time in the log, if later).
+    /// time in the log, if later). Then settles what moves between logs
+    /// left (see [`moves`](crate::sync)).
     fn upkeep_at(&mut self, log: Hash, now: u64, step: &mut Step) {
+        self.keep_keys(log, now, step);
+        self.settle(log, now, step);
+    }
+
+    fn keep_keys(&mut self, log: Hash, now: u64, step: &mut Step) {
         let Some(s) = self.logs.get(&log) else {
             return;
         };
@@ -831,9 +855,7 @@ impl Node {
     }
 
     fn may_keep(log: &Log, peer: PublicKey) -> bool {
-        let whole = Resource::Node(log.top());
-        let who = Principal::Key(peer);
-        log.may(who, Permission::DataKeep, &whole) || log.may(who, Permission::FilesRead, &whole)
+        log.keeps(Principal::Key(peer))
     }
 
     /// Makes a log owned by this node's key. `time` is now, in
@@ -1935,3 +1957,5 @@ fn request_content(
         step.out.push((from, Msg::WantContent(hash)));
     }
 }
+
+mod moves;

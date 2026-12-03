@@ -217,6 +217,73 @@ impl World {
         )
     }
 
+    /// Makes a log owned by `owner`, such as an identity; the node signs
+    /// its first entry.
+    pub fn create_owned(&mut self, node: usize, owner: Principal) -> Hash {
+        let time = self.tick();
+        let (id, step) = self.nodes[node].node.create_owned(owner, time);
+        self.apply(node, step);
+        self.run();
+        id
+    }
+
+    /// Gives `to` permissions on `on`, as a node does when a person shares
+    /// it: a dir that `to` could not keep the log of gets a log of its own
+    /// first. Gives back the log of the grant and its ID.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn share(
+        &mut self,
+        node: usize,
+        log: Hash,
+        on: Id,
+        to: Principal,
+        permissions: &[Permission],
+    ) -> Result<(Hash, Id), Error> {
+        let time = self.tick();
+        let (log, id, step) = self.nodes[node]
+            .node
+            .share(log, on, to, permissions, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok((log, id))
+    }
+
+    /// Gives a dir a log of its own. Gives back the new log.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn split(&mut self, node: usize, log: Hash, dir: Id) -> Result<Hash, Error> {
+        let time = self.tick();
+        let (new, step) = self.nodes[node].node.split(log, dir, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok(new)
+    }
+
+    /// Moves `child` of the log `from` into the dir `dir` of the log `to`.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn move_to(
+        &mut self,
+        node: usize,
+        from: Hash,
+        child: Id,
+        to: Hash,
+        dir: Id,
+    ) -> Result<(), Error> {
+        let time = self.tick();
+        let step = self.nodes[node].node.move_to(from, child, to, dir, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok(())
+    }
+
     /// Makes a space owned by the node's key.
     pub fn create(&mut self, node: usize) -> Hash {
         let time = self.tick();
@@ -257,7 +324,7 @@ impl World {
     pub fn put(&mut self, node: usize, space: Hash, path: &str, bytes: &[u8]) -> Result<Id, Error> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.mkdir(node, space, dir)?, name),
-            None => (Self::top(space), path),
+            None => (self.top_of(node, space), path),
         };
         self.put_in(node, space, dir, name, bytes)
     }
@@ -289,7 +356,13 @@ impl World {
         )
     }
 
-    /// The top dir of a log.
+    /// The top dir of a log as a node has it: also the dir that a log
+    /// took over in a split.
+    pub fn top_of(&self, node: usize, log: Hash) -> Id {
+        self.log(node, log).map_or_else(|| Self::top(log), Log::top)
+    }
+
+    /// The top dir of a log that was not split from another.
     pub fn top(space: Hash) -> Id {
         Id {
             entry: space,
@@ -303,7 +376,7 @@ impl World {
     ///
     /// When the node may not make it.
     pub fn mkdir(&mut self, node: usize, space: Hash, path: &str) -> Result<Id, Error> {
-        let mut dir = Self::top(space);
+        let mut dir = self.top_of(node, space);
         let mut at = String::new();
         for part in path.split('/').filter(|p| !p.is_empty()) {
             if !at.is_empty() {
@@ -612,3 +685,6 @@ mod state_tests;
 
 #[cfg(test)]
 mod dir_tests;
+
+#[cfg(test)]
+mod split_tests;
