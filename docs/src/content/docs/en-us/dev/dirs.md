@@ -604,6 +604,9 @@ pub struct Head {
     pub version: Id,
     pub name: String,
     pub content: Content,
+    /// Who wrote it, and when, as the old log says. Only a split keeps
+    /// them (the owner vouches). In a move they are only a note: the
+    /// version counts as written by the author of the Adopt, at its time.
     pub author: PublicKey,
     pub time: u64,
     /// The data key, wrapped under the key of its place dir, in a newest
@@ -636,6 +639,12 @@ Again {
 }
 ```
 
+An `Again` act names at most 1024 acts. It is written only by a key that may
+write something in the log (it acts for the owner, or has a grant to create,
+change, delete, give or take), and the acts of this log that it names must
+be of the same author. So no one can fill a log with marks, or mark the acts
+of another person as done.
+
 Then the kernel writes the `Give` that the person asked for in `N`, and seals
 the keys of the epoch to the new recipients, as it does for any grant.
 
@@ -666,7 +675,16 @@ the keys of the epoch to the new recipients, as it does for any grant.
   take a grant its author cannot give again in `N` is refused**, with an
   error that says to ask someone who can give access there, or the owner. A
   move also needs every group that its grants name to be in `N` already.
-  Then no grant is lost without a word.
+  Then no grant is lost without a word. This is a rule for honest nodes
+  only: `N` cannot see which grants were on the node in `O`, so an `Adopt`
+  made by hand can leave grants out. That gives the mover nothing new: one
+  who may move a node may also copy it and delete it.
+- A split also brings the **`Vouch` and `Unvouch` acts** of the identities
+  that its grants and groups name (as givers, as the ones given to, or as
+  owners). A vouch proves itself (the certificate is signed by the key in
+  the DID log), so grants to and from an identity work in `N` at once, also
+  before a node of that identity comes by. Test:
+  `a_split_shows_the_identities_of_its_grants_so_they_work_at_once`.
 - **Why `Moved` carries the genesis:** so that every node of `O` checks that
   `N` has the same owner and takes over `x`. Nothing else in `O` says what
   `N` is.
@@ -704,6 +722,12 @@ the keys of the epoch to the new recipients, as it does for any grant.
   in a newest epoch.
 - `N` trusts the owner's `Adopt`. A node that keeps only `N` cannot read `O`,
   so it does not check `O`.
+- `N` does **not** trust the `Adopt` of a move: anyone who may create files
+  in a dir of `N` can write one, with any IDs and any content. So every
+  version that it brings counts as written by the author of the `Adopt`, at
+  the time of its entry. The author and time in `Head` are kept only as a
+  note, which the API says is not checked. A false `Adopt` can make a file
+  look like it was moved, but never look like someone else wrote it.
 
 When the last grant that made the split is taken back, the dir keeps its own
 log. A new epoch starts, as it does today when someone loses access.
@@ -774,9 +798,48 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   result, and the access goes in the end. Test:
   `a_take_back_at_the_same_time_as_a_move_between_logs_reaches_the_new_log`.
 - A move that had no effect in the old log: the node takes its copy out of
-  the tree in the new log, if it may. An `Adopt` that had no effect (made at
-  the same time as a checkpoint) is written again with new keys, when the
-  old log says the node went there.
+  the tree in the new log, if it may.
+- **An `Adopt` of a move that had no effect, while its `Moved` took effect.**
+  This is when it was made at the same time as a checkpoint, or when an
+  `Adopt` of the same IDs at the same time came first. The second can be a
+  false one: Eve, who may write in `N` and read `O`, writes an `Adopt` of
+  Ming's file with other content, and gets a lower act ID by trying entry
+  hashes. The data must never be in neither tree, so the mover's node does
+  one of these, in order:
+
+  1. When the IDs are free in `N`, it writes the `Adopt` again, with new
+     keys.
+  2. Else it writes a **copy with new IDs** in the same dir of `N`
+     (`Id { entry: hash("fileOS copy", <the first act>, <old ID>), index: 0 }`).
+  3. When it may not write in `N` (its access went at the same time), it
+     writes the copy **back in `O`**, in the dir the node was in (or the top
+     dir, when that dir is gone).
+
+  A copy brings no grants. The person is told (`Event::MoveLost`). Each ends
+  with an `Again` act that names the lost entry, so it is done once, also
+  after a restart. When Ming's node knew of the false `Adopt` before the
+  move, the move is refused and the file stays where it is. Tests:
+  `a_move_whose_adopt_loses_to_a_false_one_is_not_lost`,
+  `a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`,
+  `a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`.
+
+- **A split that loses to a move into a log of another owner.** Eve moves
+  `x` into her own log at the same time as Ming splits it, with a lower act
+  ID. The log that lost cannot go on in Eve's log (a `Moved` of the top dir
+  goes only to a log of the same owner). So it **stays a log of its own**,
+  with the copy of `x` that it has. Ming's node writes an `Again` act in `O`
+  that says it knows, and tells the person once. Test:
+  `a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`.
+- **After compaction.** A checkpoint keeps the moves out of the log in its
+  summary (`Summary::moves`: what went, where, the `Moved` act, and when),
+  as long as it keeps deleted files. So an entry made at the same time as a
+  move, which comes after `O` was compacted, still has no effect in `O`, and
+  its author's node still writes it again in `N`. A node that takes a
+  snapshot keeps its own entries that the snapshot covers in the past of the
+  checkpoint, so an entry after them gets in, stale, and is written again.
+  Tests:
+  `a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`,
+  `a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`.
 - Random histories with splits and moves between logs check that the state
   made step by step is the state worked out from all entries, that every
   node agrees with the owner on every log, and that a compacted node has the
@@ -784,15 +847,14 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
 
 **Limits that stay for now:**
 
-- The authors of adopted versions are as the `Adopt` says; `N` cannot check
-  them.
-- When a split's `Moved` has no effect and the dir has also left `O`, the
-  copy in the lost log stays until someone takes it out.
+- When a split's `Moved` has no effect and the dir went to a log of another
+  owner, the lost log keeps its copy as a log of its own.
 - The first epoch of `N` uses the data keys of the files again (they are
   wrapped again, not made again), so a person who had a data key in `O`
   still has it. New versions get new keys.
-- A grant whose giver has its rights through an identity counts in `N` once
-  a node writes the `Vouch` for that identity there.
+- A write in `O` about a node that moved, made at the same time as the
+  move, is written again in `N` only while the checkpoints of `O` keep the
+  move (as long as they keep deleted files).
 
 ## One tree on a node
 

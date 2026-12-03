@@ -1331,15 +1331,25 @@ impl Log {
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
         let ours: Vec<Entry> = self.known.values().map(|k| k.entry.clone()).collect();
-        // Entries here that the checkpoint covers are in its past: entries
-        // that come after them (made at the same time as the checkpoint)
-        // get in, stale, so what they were about is not lost.
-        let covered: Vec<Hash> = ours
-            .iter()
-            .filter(|e| fresh.base_has(e))
-            .map(Entry::hash)
-            .collect();
-        if let Some(base) = fresh.base.as_mut() {
+        // When things went to other logs before the checkpoint, entries
+        // here that it covers are in its past: entries that come after
+        // them (made at the same time as the checkpoint) get in, stale, so
+        // that `unsettled` finds what they say about what went, and their
+        // authors write it again there.
+        if let Some(base) = fresh.base.as_mut()
+            && !base.snapshot.summary.moves.is_empty()
+        {
+            let covered: Vec<Hash> = ours
+                .iter()
+                .filter(|e| {
+                    base.snapshot
+                        .summary
+                        .logs
+                        .iter()
+                        .any(|(k, _, s)| *k == e.header.author && e.header.seq <= *s)
+                })
+                .map(Entry::hash)
+                .collect();
             base.gone.extend(covered);
         }
         let _ = fresh.insert(ours);
@@ -1769,13 +1779,7 @@ impl Log {
     /// The data key of the version `version` of `file`, with `ring`, also
     /// when the file is no longer here: from its wrap where it was written,
     /// when the key has the commitment `commit`.
-    pub fn version_key(
-        &self,
-        ring: &Keyring,
-        file: Id,
-        version: Id,
-        commit: Hash,
-    ) -> Option<Key> {
+    pub fn version_key(&self, ring: &Keyring, file: Id, version: Id, commit: Hash) -> Option<Key> {
         self.state
             .versions
             .iter()
@@ -2469,7 +2473,9 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
     let h = state.order[at];
     let first = state.versions.len();
     for (index, act) in k.acts.iter().enumerate() {
-        state.versions.extend(versions_of(&k.entry, index, act, (at, log.0)));
+        state
+            .versions
+            .extend(versions_of(&k.entry, index, act, (at, log.0)));
         let id = Id {
             entry: h,
             index: index as u32,

@@ -710,7 +710,10 @@ impl Node {
             _ => return false,
         }
         if !taken && let Some(mut again) = self.rekey_adopt((log, log), acts, &BTreeMap::new()) {
-            again.push(Act::Again { log, of: of.clone() });
+            again.push(Act::Again {
+                log,
+                of: of.clone(),
+            });
             if let Ok(more) = self.write_inner(log, key, time, again) {
                 step.out.extend(more.out);
                 step.events.extend(more.events);
@@ -720,10 +723,7 @@ impl Node {
         }
         // A copy with new IDs: first where it was to go, then back where
         // it came from.
-        let rename: BTreeMap<Id, Id> = nodes
-            .iter()
-            .map(|n| (n.id, copy_id(of[0], n.id)))
-            .collect();
+        let rename: BTreeMap<Id, Id> = nodes.iter().map(|n| (n.id, copy_id(of[0], n.id))).collect();
         let link = acts.iter().find_map(|a| match a {
             Act::Link {
                 dir,
@@ -778,7 +778,10 @@ impl Node {
                     }
                 }
             }
-            copy.push(Act::Again { log, of: of.clone() });
+            copy.push(Act::Again {
+                log,
+                of: of.clone(),
+            });
             if let Ok(more) = self.write_inner(into, key, time, copy) {
                 step.out.extend(more.out);
                 step.events.extend(more.events);

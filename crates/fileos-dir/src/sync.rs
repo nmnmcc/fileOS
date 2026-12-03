@@ -90,11 +90,19 @@ pub enum Event {
     /// log that what they were about went to at the same time. The person
     /// is told.
     Again { log: Hash, entries: usize },
-    /// A move of `node` between logs, or a split, by this node had no
-    /// effect in the log `log` (a move of the same files at the same time
-    /// came first, or it was made at the same time as a checkpoint). What
-    /// it brought into the other log was taken out again when this node
-    /// could. The person is told, and can do it again.
+    /// A move of `node` between logs, or a split, by this node did not
+    /// go as asked, in the log `log`:
+    ///
+    /// - its `Moved` had no effect (a move of the same files at the same
+    ///   time came first): what it brought into the other log was taken
+    ///   out again when this node could;
+    /// - its `Adopt` had no effect while its `Moved` did (an adopt of the
+    ///   same IDs came first): what it brought is now a copy with new IDs,
+    ///   in the dir it was to go to, or back in the dir it came from;
+    /// - a split lost to a move into a log of another owner: the log of
+    ///   the split stays a log of its own, with the copy it has.
+    ///
+    /// The person is told once, and can do it again.
     MoveLost { log: Hash, node: Id },
     /// Acts of this node in the log `log` had no effect because `node`
     /// went to a log of another owner at the same time, so they were not

@@ -360,12 +360,14 @@ impl Log {
             .moves
             .iter()
             .filter(|m| m.split && m.node == node && view.counts(m.at))
-            .find_map(|m| match self.known[&m.act.entry].acts.get(m.act.index as usize) {
-                Some(Act::Moved {
-                    genesis: Some(g), ..
-                }) => Some((**g).clone()),
-                _ => None,
-            })
+            .find_map(
+                |m| match self.known[&m.act.entry].acts.get(m.act.index as usize) {
+                    Some(Act::Moved {
+                        genesis: Some(g), ..
+                    }) => Some((**g).clone()),
+                    _ => None,
+                },
+            )
     }
 
     /// Says if this log has anything that moves between logs can leave

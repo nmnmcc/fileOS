@@ -991,7 +991,9 @@ fn a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted(
     let all = Resource::Node(top(&world, ming, home));
     world.give(ming, home, ana, &WRITE, all).unwrap();
     let shared = world.mkdir(ming, home, "Shared").unwrap();
-    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, shared, world.who(mom), &READ)
+        .unwrap();
     let f = world.put(ming, home, "Private/f", b"f").unwrap();
     world.connect(ming, ana);
     world.follow(ana, home);
@@ -1059,11 +1061,18 @@ fn a_split_shows_the_identities_of_its_grants_so_they_work_at_once() {
         .unwrap();
     // Ming's node writes the vouch for Mom's node when they meet.
     world.connect(ming, mom);
-    assert!(world.log(ming, home).unwrap().is_node_of(world.key(mom), did));
+    assert!(
+        world
+            .log(ming, home)
+            .unwrap()
+            .is_node_of(world.key(mom), did)
+    );
     world.disconnect(ming, mom);
     // The split, with Mom away: the new log shows at once that her node
     // is a node of her identity.
-    let (log, _) = world.share(ming, home, photos, world.who(dad), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, photos, world.who(dad), &READ)
+        .unwrap();
     let l = world.log(ming, log).unwrap();
     assert!(l.is_node_of(world.key(mom), did));
     world.connect(dad, mom);
@@ -1131,7 +1140,8 @@ fn a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compactio
     lost.checkpoint(&owner, 5, Retention::default()).unwrap();
     assert!(lost.compact());
     // Dad's node takes the snapshot: his write comes after it, stale.
-    dads.adopt(lost.base().unwrap().clone(), dad.public()).unwrap();
+    dads.adopt(lost.base().unwrap().clone(), dad.public())
+        .unwrap();
     assert!(dads.base().is_some());
     let items = dads.unsettled(dad.public());
     assert!(
@@ -1250,7 +1260,9 @@ fn eve_in_shared() -> (World, usize, usize, Hash, Hash, Id, Id) {
     let (ming, eve) = (world.add(1), world.add(5));
     let home = world.create(ming);
     let all = Resource::Node(top(&world, ming, home));
-    world.give(ming, home, eve, &[DataKeep, FilesRead], all).unwrap();
+    world
+        .give(ming, home, eve, &[DataKeep, FilesRead], all)
+        .unwrap();
     let shared = world.mkdir(ming, home, "Shared").unwrap();
     let log = world.split(ming, home, shared).unwrap();
     world
@@ -1303,7 +1315,9 @@ fn a_move_whose_adopt_loses_to_a_false_one_is_not_lost() {
     for wait in 0..40 {
         let (mut world, ming, eve, home, log, shared, f) = eve_in_shared();
         world.wait(wait * 1000);
-        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+        world
+            .write(eve, log, false_adopt(&world, home, f, shared, ming))
+            .unwrap();
         world.move_to(ming, home, f, log, shared).unwrap();
         world.connect(ming, eve);
         let l = world.log(ming, log).unwrap();
@@ -1352,7 +1366,9 @@ fn a_move_whose_adopt_loses_and_cannot_be_copied_goes_back() {
         world
             .give(ming, home, ana, &WRITE, Resource::Node(private))
             .unwrap();
-        world.give(ming, home, ana, &[DataKeep], all.clone()).unwrap();
+        world
+            .give(ming, home, ana, &[DataKeep], all.clone())
+            .unwrap();
         world.give(ming, home, eve, &READ, all).unwrap();
         let shared = world.mkdir(ming, home, "Shared").unwrap();
         let log = world.split(ming, home, shared).unwrap();
@@ -1373,15 +1389,21 @@ fn a_move_whose_adopt_loses_and_cannot_be_copied_goes_back() {
         // dir, while Ana moves f there. Ana gets both before she settles,
         // so she may not write a copy there.
         world.wait(wait * 1000);
-        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
-        world.write(ming, log, vec![Act::Take { grant: anas }]).unwrap();
+        world
+            .write(eve, log, false_adopt(&world, home, f, shared, ming))
+            .unwrap();
+        world
+            .write(ming, log, vec![Act::Take { grant: anas }])
+            .unwrap();
         world.move_to(ana, home, f, log, shared).unwrap();
         world.connect(ming, eve);
         world.disconnect(ming, eve);
         world.connect(ana, eve);
         world.connect(ming, ana);
         let l = world.log(ana, log).unwrap();
-        if l.file(f).is_none_or(|x| x.versions[0].content != Content::of(b"false")) {
+        if l.file(f)
+            .is_none_or(|x| x.versions[0].content != Content::of(b"false"))
+        {
             continue;
         }
         // f is back in the dir it was in, as a copy, and Ana is told.
@@ -1408,7 +1430,9 @@ fn a_move_whose_adopt_loses_and_cannot_be_copied_goes_back() {
 #[test]
 fn a_false_adopt_written_before_a_move_keeps_the_data_where_it_is() {
     let (mut world, ming, eve, home, log, shared, f) = eve_in_shared();
-    world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+    world
+        .write(eve, log, false_adopt(&world, home, f, shared, ming))
+        .unwrap();
     world.connect(ming, eve);
     // Ming's node knows of the false f: the move is refused, and f stays.
     world.move_to(ming, home, f, log, shared).unwrap_err();

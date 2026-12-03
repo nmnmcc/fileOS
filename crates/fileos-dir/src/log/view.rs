@@ -1576,8 +1576,8 @@ impl View<'_> {
                     }
                     // Only for acts of its own author, and only by one who
                     // may write here.
-                    let names_here = others == 0
-                        || matches!(act, Act::Again { log, .. } if *log == self.log.id);
+                    let names_here =
+                        others == 0 || matches!(act, Act::Again { log, .. } if *log == self.log.id);
                     if names_here
                         && of.iter().any(|id| {
                             self.log
