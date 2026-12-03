@@ -1878,3 +1878,75 @@ fn an_entry_after_a_dropped_stale_one_is_dropped_too() {
     );
     assert!(log.local_state().stale.iter().any(|d| d.0 == t.hash()));
 }
+
+/// Ana writes `s` while the owner makes `c1`. Bob, without `c1`, writes
+/// `w`; Ana gets `w` and writes `t` (after `s` and `w`) and then `u`. All
+/// are stale. A node that has every entry, a node that dropped `s` before
+/// the rest came (in both orders of `w` and `t`), and a node from the
+/// snapshot agree, and none of them waits for an entry.
+#[test]
+fn entries_after_stale_ones_resolve_on_every_node_in_every_order() {
+    let (owner, ana, bob) = (key(1), key(2), key(3));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        1,
+        vec![give(&ana, &WRITE, node(top)), give(&bob, &WRITE, node(top))],
+    )
+    .unwrap();
+    let before = log.clone();
+    let mut anas = before.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let mut bobs = before.clone();
+    let w = bobs.write(&bob, 3, vec![create(top, "w", b"w")]).unwrap();
+    let c1 = log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    anas.insert(vec![w.clone()]).unwrap();
+    let t = anas.write(&ana, 5, vec![create(top, "t", b"t")]).unwrap();
+    assert!(t.header.parents().any(|p| p == w.hash()), "t is after w");
+    let u = anas.write(&ana, 6, vec![create(top, "u", b"u")]).unwrap();
+    let rest = [
+        vec![w.clone(), t.clone(), u.clone()],
+        vec![t.clone(), w.clone(), u.clone()],
+    ];
+    let quiet = |l: &Log, what: &str| {
+        assert!(l.matches_full_work_out(), "{what}");
+        assert_eq!(l.lacking(), std::collections::BTreeSet::new(), "{what}");
+        assert_eq!(l.waiting_entries().count(), 0, "{what}");
+        for e in [&s, &w, &t, &u] {
+            assert!(
+                !l.has(e.hash()) || l.rejected().contains_key(&e.hash()),
+                "{what}: no effect"
+            );
+        }
+    };
+    for rest in rest {
+        // The owner had `c1` first; the rest comes after it, one by one.
+        let mut owners = log.clone();
+        for e in std::iter::once(s.clone()).chain(rest.clone()) {
+            let _ = owners.insert(vec![e]);
+        }
+        quiet(&owners, "the owner");
+        // A node with every entry before `c1`, which comes last.
+        let mut full = before.clone();
+        let _ = full.insert(vec![s.clone()]);
+        let _ = full.insert(rest.clone());
+        let _ = full.insert(vec![c1.clone()]);
+        quiet(&full, "a full node");
+        // F: `s`, then `c1` (`s` is dropped), then the rest one by one.
+        let mut f = before.clone();
+        f.insert(vec![s.clone()]).unwrap();
+        f.insert(vec![c1.clone()]).unwrap();
+        for e in rest.clone() {
+            let _ = f.insert(vec![e]);
+        }
+        quiet(&f, "F");
+        // A node from the snapshot, which gets what the owner has.
+        let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+        let _ = fresh.insert(owners.entries());
+        quiet(&fresh, "a node from the snapshot");
+        for other in [&full, &f, &fresh] {
+            assert_eq!(other.digest(), owners.digest());
+        }
+    }
+}

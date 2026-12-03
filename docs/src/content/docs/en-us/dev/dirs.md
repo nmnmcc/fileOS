@@ -888,13 +888,14 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   only, not in the signed summary), with the stale entries it put on top
   already and the acts it did not put on top yet (`LocalState`): so after
   a crash it never loses those acts and never writes them two times. An
-  entry after a stale entry (an honest node never writes one, and it is not
-  a checkpoint) has no effect on any node: one that has the stale entry
-  takes it as stale, and one that dropped the stale entry does not take it,
-  so it does not send it on to nodes that never had the stale entry. When
-  it comes after no entry from the checkpoint on, its author made it
-  before it had the checkpoint: it is stale too, and that node keeps its
-  hash with the dropped ones, so it does not ask for it again. A stale entry does not stand for its number in what a
+  entry right after a stale entry (one that is not a checkpoint) is stale
+  too, on every node, and so are the entries after it. A node that has the
+  stale entry keeps it as stale. A node that dropped the stale entry drops
+  it too and keeps its hash with the dropped ones, so it does not send it
+  on, does not ask for it again, and entries after it do not wait for it.
+  An entry is never refused and then forgotten for this. Adding an entry
+  stays one step (no full work again) when it comes after every entry
+  here, also when there are stale entries. A stale entry does not stand for its number in what a
   node says it has, so peers still send the entry its author wrote at that
   number on top; it only counts when the node decides to ask for more. The
   summary does not count stale entries in the last entry of each author,
@@ -906,7 +907,8 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   `a_stale_entry_does_not_stop_later_compactions`,
   `an_entry_after_a_stale_one_has_no_effect_on_any_node`,
   `an_entry_at_the_number_of_a_stale_one_still_comes`,
-  `an_entry_after_a_dropped_stale_one_is_dropped_too`.
+  `an_entry_after_a_dropped_stale_one_is_dropped_too`,
+  `entries_after_stale_ones_resolve_on_every_node_in_every_order`.
 - **After compaction.** A checkpoint keeps the moves out of the log in its
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
   as long as it keeps deleted files. It also keeps the `Again` marks of entries

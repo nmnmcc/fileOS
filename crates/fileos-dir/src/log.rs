@@ -58,6 +58,9 @@ use crate::entry::{
 /// The place of what came from the base, before every entry.
 const BASE: usize = usize::MAX;
 
+/// Why a stale entry has no effect.
+const STALE: &str = "made at the same time as a checkpoint; it is put on top again";
+
 /// An epoch older than this is changed for a new one, so that keys of
 /// deleted data and old secrets stop being of use (a policy, with a
 /// default: 30 days, the time deleted files stay in the bin).
@@ -875,14 +878,15 @@ impl Log {
     }
 
     /// Drops `entry`, as a compaction did, when it comes right after a
-    /// stale entry that a compaction dropped and after no entry here: then
-    /// it was made before its author had the checkpoint, at the same time
-    /// as it, so it is stale too. Its author's node puts its acts on top
-    /// again. Gives back true when it dropped it.
+    /// stale entry that a compaction dropped: it is stale too (see
+    /// `work_out`), on every node. Its hash is kept with the dropped ones,
+    /// so the entries after it are dropped too and nothing waits for it.
+    /// Its author's node puts its acts on top again (an honest node only
+    /// writes one before it has the checkpoint). As in step 2, a checkpoint
+    /// is never stale. Gives back true when it dropped it.
     fn drop_after_dropped(&mut self, entry: &Entry) -> bool {
         let h = &entry.header;
         if !self.after_dropped(entry)
-            || h.parents().any(|p| self.known.contains_key(&p))
             || self.check_chain(entry).is_err()
             || !matches!(entry.open().as_deref(), Ok(acts) if !matches!(acts, [Act::Checkpoint { .. }]))
         {
@@ -944,17 +948,7 @@ impl Log {
     /// The checks that need the entries this one comes after.
     fn check_log(&self, entry: &Entry) -> Result<Vec<Act>, Error> {
         self.check_chain(entry)?;
-        let acts = entry.open()?;
-        // An entry after a stale entry that a compaction dropped has no
-        // effect on any node (see `work_out`): it is not taken, so it is not
-        // sent on to nodes that would wait for that stale entry forever.
-        // As in step 2, a checkpoint is never stale.
-        if !matches!(acts.as_slice(), [Act::Checkpoint { .. }]) && self.after_dropped(entry) {
-            return Err(Error::invalid(
-                "an entry after one made at the same time as a checkpoint".into(),
-            ));
-        }
-        Ok(acts)
+        entry.open()
     }
 
     /// Checks that `entry` comes right after the entry before it by its
@@ -1179,10 +1173,7 @@ impl Log {
         let mut valid = vec![false; n];
         for i in 0..n {
             if state.stale[i] {
-                state.why.insert(
-                    state.order[i],
-                    "made at the same time as a checkpoint; it is put on top again".into(),
-                );
+                state.why.insert(state.order[i], STALE.into());
                 continue;
             }
             match self.check_at(&state, i, &valid, Some(&causal)) {
@@ -1230,17 +1221,26 @@ impl Log {
                 past.add_parent(j, &self.state.past[j]);
             }
         }
-        // After every entry here, so also after the stale ones, if any: then
-        // it is stale too (see `work_out`).
-        if !past.is_all(n) || self.state.stale.contains(&true) || self.after_dropped(&k.entry) {
+        if !past.is_all(n) {
             return false;
         }
+        // Step 2 makes no entry here stale or not stale: every checkpoint
+        // here is in its past, and if it is a checkpoint, every entry here
+        // is in its past. It is stale only when it comes right after a
+        // stale entry (see `work_out`).
+        let after_stale = self.after_dropped(&k.entry)
+            || k.entry.header.parents().any(|p| {
+                self.state
+                    .place
+                    .get(&p)
+                    .is_some_and(|&i| self.state.stale[i])
+            });
         let state = &mut self.state;
         state.place.insert(hash, n);
         state.order.push(hash);
         state.past.push(past);
         record(state, n, k, (self.top, self.owner));
-        // Steps 1 and 3 for the new entry alone; step 2 has nothing to do.
+        // Steps 1 and 3 for the new entry alone.
         state.stale.push(false);
         state.causal.push(false);
         state.valid.push(false);
@@ -1263,8 +1263,13 @@ impl Log {
                 self.state.moves[m].causal = set;
             }
         }
-        let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
-        if valid.is_ok() {
+        let valid = if after_stale && !self.is_checkpoint(&self.state, n) {
+            self.state.stale[n] = true;
+            Ok(())
+        } else {
+            self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal))
+        };
+        if valid.is_ok() && !self.state.stale[n] {
             self.state.valid[n] = true;
             for (m, set) in
                 self.move_sets(&self.state, n, &self.state.valid, Some(&self.state.causal))
@@ -1273,7 +1278,9 @@ impl Log {
             }
         }
         let state = &mut self.state;
-        if let Err(why) = valid {
+        if state.stale[n] {
+            state.why.insert(hash, STALE.into());
+        } else if let Err(why) = valid {
             state.why.insert(hash, why.to_string());
         }
         for p in k.entry.header.parents() {
@@ -1281,11 +1288,13 @@ impl Log {
         }
         state.heads.insert(hash);
         let header = &k.entry.header;
-        let last = state
-            .last
-            .entry(header.author)
-            .or_insert((header.seq, hash));
-        *last = (*last).max((header.seq, hash));
+        if !state.stale[n] {
+            let last = state
+                .last
+                .entry(header.author)
+                .or_insert((header.seq, hash));
+            *last = (*last).max((header.seq, hash));
+        }
         self.state.tree = self.view_at(None, &self.state.valid, None).tree().clone();
         true
     }
