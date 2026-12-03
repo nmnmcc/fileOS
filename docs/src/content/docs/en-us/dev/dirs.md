@@ -878,12 +878,19 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   node the state after a checkpoint is its summary and the entries after
   it, and no node keeps a full log that could differ (for example about a
   file that the checkpoint dropped). What is needed to help other nodes
-  stays: the snapshot, the entries after it, and the entries made at the
-  same time as it (stale), whose acts are still put on top again.
-  `Log::compact` changes nothing on a log that is already at its newest
-  checkpoint; it is there for logs saved before. Tests:
+  stays: the snapshot and the entries after it. The entries made at the
+  same time as it (stale) have no effect, so they go too, and a compaction
+  never fails because of them. Their acts that were not put on top again
+  yet are given to the node first. Only their hashes stay, for as long as
+  the checkpoint keeps deleted files, so that one a peer sends again is not
+  taken (and not written again), and entries after it can come in. The
+  summary does not count stale entries in the last entry of each author,
+  as the check of the checkpoint does not. `Log::compact` changes nothing
+  on a log that is already at its newest checkpoint; it is there for logs
+  saved before. Tests:
   `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
-  `a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order`.
+  `a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order`,
+  `a_stale_entry_does_not_stop_later_compactions`.
 - **After compaction.** A checkpoint keeps the moves out of the log in its
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
   as long as it keeps deleted files. It also keeps the `Again` marks of entries
@@ -918,6 +925,12 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
 - A write in `O` about a node that moved, made at the same time as the
   move, is written again in `N` only while the checkpoints of `O` keep the
   move (as long as they keep deleted files).
+- Two checkpoints made at the same time (one by the owner, one by a holder
+  of `data.checkpoint`, neither in the past of the other). Each makes the
+  entries made at the same time as it stale, so a node that has both finds
+  the state of one of them wrong. A node that got only that one first took
+  it as its base, and can have another state until a later checkpoint. The
+  random histories skip only this case, and check that it is this case.
 
 ## One tree on a node
 

@@ -991,8 +991,10 @@ impl View<'_> {
                     .collect()
             })
             .unwrap_or_default();
+        // Stale entries have no effect, so they are not counted here, as
+        // in the check of the checkpoint (step 3).
         for (j, h) in self.state.order.iter().enumerate() {
-            if self.before(j) {
+            if self.before(j) && !self.state.stale[j] {
                 let header = &self.log.known[h].entry.header;
                 let last = logs.entry(header.author).or_insert((*h, header.seq));
                 if (header.seq, *h) > (last.1, last.0) {

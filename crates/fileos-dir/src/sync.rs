@@ -1321,7 +1321,7 @@ impl Node {
         }
     }
 
-    fn last_time(&self) -> u64 {
+    pub(crate) fn last_time(&self) -> u64 {
         self.time
     }
 
@@ -1900,10 +1900,14 @@ impl Node {
             step.out.push((from, self.have_for(from)));
         }
         let s = self.logs.get_mut(&log).expect("the log is here");
-        // The entries by hash: a checkpoint among them compacts the log at
-        // once, and then it and its past are no longer in it.
-        let mut given: BTreeMap<Hash, Entry> =
-            entries.iter().map(|e| (e.hash(), e.clone())).collect();
+        // The entries that can come in, by hash: these, and those that
+        // waited for them. A checkpoint among them compacts the log at once,
+        // and then it and its past are no longer in it.
+        let mut given: BTreeMap<Hash, Entry> = entries
+            .iter()
+            .chain(s.waiting_entries())
+            .map(|e| (e.hash(), e.clone()))
+            .collect();
         let (added, _) = s.insert_batch(entries);
         // Entries that wait for entries that numbers do not bring (from a
         // log with two entries with one number): ask the peer for them by

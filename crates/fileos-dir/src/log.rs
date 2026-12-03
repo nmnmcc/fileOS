@@ -306,6 +306,20 @@ struct Base {
     /// Hashes that entries may come after although they are not here: the
     /// past of the checkpoint, as far as new entries name it.
     gone: BTreeSet<Hash>,
+    /// Stale entries that a compaction dropped, with their authors, numbers
+    /// and times: they had no effect, so only this stays, for as long as the
+    /// checkpoint keeps deleted files. One that comes again is not taken
+    /// (its acts were put on top already), entries after it may come in,
+    /// and it counts as had, so peers do not send it again and again.
+    stale: BTreeMap<Hash, Dropped>,
+}
+
+/// A stale entry that a compaction dropped.
+#[derive(Clone, Copy, Debug)]
+struct Dropped {
+    author: PublicKey,
+    seq: u64,
+    time: u64,
 }
 
 /// One log: its entries and the state that comes from them. A log holds
@@ -322,6 +336,11 @@ pub struct Log {
     waiting: BTreeMap<Hash, Entry>,
     /// Stale entries of this node whose acts were already put on top again.
     rebased: BTreeSet<Hash>,
+    /// The acts of the stale entries that the last compaction dropped
+    /// before they were put on top again, by author, for
+    /// [`take_stale`](Self::take_stale). The next compaction puts new ones
+    /// in their place.
+    dropped: Vec<(PublicKey, u64, Vec<Act>)>,
     /// The top dir: made by the first entry, or the dir it takes over.
     top: Id,
     state: State,
@@ -429,6 +448,7 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            dropped: Vec::new(),
             top,
             state: State::default(),
         };
@@ -479,6 +499,7 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            dropped: Vec::new(),
             top,
             state: State::default(),
         };
@@ -505,7 +526,11 @@ impl Log {
         gone.extend(snapshot.summary.logs.iter().map(|(_, h, _)| *h));
         let hash = checkpoint.hash();
         let entry = checkpoint.clone();
-        self.base = Some(Base { snapshot, gone });
+        self.base = Some(Base {
+            snapshot,
+            gone,
+            stale: BTreeMap::new(),
+        });
         self.known = BTreeMap::from([(hash, Known { entry, acts })]);
         self.work_out();
         if !self.state.valid.first().copied().unwrap_or(false) {
@@ -566,6 +591,10 @@ impl Log {
             let n = logs.entry(k.entry.header.author).or_insert(0);
             *n = (*n).max(k.entry.header.seq + 1);
         }
+        for d in self.base.iter().flat_map(|b| b.stale.values()) {
+            let n = logs.entry(d.author).or_insert(0);
+            *n = (*n).max(d.seq + 1);
+        }
         logs
     }
 
@@ -589,6 +618,11 @@ impl Log {
             }
         }
         logs
+    }
+
+    /// The entries that wait for entries they come after.
+    pub(crate) fn waiting_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.waiting.values()
     }
 
     /// The entries that waiting entries come after and that are not here,
@@ -664,7 +698,12 @@ impl Log {
         let mut first_error = None;
         for entry in entries {
             let hash = entry.hash();
-            if self.known.contains_key(&hash) {
+            if self.known.contains_key(&hash)
+                || self
+                    .base
+                    .as_ref()
+                    .is_some_and(|b| b.stale.contains_key(&hash))
+            {
                 continue;
             }
             if self.base_has(&entry) {
@@ -744,7 +783,11 @@ impl Log {
     }
 
     fn is_here(&self, hash: Hash) -> bool {
-        self.known.contains_key(&hash) || self.base.as_ref().is_some_and(|b| b.gone.contains(&hash))
+        self.known.contains_key(&hash)
+            || self
+                .base
+                .as_ref()
+                .is_some_and(|b| b.gone.contains(&hash) || b.stale.contains_key(&hash))
     }
 
     /// The checks that need no other entry.
@@ -777,9 +820,17 @@ impl Log {
             let (author, seq) = match self.known.get(&prev) {
                 Some(p) => (p.entry.header.author, p.entry.header.seq),
                 None => self
-                    .base()
-                    .and_then(|b| b.summary.logs.iter().find(|(_, x, _)| *x == prev))
-                    .map(|(k, _, s)| (*k, *s))
+                    .base
+                    .as_ref()
+                    .and_then(|b| {
+                        b.snapshot
+                            .summary
+                            .logs
+                            .iter()
+                            .find(|(_, x, _)| *x == prev)
+                            .map(|(k, _, s)| (*k, *s))
+                            .or_else(|| b.stale.get(&prev).map(|d| (d.author, d.seq)))
+                    })
                     .ok_or_else(|| Error::invalid("an entry after one that is gone".into()))?,
             };
             if author != h.author || seq + 1 != h.seq {
@@ -1233,6 +1284,25 @@ impl Log {
     /// and so have no effect, made ready to be written again on top, with
     /// the time they were first made. Each stale entry is given back once.
     pub fn take_stale(&mut self, author: PublicKey) -> Vec<(u64, Vec<Act>)> {
+        let mut out: Vec<(u64, Vec<Act>)> = Vec::new();
+        self.dropped.retain(|(who, time, acts)| {
+            if *who == author {
+                out.push((*time, acts.clone()));
+            }
+            *who != author
+        });
+        out.extend(
+            self.stale_acts(|who| who == author)
+                .into_iter()
+                .map(|(_, time, acts)| (time, acts)),
+        );
+        out
+    }
+
+    /// The acts of the stale entries of the authors that `of` picks that
+    /// were not put on top again yet, made ready to be written again, with
+    /// their authors and times. Each stale entry is given back once.
+    fn stale_acts(&mut self, of: impl Fn(PublicKey) -> bool) -> Vec<(PublicKey, u64, Vec<Act>)> {
         let stale: Vec<Hash> = self
             .state
             .order
@@ -1240,7 +1310,7 @@ impl Log {
             .enumerate()
             .filter(|(i, h)| {
                 self.state.stale[*i]
-                    && self.known[*h].entry.header.author == author
+                    && of(self.known[*h].entry.header.author)
                     && !self.rebased.contains(*h)
             })
             .map(|(_, h)| *h)
@@ -1257,7 +1327,7 @@ impl Log {
             self.rebased.insert(h);
             let acts: Vec<Act> = k.acts.iter().filter_map(|a| self.again(a)).collect();
             if !acts.is_empty() {
-                out.push((k.entry.header.time, acts));
+                out.push((k.entry.header.author, k.entry.header.time, acts));
             }
         }
         out
@@ -1266,9 +1336,10 @@ impl Log {
     /// Drops the entries before the newest valid checkpoint of the owner
     /// that every entry here is ordered with, and keeps the state there as
     /// the base. Older versions are kept as the checkpoint's retention says.
-    /// Entries made at the same time as the checkpoint (stale) stay, as on
-    /// a node that starts from the snapshot and gets them, so their acts
-    /// can still be put on top again (see [`take_stale`](Self::take_stale)).
+    /// Entries made at the same time as the checkpoint (stale) have no
+    /// effect: they go, and only their hashes stay for a time, so one that
+    /// comes again is not taken. Their acts that were not put on top again
+    /// yet are kept for [`take_stale`](Self::take_stale).
     ///
     /// A log does this by itself when such a checkpoint comes in, so this
     /// changes nothing on a log that is already at its newest one. Gives
@@ -1332,11 +1403,40 @@ impl Log {
                     .or_else(|| base_history.iter().find(|e| e.hash() == *h).cloned())
             })
             .collect();
-        // The entries after the checkpoint, and the stale ones.
         let after: Vec<Entry> = (0..n)
-            .filter(|&j| j != c && !self.state.past[c].has(j))
+            .filter(|&j| j != c && self.state.past[j].has(c))
             .map(|j| self.known[&self.state.order[j]].entry.clone())
             .collect();
+        // The stale entries go: only their hashes (with author and number)
+        // stay, as long as deleted files do. Those made at the same time as
+        // the checkpoint, and those in its past, which the summary does not
+        // count: an entry after one of them still comes in. Their acts that
+        // were not put on top again yet are kept for `take_stale`.
+        let time = checkpoint.header.time;
+        let mut stale: BTreeMap<Hash, Dropped> = self
+            .base
+            .as_ref()
+            .map(|b| b.stale.clone())
+            .unwrap_or_default();
+        stale.extend(
+            (0..n)
+                .filter(|&j| {
+                    j != c
+                        && !self.state.past[j].has(c)
+                        && (self.state.stale[j] || !self.state.past[c].has(j))
+                })
+                .map(|j| {
+                    let h = self.state.order[j];
+                    let header = &self.known[&h].entry.header;
+                    let dropped = Dropped {
+                        author: header.author,
+                        seq: header.seq,
+                        time: header.time,
+                    };
+                    (h, dropped)
+                }),
+        );
+        stale.retain(|_, d| retention.keeps_deleted(d.time, time));
         let snapshot = Snapshot {
             genesis: self.genesis.clone(),
             checkpoint,
@@ -1357,11 +1457,13 @@ impl Log {
                     .filter(|&j| self.state.past[c].has(j))
                     .map(|j| self.state.order[j]),
             );
+            base.stale = stale;
         }
         let count = after.len();
         if !matches!(compacted.take_in(after), (added, None) if added.len() == count) {
             return false;
         }
+        compacted.dropped = self.stale_acts(|_| true);
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
         *self = compacted;
@@ -1403,6 +1505,12 @@ impl Log {
             }
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
+        // The stale entries dropped here stay dropped there.
+        if let (Some(mine), Some(theirs)) = (self.base.as_ref(), fresh.base.as_mut()) {
+            theirs
+                .stale
+                .extend(mine.stale.iter().map(|(h, d)| (*h, *d)));
+        }
         let ours: Vec<Entry> = self.known.values().map(|k| k.entry.clone()).collect();
         // Entries here that the checkpoint covers go into its past (see
         // `insert_batch`): entries that come after them, made at the same

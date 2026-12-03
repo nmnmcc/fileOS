@@ -544,7 +544,14 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
     let mut batch = Log::from_genesis(&genesis).unwrap();
     batch.insert(every).unwrap();
     assert_eq!(batch.digest(), space.digest());
-    assert_eq!(batch.rejected(), space.rejected());
+    // There the stale entries went with the compaction: each entry is the
+    // same, or has no effect and is gone.
+    for (h, why) in space.rejected() {
+        assert!(
+            batch.rejected().get(h) == Some(why) || !batch.has(*h),
+            "{h}: {why}"
+        );
+    }
 }
 
 /// A checkpoint after a take-back made at the same time as a write has the
@@ -595,7 +602,10 @@ fn a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order() {
     // A node that gets b and the checkpoint in one batch, with b first.
     batch.insert(vec![b.clone(), checkpoint]).unwrap();
     assert!(batch.base().is_some() && log.base().is_some());
-    assert!(batch.rejected().contains_key(&b.hash()), "b is stale");
+    assert!(
+        !batch.has(b.hash()),
+        "b is stale, and went with the compaction"
+    );
     assert_eq!(log.digest(), batch.digest());
 }
 
