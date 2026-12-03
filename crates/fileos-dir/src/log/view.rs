@@ -1137,56 +1137,53 @@ impl View<'_> {
                 .filter(|a| matches!(a, Act::Unlink { child: c, .. } if *c == child))
                 .count()
         };
-        match genesis {
-            Some(g) => {
-                // A split: `to` is a new log of the same owner that takes
-                // over `node`. Every node checks it with the first entry of
-                // `to`, which this act holds.
-                if !self.is_dir(node) || !self.in_tree(node) {
-                    return Err(Error::invalid(format!(
-                        "{node} is not a dir in the tree: it cannot get a log of its own"
-                    )));
-                }
-                let (owner, top) = Log::genesis_of(g)?;
-                if g.hash() != to || owner != self.log.owner || top != node {
-                    return Err(Error::invalid(format!(
-                        "the first entry of log {to} is not one of the same owner that takes over {node}"
-                    )));
-                }
-                if unlinks(node) > 0 {
-                    return Err(Error::invalid(
-                        "a split keeps the links of the dir: they name the new log".into(),
-                    ));
-                }
-                // The new log trusts what the owner writes there, so only
-                // the owner splits.
-                if !self.acts_for_owner(who) {
-                    return denied(&format!("give {node} a log of its own: only the owner may"));
-                }
+        if let Some(g) = genesis {
+            // A split: `to` is a new log of the same owner that takes
+            // over `node`. Every node checks it with the first entry of
+            // `to`, which this act holds.
+            if !self.is_dir(node) || !self.in_tree(node) {
+                return Err(Error::invalid(format!(
+                    "{node} is not a dir in the tree: it cannot get a log of its own"
+                )));
             }
-            None => {
-                // A move to another log: out of every place it has here, in
-                // the same entry (each `Unlink` needs `files.delete`), and
-                // `files.read` and `files.change` on what moves, as a move
-                // in the log needs.
-                if self.places_of(node).any(|l| {
-                    !acts.iter().any(|a| {
-                        matches!(a, Act::Unlink { dir, child } if *dir == l.dir && *child == node)
-                    })
-                }) {
-                    return Err(Error::invalid(format!(
-                        "{node} goes to another log but stays in a place here"
-                    )));
-                }
-                let target = if self.in_tree(node) {
-                    self.target(&Resource::Node(node))
-                } else {
-                    Target::Node(node, BTreeSet::from([node]))
-                };
-                for p in [Permission::FilesRead, Permission::FilesChange] {
-                    if !self.holds(who, p, &target) {
-                        return denied(&format!("move {node}: it needs {p}"));
-                    }
+            let (owner, top) = Log::genesis_of(g)?;
+            if g.hash() != to || owner != self.log.owner || top != node {
+                return Err(Error::invalid(format!(
+                    "the first entry of log {to} is not one of the same owner that takes over {node}"
+                )));
+            }
+            if unlinks(node) > 0 {
+                return Err(Error::invalid(
+                    "a split keeps the links of the dir: they name the new log".into(),
+                ));
+            }
+            // The new log trusts what the owner writes there, so only
+            // the owner splits.
+            if !self.acts_for_owner(who) {
+                return denied(&format!("give {node} a log of its own: only the owner may"));
+            }
+        } else {
+            // A move to another log: out of every place it has here, in
+            // the same entry (each `Unlink` needs `files.delete`), and
+            // `files.read` and `files.change` on what moves, as a move
+            // in the log needs.
+            if self.places_of(node).any(|l| {
+                !acts.iter().any(
+                    |a| matches!(a, Act::Unlink { dir, child } if *dir == l.dir && *child == node),
+                )
+            }) {
+                return Err(Error::invalid(format!(
+                    "{node} goes to another log but stays in a place here"
+                )));
+            }
+            let target = if self.in_tree(node) {
+                self.target(&Resource::Node(node))
+            } else {
+                Target::Node(node, BTreeSet::from([node]))
+            };
+            for p in [Permission::FilesRead, Permission::FilesChange] {
+                if !self.holds(who, p, &target) {
+                    return denied(&format!("move {node}: it needs {p}"));
                 }
             }
         }
@@ -1328,7 +1325,7 @@ impl View<'_> {
                 return bad(format!("{} comes in with one version twice", n.id));
             }
             for h in &n.heads {
-                if !good_name(&h.name) && !(n.id == top && h.name.is_empty()) {
+                if !(good_name(&h.name) || n.id == top && h.name.is_empty()) {
                     return bad(format!("{:?} is not a good name", h.name));
                 }
                 let ok = match (n.kind, &h.key) {

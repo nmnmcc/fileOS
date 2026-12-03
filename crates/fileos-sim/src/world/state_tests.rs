@@ -61,7 +61,10 @@ fn log_of(world: &World, node: usize, logs: &[Hash], id: Id) -> Option<Hash> {
 /// whole log and on dirs), split dirs into logs of their own and move files
 /// and dirs between logs, go offline and come back, make checkpoints and
 /// compact.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one match with a case for each kind of step"
+)]
 fn history(seed: u64, steps: usize) {
     let mut random = Random(seed);
     let mut world = World::default();

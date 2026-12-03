@@ -322,7 +322,7 @@ fn of_two_splits_of_one_dir_at_the_same_time_one_wins_and_the_other_log_goes_on_
     let l = world.log(loser, lost).unwrap();
     assert!(l.matches_full_work_out());
     assert_eq!(l.moved_to(), Some(won));
-    assert!(l.files().is_empty());
+    assert_eq!(l.files(), []);
     assert!(
         world
             .events(loser)
@@ -375,25 +375,23 @@ fn only_the_owner_splits_and_only_into_a_log_of_the_same_owner_that_takes_over_t
         to: genesis.hash(),
         genesis: Some(Box::new(genesis)),
     };
-    assert!(
-        world
-            .write(eve, home, vec![moved(genesis.clone())])
-            .is_err()
-    );
+    world
+        .write(eve, home, vec![moved(genesis.clone())])
+        .unwrap_err();
     // Not even Ming may split into a log of another owner, of another dir,
     // or name a log that is not the one of the first entry.
     let ming_key = SecretKey::from_seed(&[1; 32]);
     let (_, other) = Log::create_split(eve_who, &ming_key, 1, 2, x);
-    assert!(world.write(ming, home, vec![moved(other)]).is_err());
+    world.write(ming, home, vec![moved(other)]).unwrap_err();
     let cat_dir = world.mkdir(ming, home, "Other").unwrap();
     let (_, wrong) = Log::create_split(world.who(ming), &ming_key, 1, 3, cat_dir);
-    assert!(world.write(ming, home, vec![moved(wrong)]).is_err());
+    world.write(ming, home, vec![moved(wrong)]).unwrap_err();
     let bad = Act::Moved {
         node: x,
         to: Hash::of(b"another"),
         genesis: Some(Box::new(genesis)),
     };
-    assert!(world.write(ming, home, vec![bad]).is_err());
+    world.write(ming, home, vec![bad]).unwrap_err();
     assert!(world.log(ming, home).unwrap().file(x).is_some());
 }
 
@@ -424,7 +422,7 @@ fn a_move_to_another_log_needs_read_and_change_on_what_moves_and_takes_every_pla
         to: elsewhere,
         genesis: None,
     };
-    assert!(world.write(ming, home, vec![alone]).is_err());
+    world.write(ming, home, vec![alone]).unwrap_err();
     // A move of the top dir is only "this log goes on there", by the owner,
     // alone in its entry.
     let t = top(&world, ming, home);
@@ -433,7 +431,7 @@ fn a_move_to_another_log_needs_read_and_change_on_what_moves_and_takes_every_pla
         to: elsewhere,
         genesis: None,
     };
-    assert!(world.write(eve, home, vec![all]).is_err());
+    world.write(eve, home, vec![all]).unwrap_err();
     assert!(world.log(ming, home).unwrap().file(cat).is_some());
 }
 
@@ -476,16 +474,12 @@ fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
     let (mut world, ming, eve, home, x, cat) = home_with_eve(&[FilesCreate]);
     let (_, eve_who) = person(5);
     // Not an ID that is here.
-    assert!(
-        world
-            .write(eve, home, adopt_file(cat, x, Vec::new()))
-            .is_err()
-    );
-    assert!(
-        world
-            .write(eve, home, adopt_file(x, x, Vec::new()))
-            .is_err()
-    );
+    world
+        .write(eve, home, adopt_file(cat, x, Vec::new()))
+        .unwrap_err();
+    world
+        .write(eve, home, adopt_file(x, x, Vec::new()))
+        .unwrap_err();
     // Not with no place.
     let fake = Id {
         entry: Hash::of(b"fake"),
@@ -493,7 +487,7 @@ fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
     };
     let mut no_link = adopt_file(fake, x, Vec::new());
     no_link.pop();
-    assert!(world.write(eve, home, no_link).is_err());
+    world.write(eve, home, no_link).unwrap_err();
     // A grant to herself on what she brings is a grant by her: it gives
     // nothing she does not have.
     let grant = fileos_dir::AdoptedGrant {
@@ -515,7 +509,7 @@ fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
     let t = top(&world, ming, home);
     let mut split = adopt_file(t, x, Vec::new());
     split.pop();
-    assert!(world.write(ming, home, split).is_err());
+    world.write(ming, home, split).unwrap_err();
 }
 
 #[test]
@@ -538,11 +532,10 @@ fn an_adopt_into_a_split_is_the_owners_and_its_keys_are_of_the_newest_epoch() {
     let wrapped = cat.versions[0].key.clone().unwrap();
     let mut again = adopt_file(x, x, Vec::new());
     again.pop();
-    assert!(world.write(mom, log, again.clone()).is_err());
-    assert!(
-        world.write(ming, log, again).is_err(),
-        "the top dir came in already"
-    );
+    world.write(mom, log, again.clone()).unwrap_err();
+    world
+        .write(ming, log, again)
+        .expect_err("the top dir came in already");
     let fake = Id {
         entry: Hash::of(b"fake"),
         index: 0,
@@ -560,10 +553,9 @@ fn an_adopt_into_a_split_is_the_owners_and_its_keys_are_of_the_newest_epoch() {
         w.dir = x;
         nodes[0].heads[0].key = Some(w);
     }
-    assert!(
-        world.write(mom, log, stale).is_err(),
-        "a key of another epoch"
-    );
+    world
+        .write(mom, log, stale)
+        .expect_err("a key of another epoch");
 }
 
 #[test]

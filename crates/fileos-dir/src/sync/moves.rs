@@ -475,7 +475,10 @@ impl Node {
     /// or in a new split when the dir is still in `from`. For a move, what
     /// it brought into `to` is taken out of the tree there, when no other
     /// move took `node` to `to`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a part of what was moved, and they come from one place"
+    )]
     fn lost(
         &mut self,
         from: Hash,
@@ -558,12 +561,8 @@ impl Node {
         acts: &[Act],
         step: &mut Step,
     ) {
-        let Some(Act::Adopt {
-            from,
-            moved: _,
-            nodes,
-            ..
-        }) = acts.iter().find(|a| matches!(a, Act::Adopt { .. }))
+        let Some(Act::Adopt { from, nodes, .. }) =
+            acts.iter().find(|a| matches!(a, Act::Adopt { .. }))
         else {
             return;
         };
@@ -688,7 +687,10 @@ impl Node {
     /// the old ones. Acts that cannot be written there are left out; the
     /// person is told. Gives back false, and writes nothing, while this
     /// node lacks the keys of `to` that it needs.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a part of what was moved, and they come from one place"
+    )]
     fn carry(
         &mut self,
         from: Hash,
