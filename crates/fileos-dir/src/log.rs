@@ -635,7 +635,17 @@ impl Log {
         let mut first_error = None;
         for entry in entries {
             let hash = entry.hash();
-            if self.known.contains_key(&hash) || self.base_has(&entry) {
+            if self.known.contains_key(&hash) {
+                continue;
+            }
+            if self.base_has(&entry) {
+                // In the past of the checkpoint: entries after it may come
+                // in, as on every node that had it.
+                if self.check_form(&entry).is_ok()
+                    && let Some(base) = self.base.as_mut()
+                {
+                    base.gone.insert(hash);
+                }
                 continue;
             }
             if let Err(e) = self.check_form(&entry) {
@@ -1291,6 +1301,18 @@ impl Log {
         let Ok(mut compacted) = Self::from_snapshot(snapshot) else {
             return false;
         };
+        // The entries it drops stay in the past of the checkpoint, as on a
+        // node that starts from the snapshot and gets them (see
+        // `insert_batch`): an entry that comes after one of them, made at
+        // the same time as the checkpoint, gets in on both. Only those of
+        // this compaction are kept.
+        if let Some(base) = compacted.base.as_mut() {
+            base.gone.extend(
+                (0..n)
+                    .filter(|&j| self.state.past[c].has(j))
+                    .map(|j| self.state.order[j]),
+            );
+        }
         let count = after.len();
         if !matches!(compacted.insert(after), Ok(added) if added.len() == count) {
             return false;
@@ -1331,27 +1353,10 @@ impl Log {
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
         let ours: Vec<Entry> = self.known.values().map(|k| k.entry.clone()).collect();
-        // When things went to other logs before the checkpoint, entries
-        // here that it covers are in its past: entries that come after
-        // them (made at the same time as the checkpoint) get in, stale, so
-        // that `unsettled` finds what they say about what went, and their
-        // authors write it again there.
-        if let Some(base) = fresh.base.as_mut()
-            && !base.snapshot.summary.moves.is_empty()
-        {
-            let covered: Vec<Hash> = ours
-                .iter()
-                .filter(|e| {
-                    base.snapshot
-                        .summary
-                        .logs
-                        .iter()
-                        .any(|(k, _, s)| *k == e.header.author && e.header.seq <= *s)
-                })
-                .map(Entry::hash)
-                .collect();
-            base.gone.extend(covered);
-        }
+        // Entries here that the checkpoint covers go into its past (see
+        // `insert_batch`): entries that come after them, made at the same
+        // time as the checkpoint, get in, stale, so what they say is not
+        // lost.
         let _ = fresh.insert(ours);
         // Our own entries that did not get in, or got in stale, were made at
         // the same time as the checkpoint: their acts go on top again.

@@ -1910,7 +1910,24 @@ impl View<'_> {
                 Act::Unvouch { revocation } => {
                     let r = NodeRevocation::from_bytes(&revocation.0)?;
                     let did = fileos_id::did_hash(&r.did)?;
-                    let signing = self.signing_key(did, &[]).ok_or_else(|| {
+                    // The DID log may be shown by a `Vouch` in the same
+                    // entry (as in a split, which brings both).
+                    let more: Vec<DidOp> = acts
+                        .iter()
+                        .filter_map(|a| match a {
+                            Act::Vouch { ops, cert } => Some((ops, cert)),
+                            _ => None,
+                        })
+                        .filter(|(_, cert)| {
+                            NodeCert::from_bytes(&cert.0)
+                                .ok()
+                                .and_then(|c| fileos_id::did_hash(&c.did).ok())
+                                == Some(did)
+                        })
+                        .flat_map(|(ops, _)| ops.iter())
+                        .filter_map(|o| DidOp::from_bytes(&o.0).ok())
+                        .collect();
+                    let signing = self.signing_key(did, &more).ok_or_else(|| {
                         Error::invalid("a revocation for an identity that is not shown here".into())
                     })?;
                     if !r.verify(signing) {

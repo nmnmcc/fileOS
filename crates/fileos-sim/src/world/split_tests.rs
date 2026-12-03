@@ -1013,9 +1013,9 @@ fn a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted(
     assert_eq!(count(&world, ming, log, changes), 1);
 }
 
-/// Makes an identity with `nodes` as its nodes (`seed` picks its keys),
-/// and gives back its DID hash.
-fn identity(world: &mut World, nodes: &[usize], seed: u8) -> Hash {
+/// Makes an identity with `nodes` as its nodes (`seed` picks its keys, the
+/// signing key from `seed + 1`), and gives back its DID hash and its DID.
+fn identity(world: &mut World, nodes: &[usize], seed: u8) -> (Hash, String) {
     let rotation = SecretKey::from_seed(&[seed; 32]);
     let signing = SecretKey::from_seed(&[seed + 1; 32]);
     let state = fileos_id::State {
@@ -1036,14 +1036,14 @@ fn identity(world: &mut World, nodes: &[usize], seed: u8) -> Hash {
             .set_identity(node, ops.clone(), fileos_core::Bytes(cert.to_bytes()))
             .unwrap();
     }
-    genesis.hash()
+    (genesis.hash(), did)
 }
 
 #[test]
 fn a_split_shows_the_identities_of_its_grants_so_they_work_at_once() {
     let mut world = World::default();
     let (ming, mom, dad) = (world.add(1), world.add(2), world.add(3));
-    let did = identity(&mut world, &[mom], 60);
+    let (did, _) = identity(&mut world, &[mom], 60);
     let home = world.create(ming);
     let photos = world.mkdir(ming, home, "Photos").unwrap();
     world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
@@ -1440,4 +1440,90 @@ fn a_false_adopt_written_before_a_move_keeps_the_data_where_it_is() {
     // What Eve wrote counts as hers.
     let fake = world.log(ming, log).unwrap().file(f).unwrap();
     assert_eq!(fake.versions[0].author, world.key(eve));
+}
+
+/// A node that starts from a snapshot takes an entry made at the same time
+/// as the checkpoint also when it comes with a parent that the checkpoint
+/// covers, as a node that had that parent does: they agree.
+#[test]
+fn an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot() {
+    let (owner, ming) = person(1);
+    let (ana, ana_who) = person(2);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        2,
+        vec![Act::Give {
+            to: ana_who,
+            effect: Effect::Allow,
+            permissions: WRITE.to_vec(),
+            on: Resource::Node(top),
+        }],
+    )
+    .unwrap();
+    let create = |name: &str| Act::Create {
+        kind: FileKind::File,
+        dir: top,
+        name: name.into(),
+        content: Content::of(name.as_bytes()),
+        key: None,
+    };
+    let p = log.write(&owner, 3, vec![create("p")]).unwrap();
+    // Ana writes after `p`, while the owner writes more and makes a
+    // checkpoint: `p` is not a head that the checkpoint names.
+    let mut anas = log.clone();
+    let e = anas.write(&ana, 4, vec![create("e")]).unwrap();
+    log.write(&owner, 5, vec![create("q")]).unwrap();
+    log.checkpoint(&owner, 6, Retention::default()).unwrap();
+    assert!(log.compact());
+    let mut held = log.clone();
+    held.insert(vec![e.clone()]).unwrap();
+    let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+    fresh.insert(vec![p, e.clone()]).unwrap();
+    assert!(held.has(e.hash()));
+    assert!(fresh.has(e.hash()));
+    assert_eq!(fresh.digest(), held.digest());
+}
+
+#[test]
+fn a_split_brings_a_revoked_node_of_an_identity_its_grants_name() {
+    let mut world = World::default();
+    let (ming, mom, aunt, dad) = (world.add(1), world.add(2), world.add(3), world.add(4));
+    let (did, name) = identity(&mut world, &[mom, aunt], 60);
+    let home = world.create(ming);
+    let photos = world.mkdir(ming, home, "Photos").unwrap();
+    world
+        .write(
+            ming,
+            home,
+            vec![Act::Give {
+                to: Principal::Identity(did),
+                effect: Effect::Allow,
+                permissions: READ.to_vec(),
+                on: Resource::Node(photos),
+            }],
+        )
+        .unwrap();
+    for n in [mom, aunt] {
+        world.connect(ming, n);
+        world.disconnect(ming, n);
+    }
+    let signing = SecretKey::from_seed(&[61; 32]);
+    let revocation = fileos_id::NodeRevocation::sign(&name, &signing, world.key(aunt));
+    world
+        .write(
+            ming,
+            home,
+            vec![Act::Unvouch {
+                revocation: fileos_core::Bytes(revocation.to_bytes()),
+            }],
+        )
+        .unwrap();
+    assert!(!world.log(ming, home).unwrap().is_node_of(world.key(aunt), did));
+    // The split brings the vouches and the revocation, in one entry.
+    let (log, _) = world.share(ming, home, photos, world.who(dad), &READ).unwrap();
+    let l = world.log(ming, log).unwrap();
+    assert!(l.is_node_of(world.key(mom), did));
+    assert!(!l.is_node_of(world.key(aunt), did));
 }
