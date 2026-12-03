@@ -323,3 +323,273 @@ fn of_two_splits_of_one_dir_at_the_same_time_one_wins_and_the_other_log_goes_on_
     }
     agree(&world, &[laptop, phone, mom, dad], won);
 }
+
+/// Ming's home log with `Photos/cat.jpg`, and Eve, who may do `eve` on the
+/// whole log and keeps it.
+fn home_with_eve(eve: &[Permission]) -> (World, usize, usize, Hash, Id, Id) {
+    let mut world = World::default();
+    let (ming, eve_node) = (world.add(1), world.add(5));
+    let home = world.create(ming);
+    let x = world.mkdir(ming, home, "Photos").unwrap();
+    let cat = world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
+    let mut given = vec![DataKeep, FilesRead];
+    given.extend_from_slice(eve);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, eve_node, &given, all).unwrap();
+    world.connect(ming, eve_node);
+    world.follow(eve_node, home);
+    (world, ming, eve_node, home, x, cat)
+}
+
+#[test]
+fn only_the_owner_splits_and_only_into_a_log_of_the_same_owner_that_takes_over_the_dir() {
+    // Eve may do all but act for the owner.
+    let (mut world, ming, eve, home, x, _) = home_with_eve(&MANAGE);
+    let err = world.split(eve, home, x).unwrap_err();
+    assert!(err.to_string().contains("only the owner"), "{err}");
+    let (eve_key, eve_who) = person(5);
+    // By hand: a split into a log of Ming that Eve made.
+    let (_, genesis) = Log::create_split(world.who(ming), &eve_key, 1, 1, x);
+    let moved = |genesis: fileos_dir::Entry| Act::Moved {
+        node: x,
+        to: genesis.hash(),
+        genesis: Some(Box::new(genesis)),
+    };
+    assert!(world.write(eve, home, vec![moved(genesis.clone())]).is_err());
+    // Not even Ming may split into a log of another owner, of another dir,
+    // or name a log that is not the one of the first entry.
+    let ming_key = SecretKey::from_seed(&[1; 32]);
+    let (_, other) = Log::create_split(eve_who, &ming_key, 1, 2, x);
+    assert!(world.write(ming, home, vec![moved(other)]).is_err());
+    let cat_dir = world.mkdir(ming, home, "Other").unwrap();
+    let (_, wrong) = Log::create_split(world.who(ming), &ming_key, 1, 3, cat_dir);
+    assert!(world.write(ming, home, vec![moved(wrong)]).is_err());
+    let bad = Act::Moved {
+        node: x,
+        to: Hash::of(b"another"),
+        genesis: Some(Box::new(genesis)),
+    };
+    assert!(world.write(ming, home, vec![bad]).is_err());
+    assert!(world.log(ming, home).unwrap().file(x).is_some());
+}
+
+#[test]
+fn a_move_to_another_log_needs_read_and_change_on_what_moves_and_takes_every_place() {
+    // Eve may only delete: as a delete, a move must not take what she
+    // cannot change out of the log for good.
+    let (mut world, ming, eve, home, x, cat) = home_with_eve(&[FilesDelete]);
+    let elsewhere = Hash::of(b"Eve's log");
+    let mv = |node| {
+        vec![
+            Act::Moved {
+                node,
+                to: elsewhere,
+                genesis: None,
+            },
+            Act::Unlink { dir: x, child: node },
+        ]
+    };
+    let err = world.write(eve, home, mv(cat)).unwrap_err();
+    assert!(err.to_string().contains("files.change"), "{err}");
+    // With the rights, a move must take it out of every place.
+    let alone = Act::Moved {
+        node: cat,
+        to: elsewhere,
+        genesis: None,
+    };
+    assert!(world.write(ming, home, vec![alone]).is_err());
+    // A move of the top dir is only "this log goes on there", by the owner,
+    // alone in its entry.
+    let t = top(&world, ming, home);
+    let all = Act::Moved {
+        node: t,
+        to: elsewhere,
+        genesis: None,
+    };
+    assert!(world.write(eve, home, vec![all]).is_err());
+    assert!(world.log(ming, home).unwrap().file(cat).is_some());
+}
+
+/// The parts of an `Adopt` of one file `id` into the dir `dir` of `log`.
+fn adopt_file(id: Id, dir: Id, grants: Vec<fileos_dir::AdoptedGrant>) -> Vec<Act> {
+    let (author, _) = person(5);
+    vec![
+        Act::Adopt {
+            from: Hash::of(b"a log"),
+            moved: id,
+            nodes: vec![fileos_dir::Adopted {
+                id,
+                kind: FileKind::File,
+                heads: vec![fileos_dir::Head {
+                    version: id,
+                    name: "f".into(),
+                    content: Content::of(b"f"),
+                    author: author.public(),
+                    time: 1,
+                    key: None,
+                }],
+                dirs: Vec::new(),
+                keys: Vec::new(),
+            }],
+            grants,
+        },
+        Act::Link {
+            dir,
+            child: id,
+            log: None,
+            place: true,
+            key: None,
+        },
+    ]
+}
+
+#[test]
+fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
+    // Eve may make files in Ming's log, and nothing more.
+    let (mut world, ming, eve, home, x, cat) = home_with_eve(&[FilesCreate]);
+    let (_, eve_who) = person(5);
+    // Not an ID that is here.
+    assert!(world.write(eve, home, adopt_file(cat, x, Vec::new())).is_err());
+    assert!(world.write(eve, home, adopt_file(x, x, Vec::new())).is_err());
+    // Not with no place.
+    let fake = Id {
+        entry: Hash::of(b"fake"),
+        index: 0,
+    };
+    let mut no_link = adopt_file(fake, x, Vec::new());
+    no_link.pop();
+    assert!(world.write(eve, home, no_link).is_err());
+    // A grant to herself on what she brings is a grant by her: it gives
+    // nothing she does not have.
+    let grant = fileos_dir::AdoptedGrant {
+        was: fake,
+        to: eve_who,
+        effect: Effect::Allow,
+        permissions: vec![AccessGive, FilesChange, FilesDelete],
+        on: fake,
+    };
+    world.write(eve, home, adopt_file(fake, x, vec![grant])).unwrap();
+    let s = world.log(ming, home).unwrap();
+    assert_eq!(s.parent(fake), Some(x));
+    for p in [AccessGive, FilesChange, FilesDelete] {
+        assert!(!s.may(eve_who, p, &Resource::Node(fake)), "{p}");
+    }
+    // Into the top dir of a log that is not a split: no.
+    let t = top(&world, ming, home);
+    let mut split = adopt_file(t, x, Vec::new());
+    split.pop();
+    assert!(world.write(ming, home, split).is_err());
+}
+
+#[test]
+fn an_adopt_into_a_split_is_the_owners_and_its_keys_are_of_the_newest_epoch() {
+    let mut world = World::default();
+    let (ming, mom) = (world.add(1), world.add(2));
+    let home = world.create(ming);
+    let x = world.mkdir(ming, home, "Photos").unwrap();
+    let cat_id = world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
+    // The key of the cat in the old log, before the split.
+    let home_cat = world.log(ming, home).unwrap().history(cat_id);
+    // Mom may write in the new log, and tries to bring in the top dir
+    // again, or a file with a key wrapped for another file or under a key
+    // of the old log.
+    let (log, _) = world.share(ming, home, x, world.who(mom), &WRITE).unwrap();
+    world.connect(ming, mom);
+    world.follow(mom, log);
+    let n = world.log(ming, log).unwrap();
+    let cat = n.lookup("cat.jpg")[0].clone();
+    let wrapped = cat.versions[0].key.clone().unwrap();
+    let mut again = adopt_file(x, x, Vec::new());
+    again.pop();
+    assert!(world.write(mom, log, again.clone()).is_err());
+    assert!(world.write(ming, log, again).is_err(), "the top dir came in already");
+    let fake = Id {
+        entry: Hash::of(b"fake"),
+        index: 0,
+    };
+    let mut copied = adopt_file(fake, x, Vec::new());
+    if let Act::Adopt { nodes, .. } = &mut copied[0] {
+        nodes[0].heads[0].key = Some(wrapped.clone());
+    }
+    let err = world.write(mom, log, copied).unwrap_err();
+    assert!(err.to_string().contains("not good here"), "{err}");
+    let mut stale = adopt_file(fake, x, Vec::new());
+    if let Act::Adopt { nodes, .. } = &mut stale[0] {
+        let mut w = home_cat[0].key.clone().unwrap();
+        w.to = fileos_dir::crypto::For::Node(fake);
+        w.dir = x;
+        nodes[0].heads[0].key = Some(w);
+    }
+    assert!(world.write(mom, log, stale).is_err(), "a key of another epoch");
+}
+
+#[test]
+fn bringing_back_what_left_needs_delete_where_links_to_it_stop_counting() {
+    // Eve may make files anywhere in Ming's log, but not delete.
+    let (mut world, ming, eve, home, x, _) = home_with_eve(&[FilesCreate]);
+    let mom = world.add(2);
+    let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
+    let s = world.log(ming, home).unwrap();
+    let t = s.top();
+    assert_eq!(s.outside(t), [(x, log, true)]);
+    // A dir with the ID of Photos, from Eve: it would take the link to the
+    // real one out of Ming's tree.
+    let mut fake = adopt_file(x, t, Vec::new());
+    if let Act::Adopt { nodes, .. } = &mut fake[0] {
+        nodes[0].kind = FileKind::Dir;
+        nodes[0].heads[0].content = Content::empty();
+        nodes[0].heads[0].name = "Photos".into();
+    }
+    let err = world.write(eve, home, fake).unwrap_err();
+    assert!(err.to_string().contains("bring"), "{err}");
+    assert_eq!(world.log(ming, home).unwrap().outside(t), [(x, log, true)]);
+}
+
+#[test]
+fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
+    let mut world = World::default();
+    let (ming, ana, mom) = (world.add(1), world.add(2), world.add(3));
+    let home = world.create(ming);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &WRITE, all).unwrap();
+    world.connect(ming, ana);
+    world.follow(ana, home);
+    let photos = world.mkdir(ming, home, "Photos").unwrap();
+    let x = world.mkdir(ming, home, "Photos/2026").unwrap();
+    world.put(ming, home, "Photos/2026/cat.jpg", b"cat").unwrap();
+    let f = world.put(ming, home, "Notes/f", b"f").unwrap();
+    world.link(ming, home, f, x).unwrap();
+    let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
+    world.move_to(ming, home, f, log, x).unwrap();
+    world.put(ana, home, "Notes/g", b"g").unwrap();
+    let mut full = world.log(ming, home).unwrap().clone();
+    let full_log = world.log(ming, log).unwrap().clone();
+    for l in [home, log] {
+        world.checkpoint(ming, l).unwrap();
+        assert!(world.compact(ming, l));
+        assert!(world.compact(ana, l) || l == log);
+    }
+    for (l, full) in [(home, &mut full), (log, &mut full_log.clone())] {
+        let entries = world.log(ming, l).unwrap().entries();
+        full.insert(entries).unwrap();
+        let s = world.log(ming, l).unwrap();
+        assert!(s.base().is_some());
+        assert_eq!(s.digest(), full.digest(), "{l}");
+        for id in full.files().into_iter().map(|f| f.id) {
+            assert_eq!(s.parent(id), full.parent(id));
+        }
+    }
+    let s = world.log(ming, home).unwrap();
+    assert_eq!(s.outside(photos), [(x, log, true)]);
+    assert_eq!(s.moved(x), Some(log));
+    agree(&world, &[ming, ana], home);
+    // A new node starts from the snapshot.
+    let late = world.add(4);
+    world
+        .give(ming, home, late, &READ, Resource::Node(top(&world, ming, home)))
+        .unwrap();
+    world.connect(ming, late);
+    world.follow(late, home);
+    assert_eq!(world.log(late, home).unwrap().outside(photos), [(x, log, true)]);
+    agree(&world, &[ming, ana, late], home);
+}
