@@ -160,33 +160,25 @@ the rights a phone asks for, and what it is like to use:
 - Getting an app is a wall in itself: find it, put it on, update it, give
   it rights. A browser asks for no rights, and any device can open a link.
 
-The way to do it comes from
-[Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) and the
-project after it, [Scramjet](https://github.com/MercuryWorkshop/scramjet):
-a web proxy made with a Service Worker, which runs a whole website inside
-the proxy.
+**Nothing is rewritten.** Web proxies like
+[Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) rewrite
+HTML, JS and CSS because they hold only the middle, and proxy other
+people's websites. fileOS holds both ends: the front is fileos.app with its
+Service Worker, and the back is the reverse proxy on the authority at home.
+So every problem is solved at one end, with the pages as they are:
 
-- **Every service has its own origin** (see the part before this), so
-  relative addresses work as they are, and less has to be rewritten than in
-  Ultraviolet.
-- **The Service Worker takes every request and every page change** and
-  sends it over a WebRTC data channel to the authority at home. The
-  authority sends it on to the fileOS app or outside service.
-- **A script put into every page takes care of what the Service Worker
-  does not see:** WebSocket, fixed addresses (such as
-  `http://192.168.1.5:2283` on the home network), cookies (an answer made
-  by a Service Worker cannot set cookies, so the proxy keeps them),
-  `location`, `postMessage` and workers. The client script of Ultraviolet
-  is in parts for these same things.
+| Problem                   | Where it is solved                                                                                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Relative addresses        | Nothing to do: every service has its own origin                                                                                                                                                                                                          |
+| Fixed full addresses      | The back: the outside service has its fileOS address set as its public address (Immich, Jellyfin and others have this setting); the authority sets `Host` and `X-Forwarded-*`, as Caddy does                                                             |
+| Requests and page changes | The front: the Service Worker takes fetch, XHR, pictures, video, `EventSource` and page changes, and sends them over a WebRTC data channel to the authority                                                                                              |
+| Cookies                   | The back: an answer made by a Service Worker cannot set cookies, so the authority keeps the cookies of outside services for every browser session. Cookies that page scripts read are put in the browser by the Service Worker with the Cookie Store API |
+| WebSocket                 | **Not decided**: a Service Worker does not see WebSocket; see [Not decided yet](#not-decided-yet)                                                                                                                                                        |
+
 - **The line lives in a page of fileos.app.** RTCPeerConnection cannot be
   used in a Service Worker or a worker, so a page of fileos.app (or a
   hidden iframe) keeps the WebRTC line, and the Service Worker uses it
-  through a `MessagePort`. The transport of Ultraviolet (bare-mux) can be
-  changed; ours is this data channel.
-- **The cost:** rewriting never works for every website. We keep tests for
-  the outside services people use most (the web pages of Immich, Jellyfin,
-  Vaultwarden, Home Assistant and others). Ultraviolet is no longer kept
-  up, and its license is AGPL-3.0; check licenses before using its code.
+  through a `MessagePort`.
 - **What a web page still cannot do:** run in the background, for example
   to back up photos from a phone (when fileos.app is open it can upload,
   and photos can be shared to it from the photo app). Notifications work
@@ -342,14 +334,16 @@ stolen disk.
    `budget`, and decide if DTLS with RustCrypto is right (today the rule is
    that TLS is rustls with ring).
 7. **The web proxy:** the Service Worker sends requests through the
-   WebRTC line in a page; the script in pages takes WebSocket, cookies and
-   fixed addresses; the web pages of outside services people use most work
-   in the proxy.
+   WebRTC line in a page; support for the Cookie Store API in browsers; the
+   web pages of outside services people use most (Immich, Jellyfin,
+   Vaultwarden, Home Assistant and others) work with no rewriting.
 8. **How fast WebAssembly is on home hardware**, for example to make small
    pictures.
 
 ## Not decided yet
 
+- WebSocket of outside services: a Service Worker does not see it, so
+  `new WebSocket()` in a page connects to the app domain, not to home.
 - Who gives the data relay: will the project run one with limits?
 - The issuer URL for outside services, and how forward auth works.
 - How fileos.app on a new device knows which authority to connect to: the
@@ -369,8 +363,7 @@ stolen disk.
    come first, at the same time as step 2.
 4. **Accounts:** the admin, invites, passkeys, devices and sessions,
    groups, home dirs, quotas.
-5. **fileos.app:** the client in the browser, and the web proxy after
-   Ultraviolet.
+5. **fileos.app:** the client in the browser and the web proxy.
 6. **Services:** the front door for outside services, standard OIDC,
    forward auth.
 7. **Running it:** packages and system services, updates by themselves,

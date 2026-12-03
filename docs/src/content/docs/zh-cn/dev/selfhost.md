@@ -91,13 +91,17 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 - VPN 要系统权限，弹出“这个 App 能看到你的所有流量”的提示；手机同时只能开一个 VPN，而很多人已经在用一个；它一直在后台，耗电。在中国大陆，应用商店不能上架 VPN 类的 App。
 - 装 App 本身就是门槛：要找、要装、要更新、要给权限。浏览器里什么权限都不要，任何设备打开一个链接就能用。
 
-做法参考 [Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) 和它的后继 [Scramjet](https://github.com/MercuryWorkshop/scramjet)：用 Service Worker 做的网页代理，能让一个完整的网站在代理里运行。
+**不改写任何东西。** [Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) 这类网页代理要改写 HTML、JS 和 CSS，是因为它们只控制中间一层，要代理的是别人的网站。fileOS 两端都是自己的：前端是 fileos.app 和它的 Service Worker，后端是家里权威上的反向代理。所以每样东西都能在一端按原样解决：
 
-- **每个服务在自己的 origin 上**（见上一节），所以相对地址天然可用，需要改写的比 Ultraviolet 少。
-- **Service Worker 截下页面的每个请求和每次跳转**，经 WebRTC 数据通道送到家里的权威，再由权威转给 fileOS App 或外部服务。
-- **注入页面的脚本接管 Service Worker 看不到的东西：** WebSocket、写死的地址（比如指向家里局域网的 `http://192.168.1.5:2283`）、Cookie（Service Worker 生成的回应不能设置 Cookie，所以在代理里模拟）、`location`、`postMessage` 和 Worker。Ultraviolet 的客户端脚本正是按这些分块的。
-- **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。Ultraviolet 的传输层（bare-mux）可以替换，我们的传输就是这条数据通道。
-- **代价：** 改写不可能对所有网站都对。我们为常用的外部服务（Immich、Jellyfin、Vaultwarden 的网页、Home Assistant 等）维护兼容性测试。Ultraviolet 已经不再维护；它的许可证是 AGPL-3.0，用它的代码之前要核对许可证。
+| 问题             | 在哪一端解决                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 相对地址         | 不用做：每个服务在自己的 origin 上                                                                                                                                       |
+| 写死的绝对地址   | 后端：外部服务把它在 fileOS 中的地址配置为自己的公开地址（Immich、Jellyfin 等都有这个设置）；权威像 Caddy 那样设置 `Host` 和 `X-Forwarded-*`                             |
+| 页面的请求和跳转 | 前端：Service Worker 截下 fetch、XHR、图片、视频、`EventSource` 和跳转，经 WebRTC 数据通道送到权威                                                                       |
+| Cookie           | 后端：Service Worker 生成的回应不能设置 Cookie，所以权威为每个浏览器会话保存外部服务的 Cookie。页面脚本要读的 Cookie，由 Service Worker 用 Cookie Store API 放到浏览器中 |
+| WebSocket        | **尚未决定**：Service Worker 截不到 WebSocket，见[尚未决定](#尚未决定)                                                                                                   |
+
+- **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。
 - **网页仍做不到的：** 在后台运行，比如手机在后台自动备份照片（打开 fileos.app 时可以上传，也可以从相册“分享”给它）。通知可以用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
 
 ### WebRTC first
@@ -183,11 +187,12 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 4. **str0m 的健壮性。** litep2p 遇到过 str0m 收到超大 UDP 包时 panic 的问题。我们要有自己的 fuzz 和模拟测试，并跟进上游。
 5. **在中国大陆实测：** fileos.app 以及会合、信令、STUN 服务能稳定访问（包括第一次打开网页时；Google 的 STUN 在国内不能用），在手机网络和家宽上用 IPv4 和 IPv6 测打洞的成功率。
 6. **编译时间和加密库：** 用 `budget` 测量 str0m 和 sctp-proto 的代价；决定 DTLS 用 RustCrypto 是否可以（现在的规则是 TLS 用 rustls 加 ring）。
-7. **网页代理：** Service Worker 经页面上的 WebRTC 连接转发请求；注入的脚本接管 WebSocket、Cookie 和写死的地址；常用外部服务的网页在代理中能否正常工作。
+7. **网页代理：** Service Worker 经页面上的 WebRTC 连接转发请求；Cookie Store API 在各浏览器中的支持；常用外部服务（Immich、Jellyfin、Vaultwarden、Home Assistant 等）的网页不经改写能否正常工作。
 8. **WebAssembly 在家用硬件上的速度**，比如生成缩略图。
 
 ## 尚未决定
 
+- 外部服务的 WebSocket：Service Worker 截不到它，页面中的 `new WebSocket()` 会直接连到 App 域名，而不是家里。
 - 数据中继由谁提供：项目要不要运行一个有限额的中继。
 - 外部服务的 issuer URL 和 forward auth 的具体做法。
 - 在新设备上，fileos.app 怎样知道去连哪个权威：记住上次的、输入家庭的名字，或者扫邀请码。
@@ -199,7 +204,7 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 2. **数据层改为权威模型：** 替换因果图和 #56 的拆分。其他一切都建立在它之上。
 3. **网络改为 WebRTC first：** 在 str0m 上的连接、信令、STUN、TURN 和 mDNS，替换 `fileos-net` 和 libp2p。上面的验证 1 到 6 先做，和第 2 步同时进行。
 4. **账号：** 管理员、邀请、passkey、设备与会话、组、家目录、配额。
-5. **fileos.app：** 浏览器中的客户端，以及参考 Ultraviolet 的网页代理。
+5. **fileos.app：** 浏览器中的客户端和网页代理。
 6. **服务：** 外部服务的前门、标准的 OIDC、forward auth。
 7. **运维：** 安装和系统服务、自动升级、备份与验证、告警、导出。
 8. **文件在人用的地方：** WebDAV（挂载和同步），然后是 CalDAV/CardDAV 和 Bitwarden。
