@@ -456,7 +456,8 @@ Again {
 这些规则在检查的第 3 步中，和强移除一样。它们使用通过第 1 步的 `Moved` 和 `Adopt` 动作：
 
 - 两个同时发生、节点集合有重叠的 `Moved` 动作中，动作 ID 最小的生效，另一个不生效。同一个 ID 的两个 `Adopt` 也一样。
-- 如果状态中某个文件或目录的 ID 与 `Adopt` 带来的 ID 来自同一个条目（状态中的动作创建的，或者基础保留的，无论在树中还是在回收站中），这个 `Adopt` 就不生效：这个 ID 属于创建它的动作。这只取决于状态，有相同条目的每个节点上状态都一样，无论各自怎样压缩过，也与条目到达的顺序无关（条目可以声称与任何其他条目同时写）。唯一允许的情况是本日志的 `Moved` 曾把这个 ID 移出：它回来了。很久以前已被丢弃的文件的 ID 可以被接管，每个节点上都一样：本日志中已经没有东西指向它。测试：`an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`、`nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`、`a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`。
+- 如果某个**在这里创建的**文件或目录的 ID 与 `Adopt` 带来的 ID 来自同一个条目，这个 `Adopt` 就不生效。在这里创建，指由本日志的 `Create` 创建（不是由 `Adopt` 带来的），并按摘要的方式计算：每个检查点在 `Summary::made_here` 中保留它保留的、在这里创建的文件和目录（由上一个检查点之后的 `Create` 创建，或由上一个检查点保留）。对 `Adopt` 所在的条目，这个集合是它过去中最新的检查点的集合，加上该检查点之后的每个 `Create`（包括与该条目同时的）。所以在有相同条目的每个节点上都一样，无论各自怎样压缩过，也与顺序无关（条目可以声称与任何其他条目同时写）。唯一允许的情况是本日志的 `Moved` 曾把这个 ID 移出：它回来了。检查点丢弃的文件的 ID 可以被接管，在每个压缩过的节点上都一样：本日志中已经没有东西指向它。从未压缩过的节点的回收站里仍有那个文件，所以会拒绝，和它对待关于已丢弃文件的每个动作一样。另一个日志同一条目中的第二个文件可以像第一个一样进来。测试：`an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`、`nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`、`a_second_file_of_one_entry_of_another_log_comes_in_on_every_node`、`every_node_keeps_a_copy_its_makers_however_compacted`、`a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`。
+- `Id::this_entry` 只能在 `Create`（及其密钥的包装）中指向目录，并且只能指向本条目中更早的 `Create` 创建的目录。在其他任何地方（`Adopt`、`Link`、`Unlink`、`Change`、`Moved`、`Give`、`Take`、组、`Keys`），带有它的条目无效。测试：`an_act_of_its_own_entry_may_be_named_only_as_the_dir_of_a_create`。
 - 与一个生效的 `Moved` 同时发生、并且涉及移走的节点（或其上授权）的条目，在旧日志中不生效。移走的节点在留下的目录中的链接不算涉及它。
 
 然后节点做的事（`Log::unsettled`，每次日志变化时都做，节点启动时由 `Node::resume` 做）：

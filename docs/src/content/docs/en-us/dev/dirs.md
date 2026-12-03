@@ -765,18 +765,33 @@ These rules are in step 3 of the check, as strong removal is. They use the
 - Of two `Moved` acts at the same time on sets of nodes that overlap, the one
   with the lowest act ID takes effect; the other has no effect. The same for
   two `Adopt` acts of one ID.
-- An `Adopt` of an ID has no effect when a file or dir of the state has an
-  ID from the same entry: one that an act in the state made, or one that
-  the base keeps (live or in the trash). That ID belongs to the act that
-  made it. This depends only on the state, which is the same on every node
-  with the same entries, however each was compacted, and not on the order
-  the entries came in (an entry can say it was made at the same time as
-  any other). The one case it allows is an ID that a `Moved` of this log
-  took out: it comes back. An ID of a file that was dropped long ago can be
-  adopted, on every node alike: nothing in this log names it any more.
-  Tests: `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`,
+- An `Adopt` of an ID has no effect when a file or dir **made here** has an
+  ID from the same entry. Made here means made by a `Create` of this log
+  (not brought by an `Adopt`), and counted as the summaries count it: each
+  checkpoint keeps, in `Summary::made_here`, the files and dirs it keeps
+  that were made here (by a `Create` since the checkpoint before, or kept
+  by that one). For the entry of the `Adopt`, the set is that of the newest
+  checkpoint in its past, and every `Create` after that checkpoint, also at
+  the same time as the entry. So it is the same on every node with the same
+  entries, however each was compacted, and in any order (an entry can say
+  it was made at the same time as any other). The one case it allows is an
+  ID that a `Moved` of this log took out: it comes back. An ID of a file
+  that a checkpoint dropped can be adopted, on every compacted node alike:
+  nothing in this log names it any more. A node that was never compacted
+  still has that file in its trash, so it refuses it, as it does every act
+  about a dropped file. A second file from one entry of another log comes
+  in as the first did. Tests:
+  `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`,
   `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
+  `a_second_file_of_one_entry_of_another_log_comes_in_on_every_node`,
+  `every_node_keeps_a_copy_its_makers_however_compacted`,
   `a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`.
+- `Id::this_entry` may name a dir only in a `Create` (and the wrap of its
+  key), and only a dir that an earlier `Create` of the entry makes. In
+  every other place (an `Adopt`, a `Link`, an `Unlink`, a `Change`, a
+  `Moved`, a `Give`, a `Take`, a group, `Keys`) an entry with it is not
+  valid. Test:
+  `an_act_of_its_own_entry_may_be_named_only_as_the_dir_of_a_create`.
 - An entry at the same time as a `Moved` that takes effect, and that is about
   a node that moved (or a grant on one), has no effect in the old log. A
   link of the moved node in a dir that stays is not about it.
