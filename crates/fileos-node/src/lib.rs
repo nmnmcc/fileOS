@@ -1374,9 +1374,8 @@ impl Inner {
         let step = self
             .node
             .checkpoint(space, (self.clock)(), Retention::default())?;
+        // The log compacts to the checkpoint at once.
         self.process(step, changed)?;
-        let (_, step) = self.node.compact(space);
-        self.apply(step, changed)?;
         self.save(space)
     }
 
@@ -1712,24 +1711,17 @@ impl Inner {
     }
 
     /// The default policy: a node makes a checkpoint of a space it owns when
-    /// the space has many entries, and every node compacts when it can.
+    /// the space has many entries. Every node compacts to it when it comes
+    /// in (in `fileos-dir`), so there is nothing to do for the others.
     fn maybe_checkpoint(&mut self, space: Hash, changed: &Changed) {
         let Some(s) = self.node.space(space) else {
             return;
         };
-        if s.len() < CHECKPOINT_AFTER {
+        if s.len() < CHECKPOINT_AFTER || s.owner() != Principal::Key(self.key.public()) {
             return;
         }
-        let mine = s.owner() == Principal::Key(self.key.public());
-        let result = if mine {
-            self.checkpoint(space, changed)
-        } else {
-            let (compacted, step) = self.node.compact(space);
-            self.apply(step, changed)
-                .and_then(|_| if compacted { self.save(space) } else { Ok(()) })
-        };
-        if let Err(e) = result {
-            tracing::warn!(name: "node.space.checkpoint.failed", %space, error = %e, "space could not be compacted");
+        if let Err(e) = self.checkpoint(space, changed) {
+            tracing::warn!(name: "node.space.checkpoint.failed", %space, error = %e, "a checkpoint could not be made");
         }
     }
 

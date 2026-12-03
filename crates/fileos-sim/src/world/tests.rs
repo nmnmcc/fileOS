@@ -236,9 +236,10 @@ fn compaction_keeps_the_same_state_and_drops_the_entries() {
     }
     world.put(mom, space, "other", b"x").unwrap();
     let before = digest(&world, ming, space);
+    // Every node compacts at once when it has the checkpoint.
     world.checkpoint(ming, space).unwrap();
-    assert!(world.compact(ming, space));
-    assert!(world.compact(mom, space));
+    assert!(!world.compact(ming, space));
+    assert!(!world.compact(mom, space));
     assert_eq!(digest(&world, ming, space), before);
     assert_eq!(digest(&world, mom, space), before);
     assert_eq!(
@@ -259,7 +260,6 @@ fn a_new_node_starts_from_the_snapshot() {
     let (mut world, ming, _mom, space) = family();
     world.put(ming, space, "a", b"a").unwrap();
     world.checkpoint(ming, space).unwrap();
-    world.compact(ming, space);
     world.put(ming, space, "b", b"b").unwrap();
 
     let box_ = world.add(5);
@@ -284,7 +284,6 @@ fn a_change_made_offline_at_the_same_time_as_a_checkpoint_is_put_on_top_again() 
         .unwrap();
     world.put(mom, space, "new", b"made offline").unwrap();
     world.checkpoint(ming, space).unwrap();
-    world.compact(ming, space);
 
     world.connect(ming, mom);
     assert_eq!(world.read(ming, space, "notes"), [b"mom, offline".to_vec()]);
@@ -307,7 +306,6 @@ fn a_node_that_was_away_long_gets_the_snapshot_and_keeps_its_work() {
     for i in 0..3u8 {
         world.put(ming, space, &format!("f{i}"), &[i]).unwrap();
         world.checkpoint(ming, space).unwrap();
-        world.compact(ming, space);
     }
     world.connect(ming, mom);
     assert_eq!(world.read(mom, space, "f2"), [vec![2]]);
@@ -322,11 +320,16 @@ fn only_the_owner_or_a_holder_of_space_checkpoint_makes_checkpoints() {
     world
         .give(ming, space, mom, &[Permission::DataCheckpoint], all(space))
         .unwrap();
+    // A checkpoint of another key is not one to compact to.
     world.checkpoint(mom, space).unwrap();
     assert!(!world.compact(mom, space));
+    assert!(world.log(mom, space).unwrap().base().is_none());
 
+    // One of the owner: every node compacts to it at once.
     world.checkpoint(ming, space).unwrap();
-    assert!(world.compact(ming, space));
+    for node in [ming, mom] {
+        assert!(world.log(node, space).unwrap().base().is_some());
+    }
     assert_eq!(digest(&world, ming, space), digest(&world, mom, space));
 }
 
@@ -343,7 +346,6 @@ fn old_versions_get_thinner_with_age() {
     }
     let all_versions = world.log(ming, space).unwrap().history(notes).len();
     world.checkpoint(ming, space).unwrap();
-    world.compact(ming, space);
     let kept = world.log(ming, space).unwrap().history(notes).len();
     assert!(all_versions > 400);
     // About one an hour for a day, then one a day: about 24 + 3 + 1.
@@ -644,8 +646,6 @@ fn a_deleted_file_cannot_be_opened_once_its_keys_are_dropped() {
     world.take(ming, space, grant).unwrap();
     world.wait(31 * 24 * 60 * 60 * 1000);
     world.checkpoint(ming, space).unwrap();
-    world.compact(ming, space);
-    world.compact(mom, space);
     for node in [ming, mom] {
         let n = &mut world.nodes[node];
         let s = n.node.log(space).unwrap();
@@ -684,8 +684,6 @@ fn keys_go_to_the_newest_recipient_key_and_old_secrets_are_destroyed() {
     world.rotate(mom);
     world.rotate(mom);
     world.checkpoint(ming, space).unwrap();
-    world.compact(ming, space);
-    world.compact(mom, space);
     assert_eq!(world.read(mom, space, "later"), [b"new".to_vec()]);
     let kept = world.nodes[mom].node.recipients();
     assert_eq!(kept.len(), 2, "only the newest and the one before");

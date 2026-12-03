@@ -648,7 +648,19 @@ impl Log {
         error.map_or(Ok(added), Err)
     }
 
+    /// Takes in entries, as [`insert`](Self::insert) does, and compacts at
+    /// once when an owner checkpoint that counts came in with them (see
+    /// [`compact`](Self::compact)). Then every node has the same state after
+    /// the checkpoint: its summary and the entries after it.
     pub(crate) fn insert_batch(&mut self, entries: Vec<Entry>) -> (Vec<Hash>, Option<Error>) {
+        let out = self.take_in(entries);
+        if !out.0.is_empty() {
+            self.compact();
+        }
+        out
+    }
+
+    fn take_in(&mut self, entries: Vec<Entry>) -> (Vec<Hash>, Option<Error>) {
         let mut first_error = None;
         for entry in entries {
             let hash = entry.hash();
@@ -1251,13 +1263,19 @@ impl Log {
         out
     }
 
-    /// Drops the entries before the newest valid checkpoint that every entry
-    /// here is ordered with, and keeps the state there as the base. Stale
-    /// entries are dropped too, so take [`take_stale`](Self::take_stale) acts first.
-    /// Older versions are kept as the checkpoint's retention says. Gives back
-    /// false when there is no such checkpoint.
+    /// Drops the entries before the newest valid checkpoint of the owner
+    /// that every entry here is ordered with, and keeps the state there as
+    /// the base. Older versions are kept as the checkpoint's retention says.
+    /// Entries made at the same time as the checkpoint (stale) stay, as on
+    /// a node that starts from the snapshot and gets them, so their acts
+    /// can still be put on top again (see [`take_stale`](Self::take_stale)).
+    ///
+    /// A log does this by itself when such a checkpoint comes in, so this
+    /// changes nothing on a log that is already at its newest one. Gives
+    /// back false when there is nothing to drop.
     pub fn compact(&mut self) -> bool {
         let n = self.state.order.len();
+        let at = self.base().map(|b| b.checkpoint.hash());
         let Some(c) = (0..n).rev().find(|&c| {
             self.state.valid[c]
                 && self.is_checkpoint(&self.state, c)
@@ -1274,6 +1292,9 @@ impl Log {
             return false;
         };
         let hash = self.state.order[c];
+        if Some(hash) == at {
+            return false;
+        }
         let checkpoint = self.known[&hash].entry.clone();
         let [Act::Checkpoint { retention, .. }] = self.known[&hash].acts.as_slice() else {
             return false;
@@ -1311,8 +1332,9 @@ impl Log {
                     .or_else(|| base_history.iter().find(|e| e.hash() == *h).cloned())
             })
             .collect();
+        // The entries after the checkpoint, and the stale ones.
         let after: Vec<Entry> = (0..n)
-            .filter(|&j| self.state.past[j].has(c))
+            .filter(|&j| j != c && !self.state.past[c].has(j))
             .map(|j| self.known[&self.state.order[j]].entry.clone())
             .collect();
         let snapshot = Snapshot {
@@ -1337,12 +1359,14 @@ impl Log {
             );
         }
         let count = after.len();
-        if !matches!(compacted.insert(after), Ok(added) if added.len() == count) {
+        if !matches!(compacted.take_in(after), (added, None) if added.len() == count) {
             return false;
         }
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
         *self = compacted;
+        let known = &self.known;
+        self.rebased.retain(|h| known.contains_key(h));
         true
     }
 
@@ -1362,7 +1386,11 @@ impl Log {
         if snapshot.genesis.hash() != self.id {
             return Err(Error::invalid("a snapshot of another log".into()));
         }
-        if self.has(snapshot.checkpoint.hash()) {
+        if self.has(snapshot.checkpoint.hash())
+            || self
+                .base()
+                .is_some_and(|b| b.checkpoint.hash() == snapshot.checkpoint.hash())
+        {
             return Ok(Vec::new());
         }
         if let Some(base) = self.base() {

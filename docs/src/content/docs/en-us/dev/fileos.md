@@ -127,8 +127,9 @@ Details: [The model](../access/).
 The owner of a space, or a principal with `data.checkpoint`, signs a
 **checkpoint**: the hash of the state in its past. Then:
 
-- at an owner-signed checkpoint, a node can **compact**. It keeps the state
-  at that point as a base and drops the entries before it;
+- at an owner-signed checkpoint, every node **compacts** at once when the
+  checkpoint comes in. It keeps the state at that point as a base and drops
+  the entries before it;
 - a new node can start from an owner-signed **snapshot**. It needs the log
   to check the right to sign a checkpoint made with a grant;
 - old versions get **thinner with age**, as the retention in the checkpoint

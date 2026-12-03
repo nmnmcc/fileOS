@@ -83,9 +83,10 @@ fn history(seed: u64, steps: usize) {
     let mut grants: Vec<(Hash, Id)> = Vec::new();
     let mut files: Vec<(Id, String)> = Vec::new();
     let mut dirs: Vec<Id> = vec![World::top(space), World::top(second)];
-    // Every entry any node had, by log, to make copies that are never
-    // compacted.
+    // Every entry and snapshot any node had, by log, to make copies that
+    // get them in other orders.
     let mut seen: BTreeMap<Hash, BTreeMap<Hash, fileos_dir::Entry>> = BTreeMap::new();
+    let mut bases: BTreeMap<Hash, BTreeMap<Hash, fileos_dir::Snapshot>> = BTreeMap::new();
     let permissions = [
         DataKeep,
         FilesRead,
@@ -267,6 +268,10 @@ fn history(seed: u64, steps: usize) {
                     seen.entry(log)
                         .or_default()
                         .extend(s.entries().into_iter().map(|e| (e.hash(), e)));
+                    let b = bases.entry(log).or_default();
+                    if let Some(base) = s.base() {
+                        b.insert(base.checkpoint.hash(), base.clone());
+                    }
                 }
             }
         }
@@ -281,7 +286,14 @@ fn history(seed: u64, steps: usize) {
     for &log in &logs {
         check(&world, log, seed, steps);
         agree_with_owner(&world, &nodes, log, seed);
-        compacted_is_full(&world, &nodes, log, &seen[&log], seed);
+        all_orders_agree(
+            &world,
+            &nodes,
+            log,
+            &seen[&log],
+            &bases.get(&log).cloned().unwrap_or_default(),
+            seed,
+        );
     }
 }
 
@@ -305,7 +317,7 @@ fn agree_with_owner(world: &World, nodes: &[usize], log: Hash, seed: u64) {
                 && owner_log.rejected().contains_key(&base.checkpoint.hash())
             {
                 assert!(
-                    concurrent_checkpoint(owner_log, base.checkpoint.hash()),
+                    concurrent_checkpoint(&owner_log.entries(), base.checkpoint.hash()),
                     "seed {seed}: node {n} has a base of {log} that the owner finds wrong, \
                      with no checkpoint at the same time"
                 );
@@ -320,47 +332,109 @@ fn agree_with_owner(world: &World, nodes: &[usize], log: Hash, seed: u64) {
     }
 }
 
-/// A node that compacted `log` has the same places and rights as a copy
-/// made from every entry, whenever it has the same state.
-fn compacted_is_full(
+/// Logs made from every entry and snapshot any node had: from the first
+/// entry or from each snapshot, then the entries in one batch, one by one in
+/// a random order, or backwards. Each compacts at its newest checkpoint of
+/// the owner as entries come, so at other times. Those that lack no entry
+/// all have the same state, and so does every node with that state, in
+/// places and rights too. (An entry can be dropped before it was seen: a
+/// node writes it and a checkpoint on it in one step, with no peer online.)
+fn all_orders_agree(
     world: &World,
     nodes: &[usize],
     log: Hash,
     seen: &BTreeMap<Hash, fileos_dir::Entry>,
+    bases: &BTreeMap<Hash, fileos_dir::Snapshot>,
     seed: u64,
 ) {
-    let genesis = seen[&log].clone();
-    let mut full = Log::from_genesis(&genesis).unwrap();
-    full.insert(seen.values().filter(|e| **e != genesis).cloned().collect())
-        .unwrap();
-    let ids: Vec<Id> = full.files().into_iter().map(|f| f.id).collect();
-    for &n in nodes {
-        let Some(s) = world.log(n, log) else {
-            continue;
-        };
-        if s.base().is_none() || s.digest() != full.digest() {
-            continue;
+    let Some(genesis) = nodes
+        .iter()
+        .find_map(|&n| world.log(n, log).and_then(|s| s.genesis().cloned()))
+    else {
+        return;
+    };
+    let rest: Vec<fileos_dir::Entry> = seen.values().filter(|e| **e != genesis).cloned().collect();
+    let every: Vec<fileos_dir::Entry> = seen.values().cloned().collect();
+    let mut random = Random(seed);
+    let mut shuffled = rest.clone();
+    for i in (1..shuffled.len()).rev() {
+        shuffled.swap(i, random.below(i + 1));
+    }
+    let mut starts: Vec<(String, Log)> = vec![(
+        "the first entry".into(),
+        Log::from_genesis(&genesis).unwrap(),
+    )];
+    for (h, snapshot) in bases {
+        if let Ok(s) = Log::from_snapshot(snapshot.clone()) {
+            starts.push((format!("the snapshot at {h}"), s));
         }
-        assert_eq!(s.moved_to(), full.moved_to());
+    }
+    let mut logs: Vec<(String, Log)> = Vec::new();
+    for (from, start) in starts {
+        let mut batch = start.clone();
+        let _ = batch.insert(rest.clone());
+        logs.push((format!("from {from}, in one batch"), batch));
+        let mut one_by_one = start.clone();
+        for e in &shuffled {
+            let _ = one_by_one.insert(vec![e.clone()]);
+        }
+        logs.push((format!("from {from}, one by one"), one_by_one));
+        let mut backwards = start;
+        let _ = backwards.insert(rest.iter().rev().cloned().collect());
+        logs.push((format!("from {from}, backwards"), backwards));
+    }
+    logs.retain(|(_, s)| s.lacking().is_empty());
+    // The gap of `agree_with_owner`: a checkpoint made at the same time as
+    // another. A log that has both finds the state of one of them wrong,
+    // but a log that started from it took it as its base.
+    let rejected: BTreeSet<Hash> = logs
+        .iter()
+        .flat_map(|(_, s)| s.rejected().keys().copied().collect::<Vec<_>>())
+        .collect();
+    logs.retain(|(_, s)| {
+        s.base().is_none_or(|b| {
+            let h = b.checkpoint.hash();
+            !rejected.contains(&h) || {
+                assert!(
+                    concurrent_checkpoint(&every, h),
+                    "seed {seed}: a base of {log} that is wrong, with no checkpoint at the same time"
+                );
+                false
+            }
+        })
+    });
+    let Some((_, full)) = logs.first() else {
+        return;
+    };
+    let ids: Vec<Id> = full.files().into_iter().map(|f| f.id).collect();
+    let mut all: Vec<(String, &Log)> = logs.iter().map(|(n, s)| (n.clone(), s)).collect();
+    for &n in nodes {
+        if let Some(s) = world.log(n, log)
+            && s.digest() == full.digest()
+        {
+            all.push((format!("node {n}"), s));
+        }
+    }
+    for (name, s) in all {
+        assert_eq!(
+            s.digest(),
+            full.digest(),
+            "seed {seed}: {name} does not agree on {log}"
+        );
+        assert_eq!(s.moved_to(), full.moved_to(), "seed {seed}: {name}");
         for &id in &ids {
-            assert_eq!(s.parent(id), full.parent(id), "seed {seed}: node {n}, {id}");
-            assert_eq!(s.moved(id), full.moved(id), "seed {seed}: node {n}, {id}");
+            assert_eq!(s.parent(id), full.parent(id), "seed {seed}: {name}, {id}");
+            assert_eq!(s.moved(id), full.moved(id), "seed {seed}: {name}, {id}");
             for &who in nodes {
                 for p in [FilesRead, FilesChange, AccessGive] {
                     assert_eq!(
                         s.may(world.who(who), p, &Resource::Node(id)),
                         full.may(world.who(who), p, &Resource::Node(id)),
-                        "seed {seed}: node {n}, {p} of node {who} on {id} in {log}"
+                        "seed {seed}: {name}, {p} of node {who} on {id} in {log}"
                     );
                 }
             }
-        }
-        for dir in full.files().into_iter().map(|f| f.id) {
-            assert_eq!(
-                s.outside(dir),
-                full.outside(dir),
-                "seed {seed}: node {n}, {dir}"
-            );
+            assert_eq!(s.outside(id), full.outside(id), "seed {seed}: {name}, {id}");
         }
     }
 }
@@ -442,7 +516,9 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
     // Bo takes Ana's grant back while the owner makes a checkpoint.
     let mut other = space.clone();
     let take = other.write(&bo, 4, vec![Act::Take { grant }]).unwrap();
-    space.checkpoint(&owner, 5, Retention::default()).unwrap();
+    let mut every = space.entries();
+    every.push(space.checkpoint(&owner, 5, Retention::default()).unwrap());
+    every.push(take.clone());
     space.insert(vec![take]).unwrap();
     assert!(space.matches_full_work_out());
     // Ana writes after both.
@@ -461,21 +537,22 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
         }],
         &ana,
     );
+    every.push(after.clone());
     space.insert(vec![after]).unwrap();
     assert!(space.matches_full_work_out());
     // A node that gets all the entries in one batch has the same state.
     let mut batch = Log::from_genesis(&genesis).unwrap();
-    batch.insert(space.entries()).unwrap();
+    batch.insert(every).unwrap();
     assert_eq!(batch.digest(), space.digest());
     assert_eq!(batch.rejected(), space.rejected());
 }
 
 /// A checkpoint after a take-back made at the same time as a write has the
-/// state after strong removal. A node with every entry finds the entries
-/// made at the same time as that checkpoint stale, as a node that compacted
-/// at it does.
+/// state after strong removal. A node that gets an entry made at the same
+/// time as that checkpoint before it finds the entry stale, as a node that
+/// compacted at it first does.
 #[test]
-fn a_checkpoint_after_strong_removal_makes_entries_stale_on_a_full_node_too() {
+fn a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order() {
     let (owner, ana) = (
         SecretKey::from_seed(&[1; 32]),
         SecretKey::from_seed(&[2; 32]),
@@ -510,19 +587,21 @@ fn a_checkpoint_after_strong_removal_makes_entries_stale_on_a_full_node_too() {
     // Ana writes again while the owner makes a checkpoint.
     let mut ana_log = log.clone();
     let b = ana_log.write(&ana, 6, vec![create("b")]).unwrap();
-    log.checkpoint(&owner, 7, Retention::default()).unwrap();
+    let mut batch = log.clone();
+    let checkpoint = log.checkpoint(&owner, 7, Retention::default()).unwrap();
     log.insert(vec![b.clone()]).unwrap();
     assert!(log.matches_full_work_out());
     assert!(log.rejected().contains_key(&b.hash()), "b is stale");
-    let full = log.clone();
-    assert!(log.compact());
-    assert_eq!(log.digest(), full.digest());
+    // A node that gets b and the checkpoint in one batch, with b first.
+    batch.insert(vec![b.clone(), checkpoint]).unwrap();
+    assert!(batch.base().is_some() && log.base().is_some());
+    assert!(batch.rejected().contains_key(&b.hash()), "b is stale");
+    assert_eq!(log.digest(), batch.digest());
 }
 
-/// Says if `log` has a checkpoint that was made at the same time as the
+/// Says if `entries` have a checkpoint that was made at the same time as the
 /// checkpoint `checkpoint`: neither is in the past of the other.
-fn concurrent_checkpoint(log: &Log, checkpoint: Hash) -> bool {
-    let entries = log.entries();
+fn concurrent_checkpoint(entries: &[fileos_dir::Entry], checkpoint: Hash) -> bool {
     let by: BTreeMap<Hash, &fileos_dir::Entry> = entries.iter().map(|e| (e.hash(), e)).collect();
     let past = |from: Hash| {
         let mut seen = BTreeSet::new();

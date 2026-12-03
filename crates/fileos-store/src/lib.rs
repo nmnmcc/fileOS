@@ -722,7 +722,7 @@ mod tests {
         space
             .checkpoint(&key, 2, fileos_dir::Retention::default())
             .unwrap();
-        assert!(space.compact());
+        assert!(space.base().is_some());
         again.save_space(&space).unwrap();
         let spaces = again.load_spaces().unwrap();
         assert_eq!(spaces[0].digest(), space.digest());

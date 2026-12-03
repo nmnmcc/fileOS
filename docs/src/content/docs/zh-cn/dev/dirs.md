@@ -181,7 +181,7 @@ pub enum Act {
 
 从日志的顶层目录出发，经过一串生效的位置能到达的文件或目录，**在树中**。否则它**在回收站中**：它没有活位置，或者它在回收站中的某个目录下。引用不会让任何东西留在树中。
 
-不会有东西被立即丢掉。文件可以用位置 `Link` 从回收站回来。文件或目录进入回收站的时间，是它最新的 `Unlink` 条目的时间（摘要为每个文件和目录保存这个时间）。回收站中目录下的文件或目录，使用那个目录进入回收站的时间。在检查点上，在回收站中超过 `retention.deleted_days` 的东西会连同版本一起被丢弃。顶层目录永远不会被丢弃。只要某个被保留的文件或目录在回收站中的某个目录里还有活位置（包括不生效的位置），这个目录就不会被丢弃，往上也是如此：这样被保留的一切在压缩后的日志和完整日志中位置相同，即使现在生效的位置以后被取走也一样。`Log::digest` 包含这棵树（树中每个文件和目录的每一个活位置，以及树中两者之间的每一个活引用，以子项、目录和动作 ID 表示），所以在这一点上不一致的节点会显示出来。
+不会有东西被立即丢掉。文件可以用位置 `Link` 从回收站回来。文件或目录进入回收站的时间，是它最新的 `Unlink` 条目的时间（摘要为每个文件和目录保存这个时间）。回收站中目录下的文件或目录，使用那个目录进入回收站的时间。在检查点上，在回收站中超过 `retention.deleted_days` 的东西会连同版本一起被丢弃。顶层目录永远不会被丢弃。只要某个被保留的文件或目录在回收站中的某个目录里还有活位置（包括不生效的位置），这个目录就不会被丢弃，往上也是如此：这样被保留的一切在压缩前后位置相同，即使现在生效的位置以后被取走也一样。`Log::digest` 包含这棵树（树中每个文件和目录的每一个活位置，以及树中两者之间的每一个活引用，以子项、目录和动作 ID 表示），所以在这一点上不一致的节点会显示出来。
 
 ## 树规则
 
@@ -456,7 +456,7 @@ Again {
 这些规则在检查的第 3 步中，和强移除一样。它们使用通过第 1 步的 `Moved` 和 `Adopt` 动作：
 
 - 两个同时发生、节点集合有重叠的 `Moved` 动作中，动作 ID 最小的生效，另一个不生效。同一个 ID 的两个 `Adopt` 也一样。
-- 如果某个**在这里创建的**文件或目录的 ID 与 `Adopt` 带来的 ID 来自同一个条目，这个 `Adopt` 就不生效。在这里创建，指由本日志的 `Create` 创建（不是由 `Adopt` 带来的），并按摘要的方式计算：每个检查点在 `Summary::made_here` 中保留它保留的、在这里创建的文件和目录（由上一个检查点之后的 `Create` 创建，或由上一个检查点保留）。对 `Adopt` 所在的条目，这个集合是它过去中最新的检查点的集合，加上该检查点之后的每个 `Create`（包括与该条目同时的）。所以在有相同条目的每个节点上都一样，无论各自怎样压缩过，也与顺序无关（条目可以声称与任何其他条目同时写）。唯一允许的情况是本日志的 `Moved` 曾把这个 ID 移出：它回来了。检查点丢弃的文件的 ID 可以被接管，在每个压缩过的节点上都一样：本日志中已经没有东西指向它。从未压缩过的节点的回收站里仍有那个文件，所以会拒绝，和它对待关于已丢弃文件的每个动作一样。另一个日志同一条目中的第二个文件可以像第一个一样进来。测试：`an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`、`nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`、`a_second_file_of_one_entry_of_another_log_comes_in_on_every_node`、`every_node_keeps_a_copy_its_makers_however_compacted`、`a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`。
+- 如果某个**在这里创建的**文件或目录的 ID 与 `Adopt` 带来的 ID 来自同一个条目，这个 `Adopt` 就不生效。在这里创建，指由本日志的 `Create` 创建（不是由 `Adopt` 带来的），并按摘要的方式计算：每个检查点在 `Summary::made_here` 中保留它保留的、在这里创建的文件和目录（由上一个检查点之后的 `Create` 创建，或由上一个检查点保留）。对 `Adopt` 所在的条目，这个集合是它过去中最新的检查点的集合，加上该检查点之后的每个 `Create`（包括与该条目同时的）。所以在有相同条目的每个节点上都一样，与顺序和分批方式无关，在从快照开始的节点上也一样（条目可以声称与任何其他条目同时写）。唯一允许的情况是本日志的 `Moved` 曾把这个 ID 移出：它回来了。检查点丢弃的文件的 ID 可以被接管，在每个节点上都一样：每个节点在那个检查点到来时就压缩到它（见下面的“压缩之后”），所以本日志中已经没有东西指向它。另一个日志同一条目中的第二个文件可以像第一个一样进来。测试：`an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`、`nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`、`a_second_file_of_one_entry_of_another_log_comes_in_on_every_node`、`every_node_keeps_a_copy_its_makers_however_compacted`、`a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten`。
 - `Id::this_entry` 只能在 `Create`（及其密钥的包装）中指向目录，并且只能指向本条目中更早的 `Create` 创建的目录。在其他任何地方（`Adopt`、`Link`、`Unlink`、`Change`、`Moved`、`Give`、`Take`、组、`Keys`），带有它的条目无效。测试：`an_act_of_its_own_entry_may_be_named_only_as_the_dir_of_a_create`。
 - 与一个生效的 `Moved` 同时发生、并且涉及移走的节点（或其上授权）的条目，在旧日志中不生效。移走的节点在留下的目录中的链接不算涉及它。
 
@@ -478,8 +478,9 @@ Again {
   副本不带授权。会告诉这个人（`Event::MoveLost`）。每种做法最后都有一个指出落选条目的 `Again` 动作。只有这样的条目生效时才算做完：如果它输给了同时发生的事（比如收回了移动者的访问权），节点会在每次变化时再按顺序尝试，重启之后也是。如果 Ming 的节点在移动之前就知道假的 `Adopt`，移动会被拒绝，文件留在原处。测试：`a_move_whose_adopt_loses_to_a_false_one_is_not_lost`、`a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`、`a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`、`a_copy_that_loses_is_tried_again_another_way`、`a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it`。
 
 - **拆分输给了移进另一个所有者日志的移动。** Eve 在 Ming 拆分 `x` 的同时，把 `x` 移进她自己的日志，动作 ID 更小。落选的日志不能在 Eve 的日志中继续（顶层目录的 `Moved` 只能去所有者相同的日志）。所以它**仍是一个独立的日志**，保留它有的 `x` 的副本。Ming 的节点在 `O` 中写一个 `Again` 动作，说明它已经知道，并告诉这个人一次。测试：`a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`。
+- **立即压缩。** 当所有者签名的检查点进入日志（在本节点或其他节点上写的），而且它是这里每个条目都与之有先后关系的最新检查点时，日志就立即压缩到它，这在 `fileos-dir` 中发生，在每个节点上都一样。这不是节点的选择。所以在每个节点上，检查点之后的状态就是它的摘要加上它之后的条目，没有哪个节点保留可能不一致的完整日志（例如关于检查点丢弃的文件）。帮助其他节点所需的东西会留下：快照、它之后的条目，以及与它同时写的（过时的）条目，它们的动作仍会被重新写在最上面。对已经在最新检查点上的日志，`Log::compact` 什么也不改；它是为以前保存的日志准备的。测试：`nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`、`a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order`。
 - **压缩之后。** 检查点在摘要中保留移出日志的记录（`Summary::moves`：移走了什么、去了哪里、`Moved` 动作、时间），保留的时间和已删除文件一样长。它也同样长时间保留生效条目的 `Again` 标记（`Summary::again`），所以压缩之后重启的节点不会把副本写两次。所以与移动同时写、在 `O` 压缩之后才到的条目，在 `O` 中仍然不生效，它的作者的节点仍会在 `N` 中重新写它。在每个节点上，检查点覆盖的条目都在它的过去：压缩丢掉的条目，以及（签名检查之后）来到从快照开始的节点的条目。所以在它们之后、与检查点同时写的条目，在每个节点上都一样作为过时条目进来，并被重新写。测试：`a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`、`a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`、`an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`、`a_copy_of_a_dir_is_all_or_nothing_and_is_made_once_also_after_compaction`。
-- 带有拆分和日志之间移动的随机历史检查：逐步构建的状态就是从全部条目推出的状态，每个节点在每个日志上都与所有者一致，压缩过的节点与保存全部条目的副本有相同的位置、权限和指向其他日志的链接。
+- 带有拆分和日志之间移动的随机历史检查：逐步构建的状态就是从全部条目推出的状态，每个节点在每个日志上都与所有者一致，用任何节点有过的全部条目构建的日志（一次全部收到、按随机顺序逐个收到、倒序收到，以及从任何节点有过的每个快照开始）彼此之间、以及与有相同状态的每个节点之间，有相同的状态、位置、权限和指向其他日志的链接。
 
 **目前仍有的限制：**
 

@@ -460,14 +460,14 @@ fn the_place_of_a_file_and_its_rights_are_the_same_after_compaction() {
         acts.push(place(c, child));
         full.write(&ming, 3, acts).unwrap();
     }
+    // One node makes the checkpoint, the other gets it: both compact.
     let mut compacted = full.clone();
-    compacted
+    let checkpoint = compacted
         .checkpoint(&ming, 4, Retention::default())
         .unwrap();
-    full.insert(vec![compacted.entries().pop().unwrap()])
-        .unwrap();
-    assert!(compacted.compact());
-    assert!(compacted.base().is_some() && full.base().is_none());
+    full.insert(vec![checkpoint]).unwrap();
+    assert!(!compacted.compact() && !full.compact());
+    assert!(compacted.base().is_some() && full.base().is_some());
     for child in [f, x] {
         assert_eq!(compacted.parent(child), full.parent(child));
         assert_eq!(full.parent(child), Some(c));
@@ -511,13 +511,13 @@ fn a_dir_in_the_trash_stays_while_a_file_has_a_place_in_it() {
     )
     .unwrap();
     let later = 3 + 31 * 24 * 60 * 60 * 1000;
+    // One node makes the checkpoint, the other gets it: both compact.
     let mut compacted = full.clone();
-    compacted
+    let checkpoint = compacted
         .checkpoint(&ming, later, Retention::default())
         .unwrap();
-    full.insert(vec![compacted.entries().pop().unwrap()])
-        .unwrap();
-    assert!(compacted.compact());
+    full.insert(vec![checkpoint]).unwrap();
+    assert!(!compacted.compact() && !full.compact());
     // The dir stays, as X still has a place in it.
     assert_eq!(full.linked_in(x), compacted.linked_in(x));
     assert_eq!(full.linked_in(x).len(), 2);
@@ -611,12 +611,12 @@ fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     assert_eq!(log.trash().len(), 3);
     // Before the time to keep the trash is over, it stays.
     log.checkpoint(&ming, 2000, Retention::default()).unwrap();
-    assert!(log.compact());
+    assert!(log.base().is_some() && !log.compact());
     assert_eq!(log.trash().len(), 3);
     let digest = log.digest();
     let later = 1000 + 31 * 24 * 60 * 60 * 1000;
     log.checkpoint(&ming, later, Retention::default()).unwrap();
-    assert!(log.compact());
+    assert!(!log.compact());
     assert_eq!(log.trash().len(), 0);
     assert_eq!(log.file(a), None);
     assert_eq!(log.digest(), digest, "the tree is the same");
@@ -1253,7 +1253,7 @@ fn a_grant_to_a_person_is_for_every_node_of_that_person() {
 
     // It all stays after compaction.
     space.checkpoint(&mom, 1, Retention::default()).unwrap();
-    assert!(space.compact());
+    assert!(space.base().is_some());
     assert!(space.may(who(&laptop), Permission::FilesRead, &all));
     assert!(!space.may(who(&phone), Permission::FilesRead, &all));
     let fresh = Log::from_snapshot(space.base().unwrap().clone()).unwrap();
@@ -1391,7 +1391,7 @@ fn one_device_is_taken_back_and_the_others_keep_access() {
     assert!(!space.may(who(&phone), Permission::FilesRead, &all));
 
     space.checkpoint(&mom, 1, Retention::default()).unwrap();
-    assert!(space.compact());
+    assert!(space.base().is_some());
     let fresh = Log::from_snapshot(space.base().unwrap().clone()).unwrap();
     let mut fresh2 = fresh.clone();
     fresh2.write(&mom, 2, vec![ming.vouch(&phone)]).unwrap();

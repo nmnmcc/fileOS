@@ -589,7 +589,7 @@ fn bringing_back_what_left_needs_delete_where_links_to_it_stop_counting() {
 }
 
 #[test]
-fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
+fn a_split_and_a_move_are_the_same_on_the_node_that_made_the_checkpoint_and_one_that_got_it() {
     let mut world = World::default();
     let (ming, ana, mom) = (world.add(1), world.add(2), world.add(3));
     let home = world.create(ming);
@@ -607,12 +607,13 @@ fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
     let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
     world.move_to(ming, home, f, log, x).unwrap();
     world.put(ana, home, "Notes/g", b"g").unwrap();
+    // Copies from before the checkpoints, which get them as entries.
     let mut full = world.log(ming, home).unwrap().clone();
     let full_log = world.log(ming, log).unwrap().clone();
     for l in [home, log] {
         world.checkpoint(ming, l).unwrap();
-        assert!(world.compact(ming, l));
-        assert!(world.compact(ana, l) || l == log);
+        assert!(world.log(ming, l).unwrap().base().is_some());
+        assert!(world.log(ana, l).is_none_or(|s| s.base().is_some()));
     }
     for (l, full) in [(home, &mut full), (log, &mut full_log.clone())] {
         let entries = world.log(ming, l).unwrap().entries();
@@ -1004,7 +1005,7 @@ fn a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted(
     world.change(ana, home, f, "f", Some(b"f by Ana")).unwrap();
     world.move_to(ming, home, f, log, shared).unwrap();
     world.checkpoint(ming, home).unwrap();
-    assert!(world.compact(ming, home));
+    assert!(world.log(ming, home).unwrap().base().is_some());
     world.connect(ming, ana);
     agree(&world, &[ming, ana], home);
     agree(&world, &[ming, ana], log);
@@ -1138,7 +1139,7 @@ fn a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compactio
     .unwrap();
     assert_eq!(lost.moved_to(), Some(winner.hash()));
     lost.checkpoint(&owner, 5, Retention::default()).unwrap();
-    assert!(lost.compact());
+    assert!(lost.base().is_some());
     // Dad's node takes the snapshot: his write comes after it, stale.
     dads.adopt(lost.base().unwrap().clone(), dad.public())
         .unwrap();
@@ -1476,7 +1477,7 @@ fn an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot() 
     let e = anas.write(&ana, 4, vec![create("e")]).unwrap();
     log.write(&owner, 5, vec![create("q")]).unwrap();
     log.checkpoint(&owner, 6, Retention::default()).unwrap();
-    assert!(log.compact());
+    assert!(log.base().is_some());
     let mut held = log.clone();
     held.insert(vec![e.clone()]).unwrap();
     let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
@@ -1679,7 +1680,7 @@ fn an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect() {
     first
         .checkpoint(&owner, 2000, Retention::default())
         .unwrap();
-    assert!(first.compact());
+    assert!(first.base().is_some());
     let mut fresh = Log::from_snapshot(first.base().unwrap().clone()).unwrap();
     let _ = fresh.insert(vec![fake.clone()]);
     let f = fresh.file(id).unwrap();
@@ -1762,19 +1763,54 @@ fn a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it() {
     panic!("Eve's adopt never came first");
 }
 
-/// The same entries on four nodes: one with all of them, one compacted at
-/// the newest checkpoint, one compacted at each, and one started from the
-/// snapshot. `first` is the log just after the first checkpoint.
-fn four_nodes(first: &Log, full: &Log) -> Vec<Log> {
-    let mut once = full.clone();
-    assert!(once.compact());
-    let mut twice = first.clone();
-    assert!(twice.compact());
-    twice.insert(full.entries()).unwrap();
-    assert!(twice.compact());
-    let mut snap = Log::from_snapshot(once.base().unwrap().clone()).unwrap();
-    snap.insert(once.entries()).unwrap();
-    vec![full.clone(), once, twice, snap]
+/// Makes a checkpoint on `log`, which compacts it at once, and keeps in
+/// `all` every entry it had first.
+fn checkpoint(
+    log: &mut Log,
+    owner: &SecretKey,
+    time: u64,
+    retention: Retention,
+    all: &mut Vec<fileos_dir::Entry>,
+) {
+    let mut note = |log: &Log| {
+        for e in log.entries() {
+            if !all.contains(&e) {
+                all.push(e);
+            }
+        }
+    };
+    note(log);
+    log.checkpoint(owner, time, retention).unwrap();
+    note(log);
+}
+
+/// The same entries on every kind of node: the one that wrote them and
+/// compacted at each checkpoint as it made it, one that got them all in
+/// one batch, one that got them one by one, one started from the newest
+/// snapshot, and one started from the first snapshot that got them all.
+/// `first` is the log just after the first checkpoint, `all` every entry.
+fn every_kind_of_node(first: &Log, last: &Log, all: &[fileos_dir::Entry]) -> Vec<Log> {
+    let genesis = last.genesis().unwrap();
+    let rest: Vec<fileos_dir::Entry> = all.iter().filter(|e| *e != genesis).cloned().collect();
+    let mut batch = Log::from_genesis(genesis).unwrap();
+    batch.insert(rest.clone()).unwrap();
+    let mut one_by_one = Log::from_genesis(genesis).unwrap();
+    for e in &rest {
+        one_by_one.insert(vec![e.clone()]).unwrap();
+    }
+    let mut snap = Log::from_snapshot(last.base().unwrap().clone()).unwrap();
+    snap.insert(last.entries()).unwrap();
+    let mut from_first = Log::from_snapshot(first.base().unwrap().clone()).unwrap();
+    from_first.insert(rest).unwrap();
+    let nodes = vec![last.clone(), batch, one_by_one, snap, from_first];
+    for n in &nodes {
+        assert_eq!(
+            n.base().map(|b| b.checkpoint.hash()),
+            last.base().map(|b| b.checkpoint.hash()),
+            "each is at the newest checkpoint"
+        );
+    }
+    nodes
 }
 
 /// Puts `entry` on each node, and checks that they agree on it, and on
@@ -1843,20 +1879,16 @@ fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
         deleted_days: 0,
         ..Retention::default()
     };
-    log.checkpoint(&owner, 5, drop).unwrap();
+    let mut all = Vec::new();
+    checkpoint(&mut log, &owner, 5, drop, &mut all);
     let first = log.clone();
     log.write(&owner, 6, vec![create_in(top, "g")]).unwrap();
-    log.checkpoint(&owner, 7, drop).unwrap();
-    let mut nodes = four_nodes(&first, &log);
+    checkpoint(&mut log, &owner, 7, drop, &mut all);
+    let mut nodes = every_kind_of_node(&first, &log, &all);
     let fake = adopt_by(&nodes[1], &eve, 8, f, top);
-    // Every node that was compacted takes it alike: nothing there names
-    // the old file now. A node that was never compacted still has the old
-    // file in its trash (as for every act about a dropped file), so it
-    // refuses it.
-    let mut full = nodes.remove(0);
+    // Every node compacted at the checkpoint that dropped the file, so
+    // nothing there names the old file now: every node takes it alike.
     assert!(all_agree(&mut nodes, &fake, f));
-    full.insert(vec![fake.clone()]).unwrap();
-    assert!(full.rejected().contains_key(&fake.hash()));
 }
 
 /// A file of another log came in by an adopt; a second file made in the
@@ -1877,11 +1909,12 @@ fn a_second_file_of_one_entry_of_another_log_comes_in_on_every_node() {
     let e = adopt_by(&log, &owner, 3, a, top);
     log.insert(vec![e]).unwrap();
     assert!(log.file(a).is_some());
-    log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    let mut all = Vec::new();
+    checkpoint(&mut log, &owner, 4, Retention::default(), &mut all);
     let first = log.clone();
     log.write(&owner, 5, vec![create_in(top, "g")]).unwrap();
-    log.checkpoint(&owner, 6, Retention::default()).unwrap();
-    let mut nodes = four_nodes(&first, &log);
+    checkpoint(&mut log, &owner, 6, Retention::default(), &mut all);
+    let mut nodes = every_kind_of_node(&first, &log, &all);
     let mut acts = false_adopt_of(b, top);
     if let Act::Adopt { from, nodes: n, .. } = &mut acts[0] {
         *from = Hash::of(b"another log");
@@ -1897,10 +1930,11 @@ fn a_second_file_of_one_entry_of_another_log_comes_in_on_every_node() {
 fn every_node_keeps_a_copy_its_makers_however_compacted() {
     let (owner, eve, mut log) = ming_and_eve();
     let top = log.top();
-    log.checkpoint(&owner, 3, Retention::default()).unwrap();
+    let mut all = Vec::new();
+    checkpoint(&mut log, &owner, 3, Retention::default(), &mut all);
     let first = log.clone();
     log.write(&owner, 4, vec![create_in(top, "g")]).unwrap();
-    log.checkpoint(&owner, 5, Retention::default()).unwrap();
+    checkpoint(&mut log, &owner, 5, Retention::default(), &mut all);
     let before = log.clone();
     let copy = log.write(&owner, 6, vec![create_in(top, "f")]).unwrap();
     let id = Id {
@@ -1909,13 +1943,14 @@ fn every_node_keeps_a_copy_its_makers_however_compacted() {
     };
     let fake = adopt_by(&before, &eve, 7, id, top);
     // On each kind of node, Eve's first, or Ming's first.
-    let mut nodes = four_nodes(&first, &before);
+    let mut nodes = every_kind_of_node(&first, &before, &all);
+    let kinds = nodes.len();
     for n in &mut nodes {
         let _ = n.insert(vec![fake.clone()]);
     }
-    nodes.extend(four_nodes(&first, &before));
+    nodes.extend(every_kind_of_node(&first, &before, &all));
     assert!(all_agree(&mut nodes, &copy, id));
-    for n in nodes.iter_mut().skip(4) {
+    for n in nodes.iter_mut().skip(kinds) {
         let _ = n.insert(vec![fake.clone()]);
     }
     assert!(all_agree(&mut nodes, &fake, id));
@@ -1957,7 +1992,6 @@ fn a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten() {
     // Long after, the log is compacted, and its checkpoint keeps no move.
     world.wait(40 * 24 * 3600 * 1000);
     world.checkpoint(ming, log).unwrap();
-    assert!(world.compact(ming, log));
     let moves = &world.log(ming, log).unwrap().base().unwrap().summary.moves;
     assert_eq!(moves, &Vec::new());
     world.move_to(ming, home, f, log, shared).unwrap();
@@ -2041,8 +2075,9 @@ fn a_copy_of_a_dir_is_all_or_nothing_and_is_made_once_also_after_compaction() {
         // The old log is compacted, and Ana's node starts again: no second
         // copy.
         world.checkpoint(ming, home).unwrap();
-        assert!(world.compact(ming, home));
-        assert!(world.compact(ana, home));
+        for node in [ming, ana] {
+            assert!(world.log(node, home).unwrap().base().is_some());
+        }
         let lost = |w: &World| {
             w.events(ana)
                 .iter()

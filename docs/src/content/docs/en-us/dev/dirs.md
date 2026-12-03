@@ -259,8 +259,8 @@ been in the trash for longer than `retention.deleted_days` is dropped, with
 its versions. The top dir is never dropped. A dir in the trash is not
 dropped while a file or dir that is kept has a live place in it (also a
 place with no effect), and so on up: so the place of everything that is
-kept is the same in a compacted log and in a full one, also after the place
-that has effect now is taken away. `Log::digest` has the tree (every live
+kept is the same after compaction as before it, also after the place that
+has effect now is taken away. `Log::digest` has the tree (every live
 place of each file and dir in the tree, and every live reference between
 two in the tree, as child, dir and act ID), so nodes that do not agree on it
 show it.
@@ -773,14 +773,14 @@ These rules are in step 3 of the check, as strong removal is. They use the
   by that one). For the entry of the `Adopt`, the set is that of the newest
   checkpoint in its past, and every `Create` after that checkpoint, also at
   the same time as the entry. So it is the same on every node with the same
-  entries, however each was compacted, and in any order (an entry can say
-  it was made at the same time as any other). The one case it allows is an
-  ID that a `Moved` of this log took out: it comes back. An ID of a file
-  that a checkpoint dropped can be adopted, on every compacted node alike:
-  nothing in this log names it any more. A node that was never compacted
-  still has that file in its trash, so it refuses it, as it does every act
-  about a dropped file. A second file from one entry of another log comes
-  in as the first did. Tests:
+  entries, in any order and in any batches, and on a node that started
+  from a snapshot (an entry can say it was made at the same time as any
+  other). The one case it allows is an ID that a `Moved` of this log took
+  out: it comes back. An ID of a file that a checkpoint dropped can be
+  adopted, on every node alike: every node compacts at that checkpoint
+  when it comes in (see "After compaction" below), so nothing in this log
+  names it any more. A second file from one entry of another log comes in
+  as the first did. Tests:
   `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`,
   `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
   `a_second_file_of_one_entry_of_another_log_comes_in_on_every_node`,
@@ -871,6 +871,19 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   with the copy of `x` that it has. Ming's node writes an `Again` act in `O`
   that says it knows, and tells the person once. Test:
   `a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`.
+- **Compaction at once.** When a checkpoint signed by the owner comes into
+  a log (made on this node or another), and it is the newest one that
+  every entry here is ordered with, the log compacts to it at once, in
+  `fileos-dir`, on every node. It is not a choice of the node. So on every
+  node the state after a checkpoint is its summary and the entries after
+  it, and no node keeps a full log that could differ (for example about a
+  file that the checkpoint dropped). What is needed to help other nodes
+  stays: the snapshot, the entries after it, and the entries made at the
+  same time as it (stale), whose acts are still put on top again.
+  `Log::compact` changes nothing on a log that is already at its newest
+  checkpoint; it is there for logs saved before. Tests:
+  `nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id`,
+  `a_checkpoint_after_strong_removal_makes_entries_stale_in_every_order`.
 - **After compaction.** A checkpoint keeps the moves out of the log in its
   summary (`Summary::moves`: what went, where, the `Moved` act, and when),
   as long as it keeps deleted files. It also keeps the `Again` marks of entries
@@ -889,8 +902,11 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   `a_copy_of_a_dir_is_all_or_nothing_and_is_made_once_also_after_compaction`.
 - Random histories with splits and moves between logs check that the state
   made step by step is the state worked out from all entries, that every
-  node agrees with the owner on every log, and that a compacted node has the
-  same places, rights and links to other logs as a copy with every entry.
+  node agrees with the owner on every log, and that logs made from every
+  entry any node had (in one batch, one by one in a random order, or
+  backwards, and from each snapshot a node had) have the same state,
+  places, rights and links to other logs as each other and as every node
+  with that state.
 
 **Limits that stay for now:**
 

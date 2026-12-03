@@ -204,7 +204,7 @@ pub struct Node {
     /// Keys that other nodes hold too, such as app keys.
     shared: Vec<SecretKey>,
     random: Random,
-    /// The opened keys of each log, with the heads they were opened at.
+    /// The opened keys of each log, with the heads (and base) they were opened at.
     rings: RefCell<BTreeMap<Hash, (Vec<Hash>, Keyring)>>,
     /// The recipient keys of this node, with the time each was made, the
     /// newest last. Keys are sealed to the newest; the one before is kept
@@ -311,7 +311,9 @@ impl Node {
         let Some(s) = self.logs.get(&log) else {
             return Keyring::default();
         };
-        let heads = s.heads();
+        // By heads and base: a compaction drops keys but may keep the heads.
+        let mut heads = s.heads();
+        heads.extend(s.base().map(|b| b.checkpoint.hash()));
         if let Some((at, ring)) = self.rings.borrow().get(&log)
             && *at == heads
         {
@@ -1471,8 +1473,9 @@ impl Node {
     }
 
     /// Drops the entries of a log before its newest checkpoint that every
-    /// entry here is ordered with. When to do it is the caller's policy.
-    /// Gives back false when there is nothing to drop.
+    /// entry here is ordered with. A log does this by itself when such a
+    /// checkpoint comes in, so this is for logs saved before that. Gives
+    /// back false when there is nothing to drop.
     pub fn compact(&mut self, log: Hash) -> (bool, Step) {
         let mut step = Step::default();
         let Some(s) = self.logs.get_mut(&log) else {
@@ -1897,6 +1900,10 @@ impl Node {
             step.out.push((from, self.have_for(from)));
         }
         let s = self.logs.get_mut(&log).expect("the log is here");
+        // The entries by hash: a checkpoint among them compacts the log at
+        // once, and then it and its past are no longer in it.
+        let mut given: BTreeMap<Hash, Entry> =
+            entries.iter().map(|e| (e.hash(), e.clone())).collect();
         let (added, _) = s.insert_batch(entries);
         // Entries that wait for entries that numbers do not bring (from a
         // log with two entries with one number): ask the peer for them by
@@ -1919,7 +1926,7 @@ impl Node {
         step.events.push(Event::Changed(log));
         let new: Vec<Entry> = added
             .into_iter()
-            .filter_map(|hash| s.entry(hash).cloned())
+            .filter_map(|hash| given.remove(&hash))
             .collect();
         if let Some(t) = new.iter().map(|e| e.header.time).max() {
             self.time = self.time.max(t);

@@ -268,7 +268,9 @@ data is right, it only takes more space for a time. A checkpoint says:
 "the state up to these heads is final".
 
 - **Compaction.** History before an owner-signed checkpoint becomes a
-  snapshot. Other checkpoints keep the log that shows the right to sign.
+  snapshot, on every node, at once when the checkpoint comes in. So on every
+  node the state after a checkpoint is its summary and the entries after
+  it. Other checkpoints keep the log that shows the right to sign.
   Only the entries that the retention policy keeps stay, deletes
   ("tombstones") go, and access control keeps only the members at that point,
   as Kafka does for each key. New nodes can start from the snapshot. Old bodies can be
