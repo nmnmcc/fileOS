@@ -109,10 +109,22 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 | 写死的绝对地址   | 后端：外部服务把它在 fileOS 中的地址配置为自己的公开地址（Immich、Jellyfin 等都有这个设置）；权威像 Caddy 那样设置 `Host` 和 `X-Forwarded-*`                             |
 | 页面的请求和跳转 | 前端：Service Worker 截下 fetch、XHR、图片、视频、`EventSource` 和跳转，经 WebRTC 数据通道送到权威                                                                       |
 | Cookie           | 后端：Service Worker 生成的回应不能设置 Cookie，所以权威为每个浏览器会话保存外部服务的 Cookie。页面脚本要读的 Cookie，由 Service Worker 用 Cookie Store API 放到浏览器中 |
-| WebSocket        | **尚未决定**：Service Worker 截不到 WebSocket，见[尚未决定](#尚未决定)                                                                                                   |
+| WebSocket        | 前端，作为每个外部服务可选的开关：见下面的“WebSocket 小脚本”                                                                                                             |
 
 - **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。
 - **通知**用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
+
+### WebSocket 小脚本
+
+Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：Service Worker 在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这是这个开关唯一改动页面的地方，其他什么都不改。脚本把 `WebSocket` 换成一个同样行为的对象，经一个隐藏的 iframe 和 `MessagePort` 把帧送上 WebRTC 连接。
+
+2026 年 12 月在 Chromium、WebKit 和 Firefox 中验证过（本地，用真的 WebSocket 代替 WebRTC 连接）：
+
+- **能用：** 文本和二进制帧、关闭码、`bufferedAmount`、`instanceof`、socket.io、在 `<head>` 中一加载就拿走 `WebSocket` 的脚本、普通的和模块的 Worker、Worker 中的 Worker、CSP 的 nonce 和 `strict-dynamic`、Trusted Types、zone.js、流式的 HTML、开头有 BOM 或长注释的页面、COEP。速度是浏览器自己的 80% 到 90%，每条消息多 0.01 到 0.13 毫秒。
+- **不能用（浏览器自己的 WebSocket 会连到 App 域名，失败）：** `srcdoc` iframe；经 `frames[i]` 或 `contentDocument.defaultView` 拿到的 about:blank iframe；`window.open('')` 弹出的窗口；`blob:` 和 `data:` 的 Worker；SharedWorker；没有 `allow-same-origin` 的沙盒 iframe。
+- **要注意：** 页面能看出脚本的存在（`isTrusted` 为 false，多一个 iframe）。隐藏的 iframe 被移动或重建时，打开的连接以 1006 关闭，应用要像网络中断那样重连；Worker 中的连接这时不会关闭，要加心跳。硬刷新跳过 Service Worker，会多一次引导页的加载。
+
+所以它对多数外部服务够用，但不是对所有。不行的服务用 fileOS 客户端。还没有验证的：真正的 Immich、Home Assistant 等服务，以及隐藏的 iframe 怎样拿到 fileos.app 页面中的 WebRTC 连接（它在别的站点下，存储是分区的）。这两件事放在网页代理的验证里。
 
 ### fileOS 客户端：只有它能做的
 
@@ -225,7 +237,6 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 
 ## 尚未决定
 
-- 外部服务的 WebSocket 在 fileos.app 中怎么办：Service Worker 截不到它，页面中的 `new WebSocket()` 会直接连到 App 域名，而不是家里。一个固定的小脚本能否稳定地接管它，正在验证；不能的话，只在 fileOS 客户端中可用。
 - 数据中继由谁提供：项目要不要运行一个有限额的中继。
 - 外部服务的 issuer URL 和 forward auth 的具体做法。
 - 在新设备上，fileos.app 怎样知道去连哪个权威：记住上次的、输入家庭的名字，或者扫邀请码。

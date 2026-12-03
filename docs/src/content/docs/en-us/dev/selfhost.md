@@ -197,7 +197,7 @@ So every problem is solved at one end, with the pages as they are:
 | Fixed full addresses      | The back: the outside service has its fileOS address set as its public address (Immich, Jellyfin and others have this setting); the authority sets `Host` and `X-Forwarded-*`, as Caddy does                                                             |
 | Requests and page changes | The front: the Service Worker takes fetch, XHR, pictures, video, `EventSource` and page changes, and sends them over a WebRTC data channel to the authority                                                                                              |
 | Cookies                   | The back: an answer made by a Service Worker cannot set cookies, so the authority keeps the cookies of outside services for every browser session. Cookies that page scripts read are put in the browser by the Service Worker with the Cookie Store API |
-| WebSocket                 | **Not decided**: a Service Worker does not see WebSocket; see [Not decided yet](#not-decided-yet)                                                                                                                                                        |
+| WebSocket                 | The front, as a switch for each outside service: see "The WebSocket script" below                                                                                                                                                                        |
 
 - **The line lives in a page of fileos.app.** RTCPeerConnection cannot be
   used in a Service Worker or a worker, so a page of fileos.app (or a
@@ -205,6 +205,45 @@ So every problem is solved at one end, with the pages as they are:
   through a `MessagePort`.
 - **Notifications** work with Web Push, also on iOS 16.4 and later for
   pages added to the home screen.
+
+### The WebSocket script
+
+A Service Worker does not see WebSocket. For an outside service that needs
+it, a switch can be turned on: the Service Worker puts one fixed inline
+script (about 9 KB) first in the `<head>` of every HTML page of that
+service, and puts the sha256 of the script in the `script-src` of the CSP
+header. This is the only change the switch makes to pages; nothing else is
+changed. The script puts an object that acts the same in the place of
+`WebSocket`, and sends the frames through a hidden iframe and a
+`MessagePort` onto the WebRTC line.
+
+It was tested in December 2026 in Chromium, WebKit and Firefox (on one
+machine, with a real WebSocket in the place of the WebRTC line):
+
+- **Works:** text and binary frames, close codes, `bufferedAmount`,
+  `instanceof`, socket.io, scripts in `<head>` that take `WebSocket` as
+  soon as they load, classic and module workers, workers in workers, CSP
+  nonces and `strict-dynamic`, Trusted Types, zone.js, streamed HTML,
+  pages that start with a BOM or a long comment, and COEP. It is 80% to
+  90% as fast as the browser's own, with 0.01 to 0.13 ms more for each
+  message.
+- **Does not work** (the browser's own WebSocket goes to the app domain
+  and fails): `srcdoc` iframes; about:blank iframes reached through
+  `frames[i]` or `contentDocument.defaultView`; windows from
+  `window.open('')`; `blob:` and `data:` workers; SharedWorker; sandboxed
+  iframes with no `allow-same-origin`.
+- **Take care:** a page can see the script (`isTrusted` is false, and
+  there is one more iframe). When the hidden iframe is moved or made
+  again, open lines close with 1006, and the app has to connect again as
+  after a network break; lines in workers do not close then, so a
+  heartbeat is needed. A hard reload skips the Service Worker and costs
+  one more load of the start page.
+
+So it is enough for most outside services, but not for all. Services it
+does not work for use the fileOS client. Not tested yet: the real
+services (Immich, Home Assistant and others), and how the hidden iframe
+gets the WebRTC line of the fileos.app page (it is under another site, so
+its storage is partitioned). Both are part of the test of the web proxy.
 
 ### The fileOS client: what only it can do
 
@@ -406,10 +445,6 @@ items 1 and 2 are made final after the tests.
 
 ## Not decided yet
 
-- WebSocket of outside services in fileos.app: a Service Worker does not
-  see it, so `new WebSocket()` in a page connects to the app domain, not
-  to home. A test is checking if one fixed small script can take it over
-  well. If not, it works only in the fileOS client.
 - Who gives the data relay: will the project run one with limits?
 - The issuer URL for outside services, and how forward auth works.
 - How fileos.app on a new device knows which authority to connect to: the
