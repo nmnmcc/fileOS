@@ -1766,6 +1766,26 @@ impl Log {
         keys
     }
 
+    /// The data key of the version `version` of `file`, with `ring`, also
+    /// when the file is no longer here: from its wrap where it was written,
+    /// when the key has the commitment `commit`.
+    pub fn version_key(
+        &self,
+        ring: &Keyring,
+        file: Id,
+        version: Id,
+        commit: Hash,
+    ) -> Option<Key> {
+        self.state
+            .versions
+            .iter()
+            .filter(|v| v.file == file && v.version.id == version)
+            .filter_map(|v| v.version.key.as_ref())
+            .chain(self.wraps_of(file))
+            .filter(|w| w.commit == commit)
+            .find_map(|w| crypto::unwrap(&ring.dir(w.epoch, w.dir)?, w))
+    }
+
     /// The data key of `file` in `epoch`, with `ring`: from that key given
     /// on its own, or from a wrap of the file under that epoch (the wrap of
     /// its newest version first).

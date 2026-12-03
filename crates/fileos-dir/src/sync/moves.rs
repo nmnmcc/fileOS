@@ -652,10 +652,21 @@ impl Node {
         true
     }
 
-    /// An `Adopt` by this node in `log` had no effect (it was made at the
-    /// same time as a checkpoint). When the move it is for took effect in
-    /// the old log and what it brings is not here, it is written again on
-    /// top, with its keys wrapped again in the newest epoch.
+    /// An `Adopt` by this node in `log` had no effect: it was made at the
+    /// same time as a checkpoint, or an adopt of the same IDs at the same
+    /// time came first (which may be a false copy from someone who may
+    /// write here). When the move it is for took effect in the old log,
+    /// what it brings must not be lost:
+    ///
+    /// - when its IDs are free here, it is written again on top, with its
+    ///   keys wrapped again in the newest epoch;
+    /// - when they are taken, it is written as a copy with new IDs, in the
+    ///   same dir;
+    /// - when that is not allowed, the copy goes back to the old log, in
+    ///   the dir it was in (or the top dir).
+    ///
+    /// The person is told when it is a copy. Each way ends with an `Again`
+    /// act that names the acts of the first entry, so it is done once.
     fn adopt_again(
         &mut self,
         log: Hash,
@@ -665,11 +676,13 @@ impl Node {
         acts: &[Act],
         step: &mut Step,
     ) -> bool {
-        let Some(Act::Adopt { from, nodes, .. }) =
-            acts.iter().find(|a| matches!(a, Act::Adopt { .. }))
+        let Some(Act::Adopt {
+            from, nodes, moved, ..
+        }) = acts.iter().find(|a| matches!(a, Act::Adopt { .. }))
         else {
             return false;
         };
+        let (from, moved) = (*from, *moved);
         let Some(root) = nodes.first().map(|n| n.id) else {
             return false;
         };
@@ -682,44 +695,142 @@ impl Node {
                 index: index as u32,
             })
             .collect();
-        if s.file(root).is_some() || s.written_again(key.public()).contains_key(&of[0]) {
+        let me = key.public();
+        let done = |l: Option<&Log>| l.is_some_and(|l| l.written_again(me).contains_key(&of[0]));
+        if done(Some(s)) || done(self.logs.get(&from)) {
             return false;
         }
-        if let Some(old) = self.logs.get(from)
-            && old.moved(root) != Some(log)
-        {
+        let taken = s.file(root).is_some();
+        let split = s.top() == root;
+        if taken && split {
             return false;
         }
-        let Some(mut acts) = self.rekey_adopt(log, acts) else {
-            step.events.push(Event::MoveLost { log, node: root });
-            // Mark it done, so the person is told once.
-            let done = Act::Again { log, of };
-            if let Ok(more) = self.write_inner(log, key, time, vec![done]) {
+        match self.logs.get(&from) {
+            Some(old) if old.moved(root) == Some(log) => {}
+            _ => return false,
+        }
+        if !taken && let Some(mut again) = self.rekey_adopt((log, log), acts, &BTreeMap::new()) {
+            again.push(Act::Again { log, of: of.clone() });
+            if let Ok(more) = self.write_inner(log, key, time, again) {
                 step.out.extend(more.out);
+                step.events.extend(more.events);
+                step.events.push(Event::Again { log, entries: 1 });
                 return true;
             }
-            return false;
-        };
-        acts.push(Act::Again { log, of });
-        let Ok(more) = self.write_inner(log, key, time, acts) else {
-            return false;
-        };
-        step.out.extend(more.out);
-        step.events.extend(more.events);
-        step.events.push(Event::Again { log, entries: 1 });
-        true
+        }
+        // A copy with new IDs: first where it was to go, then back where
+        // it came from.
+        let rename: BTreeMap<Id, Id> = nodes
+            .iter()
+            .map(|n| (n.id, copy_id(of[0], n.id)))
+            .collect();
+        let link = acts.iter().find_map(|a| match a {
+            Act::Link {
+                dir,
+                child,
+                place: true,
+                ..
+            } if *child == root => Some(*dir),
+            _ => None,
+        });
+        let back = self.logs.get(&from).map(|old| {
+            let dir = old
+                .acts_of(moved.entry)
+                .and_then(|acts| {
+                    acts.iter().find_map(|a| match a {
+                        Act::Unlink { dir, child } if *child == root => Some(*dir),
+                        _ => None,
+                    })
+                })
+                .filter(|d| old.file(*d).is_some())
+                .unwrap_or_else(|| old.top());
+            (from, dir)
+        });
+        for (into, dir) in link.map(|d| (log, d)).into_iter().chain(back) {
+            let copy: Vec<Act> = acts
+                .iter()
+                .filter_map(|a| match a {
+                    Act::Adopt { nodes, .. } => Some(Act::Adopt {
+                        from,
+                        moved,
+                        nodes: nodes.clone(),
+                        grants: Vec::new(),
+                        groups: Vec::new(),
+                    }),
+                    _ => None,
+                })
+                .chain([Act::Link {
+                    dir,
+                    child: root,
+                    log: None,
+                    place: true,
+                    key: None,
+                }])
+                .collect();
+            let Some(mut copy) = self.rekey_adopt((log, into), &copy, &rename) else {
+                continue;
+            };
+            if into == from {
+                // It comes back from the log it was to go to.
+                for a in &mut copy {
+                    if let Act::Adopt { from, .. } = a {
+                        *from = log;
+                    }
+                }
+            }
+            copy.push(Act::Again { log, of: of.clone() });
+            if let Ok(more) = self.write_inner(into, key, time, copy) {
+                step.out.extend(more.out);
+                step.events.extend(more.events);
+                step.events.push(Event::MoveLost { log, node: root });
+                return true;
+            }
+        }
+        false
     }
 
-    /// The acts of an `Adopt` (and its `Link`) with every key wrapped again
-    /// in the newest epoch of `log`: new keys for the dirs, and the same
-    /// data keys, opened with the keys this node holds. `None` when it
-    /// cannot open them.
-    fn rekey_adopt(&mut self, log: Hash, acts: &[Act]) -> Option<Vec<Act>> {
-        let s = self.logs.get(&log)?;
-        let Some(epoch) = s.epoch() else {
-            return Some(acts.to_vec());
+    /// The acts of an `Adopt` (and its `Link`), with its keys opened with
+    /// the keys this node holds for the log `old`, and wrapped again in the
+    /// newest epoch of the log `log`: new keys for the dirs, and the same
+    /// data keys. Each ID in `rename` is changed to the one it names, also
+    /// in the `Link`. `None` when it cannot open them.
+    fn rekey_adopt(
+        &mut self,
+        (old_log, log): (Hash, Hash),
+        acts: &[Act],
+        rename: &BTreeMap<Id, Id>,
+    ) -> Option<Vec<Act>> {
+        let to = |id: Id| rename.get(&id).copied().unwrap_or(id);
+        let renamed = |a: &Act| match a {
+            Act::Link {
+                dir,
+                child,
+                log,
+                place,
+                key,
+            } => Act::Link {
+                dir: *dir,
+                child: to(*child),
+                log: *log,
+                place: *place,
+                key: key.clone(),
+            },
+            other => other.clone(),
         };
+        let s = self.logs.get(&log)?;
         let top = s.top();
+        let Some(epoch) = s.epoch() else {
+            let mut out: Vec<Act> = acts.iter().map(renamed).collect();
+            for a in &mut out {
+                if let Act::Adopt { nodes, .. } = a {
+                    for n in nodes {
+                        n.id = to(n.id);
+                        n.dirs = n.dirs.iter().map(|d| to(*d)).collect();
+                    }
+                }
+            }
+            return Some(out);
+        };
         let ring = self.keyring(log);
         let link = acts.iter().find_map(|a| match a {
             Act::Link {
@@ -727,6 +838,8 @@ impl Node {
             } => Some(*dir),
             _ => None,
         });
+        // The old keys of the dirs, opened from the top down.
+        let mut old: BTreeMap<(Hash, Id), Key> = self.keyring(old_log).dirs.clone();
         let mut out = Vec::new();
         for act in acts {
             let Act::Adopt {
@@ -737,19 +850,21 @@ impl Node {
                 groups,
             } = act
             else {
-                out.push(act.clone());
+                out.push(renamed(act));
                 continue;
             };
-            // The old keys of the dirs, opened from the top down, and new
-            // ones.
-            let mut old: BTreeMap<(Hash, Id), Key> = ring.dirs.clone();
             let mut new: BTreeMap<Id, Key> = BTreeMap::new();
-            new.insert(top, ring.dir(epoch, top)?);
+            if let Some(key) = ring.dir(epoch, top) {
+                new.insert(top, key);
+            }
             if let Some(d) = link {
                 new.insert(d, ring.dir(epoch, d)?);
             }
             let mut nodes = nodes.clone();
             for n in &mut nodes {
+                let was = n.id;
+                n.id = to(was);
+                n.dirs = n.dirs.iter().map(|d| to(*d)).collect();
                 let place = n.dirs.first().copied().or(link);
                 if n.kind == FileKind::Dir && n.id != top {
                     for w in &n.keys {
@@ -757,7 +872,7 @@ impl Node {
                             .get(&(w.epoch, w.dir))
                             .and_then(|kek| crypto::unwrap(kek, w))
                         {
-                            old.insert((w.epoch, n.id), key);
+                            old.insert((w.epoch, was), key);
                         }
                     }
                     let key = self.random.key();
@@ -776,9 +891,15 @@ impl Node {
                     let Some(w) = &h.key else {
                         continue;
                     };
+                    // From the keys of `old`, or else from the log it came
+                    // from, where the version was written.
                     let data = old
                         .get(&(w.epoch, w.dir))
-                        .and_then(|kek| crypto::unwrap(kek, w))?;
+                        .and_then(|kek| crypto::unwrap(kek, w))
+                        .or_else(|| {
+                            let l = self.logs.get(from)?;
+                            l.version_key(&self.keyring(*from), was, h.version, w.commit)
+                        })?;
                     let place = place?;
                     h.key = Some(crypto::wrap(
                         &new[&place],
@@ -1054,5 +1175,14 @@ impl Node {
         let epoch = self.logs.get(&log)?.epoch()?;
         let kek = self.keyring(log).dir(epoch, dir)?;
         Some(crypto::wrap(&kek, epoch, dir, to, key, &mut self.random))
+    }
+}
+
+/// The ID of the copy of `id` that a node makes when the `Adopt` act `act`
+/// could not bring `id` with its own ID.
+fn copy_id(act: Id, id: Id) -> Id {
+    Id {
+        entry: Hash::of_value(&("fileOS copy", act, id)),
+        index: 0,
     }
 }

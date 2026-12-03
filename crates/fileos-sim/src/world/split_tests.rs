@@ -1192,3 +1192,228 @@ fn a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_o
     }
     panic!("Eve's move never came first");
 }
+
+#[test]
+fn an_again_act_names_only_its_authors_acts_is_written_only_by_a_writer_and_has_a_limit() {
+    let (owner, ming) = person(1);
+    let (ana, ana_who) = person(2);
+    let (eve, _) = person(5);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        2,
+        vec![Act::Give {
+            to: ana_who,
+            effect: Effect::Allow,
+            permissions: WRITE.to_vec(),
+            on: Resource::Node(top),
+        }],
+    )
+    .unwrap();
+    let mine = log
+        .write(
+            &owner,
+            3,
+            vec![Act::Create {
+                kind: FileKind::File,
+                dir: top,
+                name: "f".into(),
+                content: Content::of(b"f"),
+                key: None,
+            }],
+        )
+        .unwrap();
+    let act = Id {
+        entry: mine.hash(),
+        index: 0,
+    };
+    let again = |of: Vec<Id>| {
+        vec![Act::Again {
+            log: Hash::of(b"elsewhere"),
+            of,
+        }]
+    };
+    // Not for the acts of another author, not from one who may not write,
+    // and not more than the limit.
+    log.write(&ana, 4, again(vec![act])).unwrap_err();
+    log.write(&eve, 4, again(vec![act])).unwrap_err();
+    log.write(&owner, 4, again(vec![act; 1025])).unwrap_err();
+    log.write(&owner, 4, again(vec![act])).unwrap();
+}
+
+/// Ming's home with `Private/f` and a shared dir with its own log, in which
+/// Eve may write; she may read the home: (world, ming, eve, home, the
+/// shared log, the shared dir, f).
+fn eve_in_shared() -> (World, usize, usize, Hash, Hash, Id, Id) {
+    let mut world = World::default();
+    let (ming, eve) = (world.add(1), world.add(5));
+    let home = world.create(ming);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, eve, &[DataKeep, FilesRead], all).unwrap();
+    let shared = world.mkdir(ming, home, "Shared").unwrap();
+    let log = world.split(ming, home, shared).unwrap();
+    world
+        .give(ming, log, eve, &WRITE, Resource::Node(shared))
+        .unwrap();
+    let f = world.put(ming, home, "Private/f", b"real").unwrap();
+    world.connect(ming, eve);
+    world.follow(eve, home);
+    world.follow(eve, log);
+    world.disconnect(ming, eve);
+    (world, ming, eve, home, log, shared, f)
+}
+
+/// Eve's false copy of `f` in `dir`, which says Ming wrote it.
+fn false_adopt(world: &World, home: Hash, f: Id, dir: Id, ming: usize) -> Vec<Act> {
+    vec![
+        Act::Adopt {
+            from: home,
+            moved: f,
+            nodes: vec![fileos_dir::Adopted {
+                id: f,
+                kind: FileKind::File,
+                heads: vec![fileos_dir::Head {
+                    version: f,
+                    name: "f".into(),
+                    content: Content::of(b"false"),
+                    author: world.key(ming),
+                    time: 1,
+                    key: None,
+                }],
+                dirs: Vec::new(),
+                keys: Vec::new(),
+            }],
+            grants: Vec::new(),
+            groups: Vec::new(),
+        },
+        Act::Link {
+            dir,
+            child: f,
+            log: None,
+            place: true,
+            key: None,
+        },
+    ]
+}
+
+#[test]
+fn a_move_whose_adopt_loses_to_a_false_one_is_not_lost() {
+    // Try times until Eve's adopt has the lower act ID.
+    for wait in 0..40 {
+        let (mut world, ming, eve, home, log, shared, f) = eve_in_shared();
+        world.wait(wait * 1000);
+        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+        world.move_to(ming, home, f, log, shared).unwrap();
+        world.connect(ming, eve);
+        let l = world.log(ming, log).unwrap();
+        let Some(fake) = l.file(f) else {
+            panic!("one adopt of f counts");
+        };
+        if fake.versions[0].content != Content::of(b"false") {
+            continue;
+        }
+        // What Eve wrote counts as hers, whatever it says.
+        assert_eq!(fake.versions[0].author, world.key(eve));
+        // Ming's data is in the shared dir, as a copy, and he is told.
+        assert_eq!(world.log(ming, home).unwrap().moved(f), Some(log));
+        let mut seen = world.read(ming, log, "f");
+        seen.sort();
+        assert_eq!(seen, [b"real".to_vec()]);
+        assert_eq!(world.log(ming, log).unwrap().lookup("f").len(), 2);
+        let lost = |w: &World| {
+            w.events(ming)
+                .iter()
+                .filter(|e| matches!(e, Event::MoveLost { node, .. } if *node == f))
+                .count()
+        };
+        assert_eq!(lost(&world), 1);
+        // Once, also after a restart.
+        world.restart(ming);
+        world.connect(ming, eve);
+        assert_eq!(world.log(ming, log).unwrap().lookup("f").len(), 2);
+        assert_eq!(lost(&world), 1);
+        agree(&world, &[ming, eve], log);
+        agree(&world, &[ming, eve], home);
+        return;
+    }
+    panic!("Eve's adopt never came first");
+}
+
+#[test]
+fn a_move_whose_adopt_loses_and_cannot_be_copied_goes_back() {
+    // Try times until Eve's adopt has the lower act ID.
+    for wait in 0..40 {
+        let mut world = World::default();
+        let (ming, ana, eve) = (world.add(1), world.add(2), world.add(5));
+        let home = world.create(ming);
+        let all = Resource::Node(top(&world, ming, home));
+        let private = world.mkdir(ming, home, "Private").unwrap();
+        world
+            .give(ming, home, ana, &WRITE, Resource::Node(private))
+            .unwrap();
+        world.give(ming, home, ana, &[DataKeep], all.clone()).unwrap();
+        world.give(ming, home, eve, &READ, all).unwrap();
+        let shared = world.mkdir(ming, home, "Shared").unwrap();
+        let log = world.split(ming, home, shared).unwrap();
+        let anas = world
+            .give(ming, log, ana, &WRITE, Resource::Node(shared))
+            .unwrap();
+        world
+            .give(ming, log, eve, &WRITE, Resource::Node(shared))
+            .unwrap();
+        let f = world.put(ming, home, "Private/f", b"real").unwrap();
+        for n in [ana, eve] {
+            world.connect(ming, n);
+            world.follow(n, home);
+            world.follow(n, log);
+            world.disconnect(ming, n);
+        }
+        // Eve writes a false f, and Ming takes Ana's access to the shared
+        // dir, while Ana moves f there. Ana gets both before she settles,
+        // so she may not write a copy there.
+        world.wait(wait * 1000);
+        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+        world.write(ming, log, vec![Act::Take { grant: anas }]).unwrap();
+        world.move_to(ana, home, f, log, shared).unwrap();
+        world.connect(ming, eve);
+        world.disconnect(ming, eve);
+        world.connect(ana, eve);
+        world.connect(ming, ana);
+        let l = world.log(ana, log).unwrap();
+        if l.file(f).is_none_or(|x| x.versions[0].content != Content::of(b"false")) {
+            continue;
+        }
+        // f is back in the dir it was in, as a copy, and Ana is told.
+        assert_eq!(world.read(ana, home, "Private/f"), [b"real".to_vec()]);
+        assert_eq!(world.read(ming, home, "Private/f"), [b"real".to_vec()]);
+        let lost = |w: &World| {
+            w.events(ana)
+                .iter()
+                .filter(|e| matches!(e, Event::MoveLost { node, .. } if *node == f))
+                .count()
+        };
+        assert_eq!(lost(&world), 1);
+        world.restart(ana);
+        world.connect(ming, ana);
+        assert_eq!(lost(&world), 1);
+        assert_eq!(world.log(ana, home).unwrap().lookup("Private/f").len(), 1);
+        agree(&world, &[ming, ana, eve], home);
+        agree(&world, &[ming, ana, eve], log);
+        return;
+    }
+    panic!("Eve's adopt never came first");
+}
+
+#[test]
+fn a_false_adopt_written_before_a_move_keeps_the_data_where_it_is() {
+    let (mut world, ming, eve, home, log, shared, f) = eve_in_shared();
+    world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+    world.connect(ming, eve);
+    // Ming's node knows of the false f: the move is refused, and f stays.
+    world.move_to(ming, home, f, log, shared).unwrap_err();
+    assert_eq!(world.read(ming, home, "Private/f"), [b"real".to_vec()]);
+    // What Eve wrote counts as hers.
+    let fake = world.log(ming, log).unwrap().file(f).unwrap();
+    assert_eq!(fake.versions[0].author, world.key(eve));
+}

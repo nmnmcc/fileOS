@@ -347,6 +347,11 @@ impl Log {
         out
     }
 
+    /// The acts of an entry here, when it is here.
+    pub fn acts_of(&self, entry: Hash) -> Option<&[Act]> {
+        self.known.get(&entry).map(|k| k.acts.as_slice())
+    }
+
     /// The first entry of the log that `node` went to in a split that
     /// counts here: a log of the same owner that took over `node`.
     pub fn split_genesis(&self, node: Id) -> Option<crate::Entry> {
