@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fileos_core::{Hash, PublicKey};
 
-use crate::entry::{Act, AdoptedGrant, AdoptedGroup, Effect, FileKind, Id, Permission, Principal, Resource};
+use crate::entry::{
+    Act, AdoptedGrant, AdoptedGroup, Effect, FileKind, Id, Permission, Principal, Resource,
+};
 
 use super::{Log, Version, View};
 

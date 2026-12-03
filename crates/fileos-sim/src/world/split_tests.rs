@@ -722,7 +722,9 @@ fn a_take_back_at_the_same_time_as_a_move_is_written_again_once_also_after_a_res
     world.disconnect(ming, ana);
     // Ana, offline, takes Dad's access back while Ming shares a dir and
     // moves f into it.
-    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, shared, world.who(mom), &READ)
+        .unwrap();
     world.move_to(ming, home, f, log, shared).unwrap();
     world.take(ana, home, grant).unwrap();
     world.give(ming, home, bob, &READ, all).unwrap();
@@ -888,7 +890,10 @@ fn a_split_keeps_who_gave_each_grant_so_taking_one_back_takes_back_what_was_give
     world.take(ming, log, adopted[0]).unwrap();
     let n = world.log(ming, log).unwrap();
     assert!(!n.may_read(world.who(bob), cat));
-    assert!(!n.may_read(world.who(carol), cat), "Carol's grant came from Bob");
+    assert!(
+        !n.may_read(world.who(carol), cat),
+        "Carol's grant came from Bob"
+    );
     assert!(n.may_read(world.who(mom), cat));
 }
 
@@ -901,7 +906,13 @@ fn a_split_brings_the_groups_its_grants_name_and_their_members() {
     let cat = world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
     // A group of Ming's, with Ana in it, may read Photos.
     let family = world
-        .write(ming, home, vec![Act::Group { owner: world.who(ming) }])
+        .write(
+            ming,
+            home,
+            vec![Act::Group {
+                owner: world.who(ming),
+            }],
+        )
         .unwrap();
     let member = world
         .give(
@@ -947,7 +958,9 @@ fn a_move_that_would_take_grants_its_author_cannot_give_again_is_refused() {
     world.give(ming, home, ana, &WRITE, all).unwrap();
     let shared = world.mkdir(ming, home, "Shared").unwrap();
     // The split gives Ana her rights on the new log too.
-    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, shared, world.who(mom), &READ)
+        .unwrap();
     let f = world.put(ming, home, "Private/f", b"f").unwrap();
     let g = world.put(ming, home, "Private/g", b"g").unwrap();
     world

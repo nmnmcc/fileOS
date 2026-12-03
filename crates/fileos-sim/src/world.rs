@@ -119,6 +119,11 @@ impl World {
     /// key, its recipient keys and its logs (made again from their entries
     /// and base). Everything else it had in memory is gone. It is offline
     /// after.
+    ///
+    /// # Panics
+    ///
+    /// When a log of the node cannot be made again from what it keeps,
+    /// which is a bug.
     pub fn restart(&mut self, node: usize) {
         let peers: Vec<usize> = (0..self.nodes.len())
             .filter(|&other| other != node && self.linked(node, other))
@@ -130,17 +135,10 @@ impl World {
         let logs: Vec<Log> = old
             .logs()
             .map(|s| {
-                let mut log = match s.base() {
-                    Some(base) => Log::from_snapshot(base.clone()).expect("a good base"),
-                    None => {
-                        let entries = s.entries();
-                        let genesis = entries
-                            .iter()
-                            .find(|e| e.hash() == s.id())
-                            .expect("the genesis")
-                            .clone();
-                        Log::from_genesis(&genesis).expect("a good genesis")
-                    }
+                let mut log = if let Some(base) = s.base() {
+                    Log::from_snapshot(base.clone()).expect("a good base")
+                } else {
+                    Log::from_genesis(s.genesis().expect("the genesis")).expect("a good genesis")
                 };
                 log.insert(s.entries()).expect("good entries");
                 log

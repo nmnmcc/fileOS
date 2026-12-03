@@ -2446,7 +2446,6 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                     .or_default()
                     .push((at, FileKind::Dir));
             }
-            Act::Again { .. } => {}
             Act::Moved { node, to, genesis } => state.moves.push(Mov {
                 at,
                 act: id,
@@ -2606,7 +2605,7 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                     .wraps
                     .extend(rewrap.iter().map(|(f, w)| (at, *f, w.clone())));
             }
-            Act::Checkpoint { .. } => {}
+            Act::Checkpoint { .. } | Act::Again { .. } => {}
         }
     }
     for (index, version) in state.versions.iter().enumerate().skip(first) {

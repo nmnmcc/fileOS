@@ -332,6 +332,12 @@ These writes are not valid:
 tree in its causal past: O(n · links) for n entries. `extend` (one new entry
 at a time) does not. Making `work_out` build it step by step is for later.
 
+Moves between logs add more. `View::away()` (which IDs moved out, at each
+point) costs O(moved IDs) for each view. What `settle` checks after each
+change to a log costs O(moves × entries of this node) in every log that has a
+move, and O(entries) to find the `Again` acts. Both grow with the number of
+moved IDs and entries until a checkpoint takes the old entries away.
+
 ### Finding files
 
 `Log` has no list of files by name. It has `children(dir)`, the files and
@@ -575,6 +581,8 @@ Adopt {
     nodes: Vec<Adopted>,
     /// The grants on them in the old log, given again here.
     grants: Vec<AdoptedGrant>,
+    /// For a split: the groups that the grants name, with the same IDs.
+    groups: Vec<AdoptedGroup>,
 }
 
 pub struct Adopted {
@@ -606,11 +614,25 @@ pub struct Head {
 pub struct AdoptedGrant {
     /// The ID of the grant in the old log.
     pub was: Id,
+    /// Who gave it in the old log. For a move, the author of the Adopt.
+    pub giver: Principal,
     pub to: Principal,
     pub effect: Effect,
     pub permissions: Vec<Permission>,
-    /// The node it was on, or the first node when it was on a dir above it.
-    pub on: Id,
+    /// The node it was on (or the first node, when it was on a dir above
+    /// it), or a group that comes in (a grant that makes a member).
+    pub on: Resource,
+}
+
+pub struct AdoptedGroup {
+    pub id: Id,
+    pub owner: Principal,
+}
+
+/// Marks acts as written again, so that no node writes them twice.
+Again {
+    log: Hash,
+    of: Vec<Id>,
 }
 ```
 
@@ -627,13 +649,24 @@ the keys of the epoch to the new recipients, as it does for any grant.
   wrapped again under those keys. Every wrap says whom it is for, so a key
   wrapped for one file cannot be given to another.
 - An adopted grant is a new grant with the ID
-  `Id { entry: hash("fileOS adopted grant", <Adopt act>, n), index: 0 }`. Its
-  giver is the owner for a split, and the author of the `Adopt` for a move,
-  so a move gives no more than its author has. Taking back the old grant in
-  `O` does not take back the adopted one. A split adopts the grants that are
-  in effect on the subtree and on the dirs above `x` (these go on `x`); a
-  move adopts only the grants on what moves. Grants to groups are not
-  adopted, because groups are kept in each log.
+  `Id { entry: hash("fileOS adopted grant", <Adopt act>, n), index: 0 }`.
+  Taking back the old grant in `O` does not take back the adopted one.
+- **Givers stay.** In a split, each adopted grant has the giver it had in
+  `O`; the owner, who writes the `Adopt`, vouches for that. A grant gives
+  only what its giver still has, so the givers' own grants come in too, and
+  taking back Bob's adopted grant also takes back what Bob gave Carol, as in
+  `O`.
+- A split adopts the grants that are in effect on the subtree and on the dirs
+  above `x` (these go on `x`). It also brings the **groups** that they name,
+  with the same IDs, their owners, and the grants that make their members,
+  so the members keep their access; taking a member out in `N` takes it
+  away.
+- A move adopts only the grants on what moves. Their giver is the author of
+  the `Adopt`, as no one else vouches for them in `N`. So **a move that would
+  take a grant its author cannot give again in `N` is refused**, with an
+  error that says to ask someone who can give access there, or the owner. A
+  move also needs every group that its grants name to be in `N` already.
+  Then no grant is lost without a word.
 - **Why `Moved` carries the genesis:** so that every node of `O` checks that
   `N` has the same owner and takes over `x`. Nothing else in `O` says what
   `N` is.
@@ -641,17 +674,26 @@ the keys of the epoch to the new recipients, as it does for any grant.
 **Who may write these acts:**
 
 - The `Moved` of a split and the `Adopt` in the new log of a split are written
-  by **a key that acts for the owner** (the owner, or a node of the owner's
-  identity). The plan said a principal with `data.checkpoint` could do it
-  too. It may not: the adopted grants are given by the owner, and `N` cannot
-  check `O`, so a holder of `data.checkpoint` could give itself any right.
+  by **only a key that acts for the owner** (the owner, or a node of the
+  owner's identity). The plan said a principal with `data.checkpoint` could do
+  it too. It may not. `N` cannot check `O`, so it believes the `Adopt` of a
+  split: which files come in, and which grants, with which givers. Only the
+  owner may be believed that far. A holder of `data.checkpoint` who could
+  write it could give itself any right in `N`.
   A person who can give access on `x` but cannot split it gets an error that
   says that only the owner can share the dir with someone who cannot keep
   the whole log.
 - A split needs `x` to be a dir in the tree, not the top dir, and the
   genesis to be of the same owner, to take over `x`, and to hash to `to`.
 - A `Moved` of the top dir means "this log goes on there". Only the owner
-  writes it, alone in its entry.
+  writes it, alone in its entry, and it carries the first entry of the log it
+  goes to: that log must have the same owner and must have taken over the
+  same dir (it is the split that won). Without this, anyone who could write
+  it would take all the files out of the log.
+- The top dir of `N` comes in only as the first node of the `Adopt` of the
+  split, as a dir, once. In any other `Adopt` it is refused, so no one can
+  change its kind or its name that way. A file or dir that comes back to a
+  log it left must have the kind it had.
 - Inside `N`, each adopted ID is **checked to be unique**: an `Adopt` that
   brings an ID that is already in `N` is not valid. To bring back an ID that
   left `N` before, while links to it are still in `N`, the author needs
@@ -697,12 +739,24 @@ These rules are in step 3 of the check, as strong removal is. They use the
   a node that moved (or a grant on one), has no effect in the old log. A
   link of the moved node in a dir that stays is not about it.
 
-What nodes do then (`Log::unsettled`, done on every change of a log):
+What nodes do then (`Log::unsettled`, done on every change of a log, and by
+`Node::resume` when a node starts):
+
+- What is left to do is worked out **from the logs alone**. When a node writes
+  an act again, the entry ends with an `Again { log, of }` act that names the
+  acts it writes again, and the old log then gets an `Again` act alone that
+  says they are done. A node that stops before it writes them finds them
+  again when it starts. One that stops after finds the `Again` acts, and does
+  not write them twice. Both marks are needed: a checkpoint can take away the
+  mark in one log while the old act is still in the other.
+- Acts are never written again into a log of another owner. They stay out
+  of it, the old log says so with an `Again` act, and the person is told
+  (`Event::NotCarried`).
 
 - **Two splits of one dir at the same time** (two devices of the owner share
   `x` while offline). In `O`, the `Moved` act with the lowest act ID takes
   effect. The node that wrote the other writes, in the log that lost,
-  `Moved { node: <its top dir>, to: <the log that won> }`, and its acts in
+  `Moved { node: <its top dir>, to: <the log that won>, genesis: <its first entry> }`, and its acts in
   the log that lost (such as the `Give` to Mom) again on top in the log that
   won. It tells the person (`Event::MoveLost`). A node that keeps the lost
   log follows to the new one when it has access there. Test:
@@ -730,8 +784,6 @@ What nodes do then (`Log::unsettled`, done on every change of a log):
 
 **Limits that stay for now:**
 
-- What waits to be written again is kept in memory: a node that stops before
-  it writes it does not write it.
 - The authors of adopted versions are as the `Adopt` says; `N` cannot check
   them.
 - When a split's `Moved` has no effect and the dir has also left `O`, the
@@ -739,6 +791,8 @@ What nodes do then (`Log::unsettled`, done on every change of a log):
 - The first epoch of `N` uses the data keys of the files again (they are
   wrapped again, not made again), so a person who had a data key in `O`
   still has it. New versions get new keys.
+- A grant whose giver has its rights through an identity counts in `N` once
+  a node writes the `Vouch` for that identity there.
 
 ## One tree on a node
 
