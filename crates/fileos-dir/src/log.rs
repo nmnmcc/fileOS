@@ -314,6 +314,23 @@ struct Base {
     stale: BTreeMap<Hash, Dropped>,
 }
 
+/// What a node keeps of a log besides its entries and snapshot.
+///
+/// It is of this node only, and not in the signed summary. A node saves it
+/// with the log and gives it back after a restart, so that it never writes
+/// the acts of a stale entry two times.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalState {
+    /// The stale entries that a compaction dropped: (hash, author, number,
+    /// time).
+    pub stale: Vec<(Hash, PublicKey, u64, u64)>,
+    /// The acts of dropped stale entries that were not put on top again
+    /// yet: (author, time, acts).
+    pub dropped: Vec<(PublicKey, u64, Vec<Act>)>,
+    /// The stale entries here whose acts were put on top again.
+    pub rebased: Vec<Hash>,
+}
+
 /// A stale entry that a compaction dropped.
 #[derive(Clone, Copy, Debug)]
 struct Dropped {
@@ -579,6 +596,35 @@ impl Log {
     /// The entries that no other entry comes after.
     pub fn heads(&self) -> Vec<Hash> {
         self.state.heads.iter().copied().collect()
+    }
+
+    /// What this node keeps of the log besides its entries and snapshot
+    /// (see [`LocalState`]).
+    pub fn local_state(&self) -> LocalState {
+        LocalState {
+            stale: self
+                .base
+                .iter()
+                .flat_map(|b| b.stale.iter())
+                .map(|(h, d)| (*h, d.author, d.seq, d.time))
+                .collect(),
+            dropped: self.dropped.clone(),
+            rebased: self.rebased.iter().copied().collect(),
+        }
+    }
+
+    /// Gives back what [`local_state`](Self::local_state) gave, after a
+    /// restart: before the entries go in again.
+    pub fn set_local_state(&mut self, state: LocalState) {
+        if let Some(base) = self.base.as_mut() {
+            base.stale = state
+                .stale
+                .into_iter()
+                .map(|(h, author, seq, time)| (h, Dropped { author, seq, time }))
+                .collect();
+        }
+        self.dropped = state.dropped;
+        self.rebased = state.rebased.into_iter().collect();
     }
 
     /// For each author, the number of its entries here, with the base.

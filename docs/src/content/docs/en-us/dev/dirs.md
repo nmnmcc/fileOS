@@ -883,7 +883,11 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   never fails because of them. Their acts that were not put on top again
   yet are given to the node first. Only their hashes stay, for as long as
   the checkpoint keeps deleted files, so that one a peer sends again is not
-  taken (and not written again), and entries after it can come in. The
+  taken (and not written again), and entries after it can come in. A node
+  keeps them on disk next to the log (they are of this node only, not in
+  the signed summary), with the stale entries it put on top already and
+  the acts it did not put on top yet (`LocalState`), so after a restart it
+  still writes no act two times. The
   summary does not count stale entries in the last entry of each author,
   as the check of the checkpoint does not. `Log::compact` changes nothing
   on a log that is already at its newest checkpoint; it is there for logs

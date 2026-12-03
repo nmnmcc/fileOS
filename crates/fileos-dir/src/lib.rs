@@ -34,8 +34,8 @@ pub use entry::{
 };
 #[doc(inline)]
 pub use log::{
-    EPOCH_MAX_AGE, File, Given, Grant, Keyring, Leave, Leaving, Log, Move, Snapshot, Summary,
-    Unsettled, Version,
+    EPOCH_MAX_AGE, File, Given, Grant, Keyring, Leave, Leaving, LocalState, Log, Move, Snapshot,
+    Summary, Unsettled, Version,
 };
 #[doc(inline)]
 pub use sync::{Contents, Event, Msg, Node, Sealing, Step};

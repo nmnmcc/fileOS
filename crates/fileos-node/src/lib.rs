@@ -189,6 +189,9 @@ struct Inner {
     /// For each space: the entries kept on disk, and the checkpoint of the
     /// base that is on disk.
     saved: BTreeMap<Hash, (BTreeSet<Hash>, Option<Hash>)>,
+    /// For each space: what this node knows of it besides its entries, as
+    /// it is on disk.
+    saved_local: BTreeMap<Hash, fileos_dir::LocalState>,
     /// For each space: the newest versions of each name, as apps last heard.
     seen: BTreeMap<Hash, BTreeMap<String, Vec<Id>>>,
     /// Node paths that wait for content before apps hear about them.
@@ -527,10 +530,12 @@ impl Node {
         }
         node.set_recipients(store.recipients()?);
         let mut saved = BTreeMap::new();
+        let mut saved_local = BTreeMap::new();
         for space in store.load_spaces()? {
             let hashes = space.iter().map(fileos_dir::Entry::hash).collect();
             let base = space.base().map(|b| b.checkpoint.hash());
             saved.insert(space.id(), (hashes, base));
+            saved_local.insert(space.id(), space.local_state());
             node.insert(space);
         }
         let mut inner = Inner {
@@ -545,6 +550,7 @@ impl Node {
             net_dirty: false,
             listening: Vec::new(),
             saved,
+            saved_local,
             seen: BTreeMap::new(),
             waiting: BTreeMap::new(),
             logs: VecDeque::new(),
@@ -1519,6 +1525,18 @@ impl Inner {
         let Some(s) = self.node.space(space) else {
             return Ok(());
         };
+        // First what the node knows besides the entries (such as the stale
+        // entries a compaction dropped), so that after a crash it never
+        // takes one again and writes its acts two times.
+        let local = s.local_state();
+        let same = self
+            .saved_local
+            .get(&space)
+            .map_or(local == fileos_dir::LocalState::default(), |l| *l == local);
+        if !same {
+            self.store.save_local_state(space, &local)?;
+            self.saved_local.insert(space, local);
+        }
         let base = s.base().map(|b| b.checkpoint.hash());
         let saved = self.saved.entry(space).or_default();
         if saved.1 != base {

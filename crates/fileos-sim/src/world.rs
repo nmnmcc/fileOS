@@ -140,6 +140,8 @@ impl World {
                 } else {
                     Log::from_genesis(s.genesis().expect("the genesis")).expect("a good genesis")
                 };
+                // What the node saves of the log besides its entries.
+                log.set_local_state(s.local_state());
                 log.insert(s.entries()).expect("good entries");
                 log
             })

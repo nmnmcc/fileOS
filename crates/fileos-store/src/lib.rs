@@ -294,6 +294,26 @@ impl Store {
         self.dir.join("spaces").join(format!("{space}.log"))
     }
 
+    fn local_state_path(&self, space: Hash) -> PathBuf {
+        self.dir.join("spaces").join(format!("{space}.local"))
+    }
+
+    /// Keeps what this node knows of a space besides its entries and
+    /// snapshot (see [`fileos_dir::LocalState`]). It is small: it ends with
+    /// the time the checkpoint keeps deleted files.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn save_local_state(
+        &self,
+        space: Hash,
+        state: &fileos_dir::LocalState,
+    ) -> Result<(), Error> {
+        let _lock = self.lock_logs()?;
+        write_atomic(&self.local_state_path(space), &encode(state))
+    }
+
     fn lock_logs(&self) -> Result<fs::File, Error> {
         let path = self.dir.join("spaces").join(".lock");
         let file = fs::OpenOptions::new()
@@ -394,6 +414,13 @@ impl Store {
             } else {
                 continue;
             };
+            // What this node knows besides the entries goes in first, so a
+            // stale entry is never taken and written again.
+            let local = path.with_extension("local");
+            if let Ok(bytes) = fs::read(&local) {
+                let state = decode(&bytes).map_err(|e| e.context(local.display()))?;
+                space.set_local_state(state);
+            }
             space
                 .insert(entries.collect())
                 .map_err(|error| error.context(path.display()))?;
@@ -622,9 +649,85 @@ fn write_replacement(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use fileos_dir::{Act, Content, FileKind, Principal};
+    use fileos_dir::{Act, Content, Effect, FileKind, Permission, Principal, Resource, Retention};
 
     use super::*;
+
+    fn create(log: &Log, name: &str) -> Act {
+        Act::Create {
+            kind: FileKind::File,
+            dir: log.top(),
+            name: name.into(),
+            content: Content::of(name.as_bytes()),
+            key: None,
+        }
+    }
+
+    /// Ana writes `s` offline while the owner makes a checkpoint: on her
+    /// node, the checkpoint comes in and `s` (stale) goes. Gives the owner's
+    /// key, Ana's key, her log and `s`.
+    fn stale_history() -> (SecretKey, SecretKey, Log, fileos_dir::Entry) {
+        let (owner, ana) = (
+            SecretKey::from_seed(&[1; 32]),
+            SecretKey::from_seed(&[2; 32]),
+        );
+        let (mut log, _) = Log::create(Principal::Key(owner.public()), &owner, 0, 1);
+        let give = Act::Give {
+            to: Principal::Key(ana.public()),
+            effect: Effect::Allow,
+            permissions: vec![
+                Permission::DataKeep,
+                Permission::FilesRead,
+                Permission::FilesCreate,
+            ],
+            on: Resource::Node(log.top()),
+        };
+        log.write(&owner, 1, vec![give]).unwrap();
+        let mut anas = log.clone();
+        let s = anas.write(&ana, 2, vec![create(&anas, "s")]).unwrap();
+        let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+        anas.insert(vec![c1]).unwrap();
+        assert!(!anas.has(s.hash()), "s went with the compaction");
+        (owner, ana, anas, s)
+    }
+
+    fn save_and_load(log: &Log) -> Log {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_space(log).unwrap();
+        store
+            .save_local_state(log.id(), &log.local_state())
+            .unwrap();
+        let again = Store::open(dir.path()).unwrap();
+        again.load_spaces().unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_stale_entry_is_not_written_again_after_a_restart() {
+        let (_, ana, mut anas, s) = stale_history();
+        let acts = anas.take_stale(ana.public());
+        assert_eq!(acts.len(), 1);
+        let (time, acts) = acts.into_iter().next().unwrap();
+        anas.write(&ana, time, acts).unwrap();
+        // The node starts again, and a peer sends `s` again.
+        let mut loaded = save_and_load(&anas);
+        assert_eq!(loaded.local_state(), anas.local_state());
+        let _ = loaded.insert(vec![s.clone()]);
+        assert!(!loaded.has(s.hash()));
+        assert_eq!(loaded.take_stale(ana.public()), Vec::new());
+        assert_eq!(loaded.digest(), anas.digest());
+    }
+
+    #[test]
+    fn stale_acts_not_put_on_top_yet_are_kept_over_a_restart() {
+        let (_, ana, anas, _) = stale_history();
+        // The node stops before it puts the acts of `s` on top, and no peer
+        // sends `s` again.
+        let mut loaded = save_and_load(&anas);
+        let acts = loaded.take_stale(ana.public());
+        assert_eq!(acts.len(), 1, "given once");
+        assert_eq!(loaded.take_stale(ana.public()), Vec::new());
+    }
 
     #[test]
     fn a_cut_log_accepts_new_writes_after_restart() {
