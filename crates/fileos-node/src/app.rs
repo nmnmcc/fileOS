@@ -336,6 +336,29 @@ impl Node {
         lock(&self.shared.http).get(id).cloned()
     }
 
+    /// Tells the node the port of its gateway. The origin of every app,
+    /// now and later, is then `http://<app-id>.localhost:<port>`, as the
+    /// browser has it. Before this, it has no port.
+    pub fn set_gateway_port(&self, port: u16) {
+        *lock(&self.shared.gateway_port) = Some(port);
+        let running = lock(&self.shared.http);
+        for (id, app) in running.iter() {
+            if let Err(e) = app.set_origin(self.app_origin(id)) {
+                tracing::warn!("app {id} keeps its old origin: {e}");
+            }
+        }
+    }
+
+    /// The origin of the app with this ID: on the port of the gateway, once
+    /// it is known.
+    fn app_origin(&self, id: &str) -> Origin {
+        let host = match *lock(&self.shared.gateway_port) {
+            Some(port) => format!("{id}.localhost:{port}"),
+            None => format!("{id}.localhost"),
+        };
+        Origin { https: false, host }
+    }
+
     /// The IDs of the apps that give HTTP.
     pub fn http_apps(&self) -> Vec<String> {
         lock(&self.shared.http).keys().cloned().collect()
@@ -405,14 +428,10 @@ impl Node {
         });
         let id = app_id(&bundle.manifest().id);
         self.check_app_id(bundle)?;
-        // The origin of the app. The port of the gateway is not known when
-        // apps start, so it is not here; the `host` header of a request
-        // from a browser still has it.
-        let origin = Origin {
-            https: false,
-            host: format!("{id}.localhost"),
-        };
-        let http = self.shared.runtime.http_app(bundle, host, origin)?;
+        let http = self
+            .shared
+            .runtime
+            .http_app(bundle, host, self.app_origin(&id))?;
         // Another thread may have started it in the meantime.
         let mut running = lock(&self.shared.http);
         if running.contains_key(&id) {
@@ -420,6 +439,10 @@ impl Node {
             self.check_app_id(bundle)?;
             return Ok(id);
         }
+        // The gateway may have started in the meantime: the port is read
+        // again with `http` locked, as `set_gateway_port` changes the
+        // origins with it locked.
+        http.set_origin(self.app_origin(&id))?;
         running.insert(id.clone(), http);
         drop(running);
         self.note_origin(&id, space);

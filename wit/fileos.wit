@@ -31,15 +31,15 @@ interface access {
 /// An app. It is a service over HTTP: the kernel gives it the requests for
 /// its own origin as `wasi:http`. The scheme and the authority of every
 /// request are those of the app's origin, as the browser has it (now
-/// `http://<app-id>.localhost`), so an app that makes whole URLs makes the
-/// right ones. The changes of its watches and its schedules come as
-/// requests too, to paths under `/.well-known/fileos/`. The kernel signs
-/// people in, and puts the person in the `fileos-user` header: the ID of
-/// their account. The calls that an app makes while it works on a request
-/// are made for the person of that request. Requests that the kernel makes
-/// itself, such as those of watches and schedules, have no `fileos-user`
-/// header. Requests have no `cookie` or `authorization` header, and an app
-/// may set no cookies.
+/// `http://<app-id>.localhost:<port>`, with the port of the node's
+/// gateway), so an app that makes whole URLs makes the right ones. The
+/// changes of its watches and its schedules come as requests too, to paths
+/// under `/.well-known/fileos/`. The kernel signs people in, and puts the
+/// person in the `fileos-user` header: the ID of their account. The calls
+/// that an app makes while it works on a request are made for the person
+/// of that request. Requests that the kernel makes itself, such as those of
+/// watches and schedules, have no `fileos-user` header. Requests have no
+/// `cookie` or `authorization` header, and an app may set no cookies.
 world app {
   import log;
   import access;

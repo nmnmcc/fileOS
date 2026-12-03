@@ -3,7 +3,7 @@
 //! Apps as HTTP servers, with `wasi:http`.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -237,10 +237,12 @@ fn at_origin(origin: &Origin, parts: &mut hyper::http::request::Parts) -> Result
 }
 
 /// An app, ready to take HTTP requests for its origin.
+///
+/// Clones are the same app: [`HttpApp::set_origin`] on one is seen by all.
 #[derive(Clone)]
 pub struct HttpApp {
     id: String,
-    origin: Origin,
+    origin: Arc<RwLock<Origin>>,
     host: Host,
     requests: Arc<tokio::sync::Semaphore>,
     host_workers: Arc<tokio::sync::Semaphore>,
@@ -271,7 +273,7 @@ impl Runtime {
             .map_err(wasm_error)?;
         Ok(HttpApp {
             id: bundle.manifest.id.clone(),
-            origin,
+            origin: Arc::new(RwLock::new(origin)),
             host,
             requests: Arc::clone(&self.requests),
             host_workers: Arc::clone(&self.host_workers),
@@ -282,8 +284,24 @@ impl Runtime {
 
 impl HttpApp {
     /// The origin that the app takes requests for.
-    pub fn origin(&self) -> &Origin {
-        &self.origin
+    pub fn origin(&self) -> Origin {
+        self.origin
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Changes the origin of the app, such as when the port of the gateway
+    /// is known. Requests that come after this get the new origin.
+    ///
+    /// # Errors
+    ///
+    /// When the host of `origin` is not good. Then the origin stays as it
+    /// was.
+    pub fn set_origin(&self, origin: Origin) -> Result<(), Error> {
+        origin.check()?;
+        *self.origin.write().unwrap_or_else(PoisonError::into_inner) = origin;
+        Ok(())
     }
 
     /// Gives one request, made of bytes, to the app, and gives back all of
@@ -302,7 +320,7 @@ impl HttpApp {
     ) -> Result<Answer, Error> {
         let mut request = hyper::Request::builder()
             .method(method)
-            .uri(format!("{}{path}", self.origin));
+            .uri(format!("{}{path}", self.origin()));
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -396,7 +414,8 @@ impl HttpApp {
     {
         let (mut parts, body) = request.into_parts();
         let user = user_of(&parts.headers)?;
-        at_origin(&self.origin, &mut parts)?;
+        let origin = self.origin();
+        at_origin(&origin, &mut parts)?;
         let request = hyper::Request::from_parts(parts, body);
         let who = Who {
             app: self.id.clone(),
@@ -417,7 +436,7 @@ impl HttpApp {
         let req = store
             .data_mut()
             .http()
-            .new_incoming_request(self.origin.wasi_scheme(), request)
+            .new_incoming_request(origin.wasi_scheme(), request)
             .map_err(wasm_error)?;
         Ok((store, req))
     }
@@ -518,6 +537,30 @@ mod tests {
             http.authority(at()).unwrap().as_deref(),
             Some("photos.localhost:7341")
         );
+    }
+
+    #[test]
+    fn a_new_origin_is_seen_by_every_clone_of_an_app() {
+        let app = photos(origin(false, "photos.localhost")).unwrap();
+        let clone = app.clone();
+        app.set_origin(origin(false, "photos.localhost:7341"))
+            .unwrap();
+        assert_eq!(clone.origin().to_string(), "http://photos.localhost:7341");
+        let (mut store, req) = clone.instance(get("/", &[])).unwrap();
+        let mut http = store.data_mut().http();
+        assert_eq!(
+            http.authority(Resource::new_borrow(req.rep()))
+                .unwrap()
+                .as_deref(),
+            Some("photos.localhost:7341")
+        );
+        // A bad host is refused, and the origin stays as it was.
+        assert!(
+            app.set_origin(origin(false, "a@photos.localhost"))
+                .unwrap_err()
+                .is_invalid()
+        );
+        assert_eq!(clone.origin().to_string(), "http://photos.localhost:7341");
     }
 
     #[test]

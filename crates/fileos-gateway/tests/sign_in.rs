@@ -30,6 +30,8 @@ async fn a_person_signs_in_to_an_app_with_a_passkey() {
         .unwrap();
     let kernel = format!("http://fileos.localhost:{port}");
     let app = format!("http://{chat}.localhost:{port}");
+    // The app has the origin that the browser has: with the port.
+    assert_eq!(node.http_app(&chat).unwrap().origin().to_string(), app);
     let mut passkey = Authenticator::new();
     let browser = Key::new();
 

@@ -511,6 +511,10 @@ impl Node {
                         .iter()
                         .map(|(n, v)| (n.as_str(), v.as_str()))
                         .collect();
+                    // The app gets the origin of this node, with the port
+                    // of this node's gateway, not of the node that sent the
+                    // request on. The two are the same with the default
+                    // port.
                     let result = app
                         .request(&fetch.method, &fetch.path, &headers, fetch.body)
                         .await;

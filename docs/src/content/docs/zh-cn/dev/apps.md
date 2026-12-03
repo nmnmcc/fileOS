@@ -107,7 +107,7 @@ App 可以重新生成的数据，例如索引或缩略图，放进**缓存文�
 
 ### HTTP
 
-每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的 socket 或外发 HTTP。它的文件就是它的视图，通过 `wasi:filesystem` 访问。
+每个 App 都用标准的 `wasi:http`（WASI 0.2）为自己的 origin `http://<app-id>.localhost:7341/` 提供 HTTP 服务，`fileos app install` 会打印这个地址。每个请求的 URL 都带有这个 origin 的 scheme 和主机，以及网关的端口，所以 App 可以用它拼出完整的 URL。每个请求都使用一个新的 App 实例，有 fuel、内存和时间（30 秒）的限制。内核会删掉请求里的 `cookie`、`authorization` 和 `fileos-user` 头，有人登录时加上带有这个人 DID 的 `fileos-user`，并删掉回应里的 `set-cookie`。App 没有自己的 socket 或外发 HTTP。它的文件就是它的视图，通过 `wasi:filesystem` 访问。
 
 SDK 会替你读取请求、写出回应：
 
