@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use fileos_core::SecretKey;
 use fileos_wire::{
-    CONTENT, CONTROL, Control, FIRST_EXCHANGE, Frame, Join, Kind, LAST_CHANNEL, Line, MAX_CHUNK,
+    CONTENT, CONTROL, Control, EXCHANGE, Frame, Join, Kind, LAST_CHANNEL, Line, MAX_CHUNK,
     MAX_FRAME, MAX_MESSAGE, Proof, SIGNAL, Split, TREE, abort, close,
 };
 use serde_json::{Value, json};
@@ -232,7 +232,7 @@ fn vectors() -> Value {
             "TREE": TREE,
             "CONTENT": CONTENT,
             "SIGNAL": SIGNAL,
-            "FIRST_EXCHANGE": FIRST_EXCHANGE,
+            "EXCHANGE": EXCHANGE,
             "LAST_CHANNEL": LAST_CHANNEL,
         },
         "limits": {

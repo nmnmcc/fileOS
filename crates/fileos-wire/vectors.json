@@ -59,8 +59,8 @@
   "channels": {
     "CONTENT": 2,
     "CONTROL": 0,
-    "FIRST_EXCHANGE": 16,
-    "LAST_CHANNEL": 1023,
+    "EXCHANGE": "exchange",
+    "LAST_CHANNEL": 65534,
     "SIGNAL": 3,
     "TREE": 1
   },

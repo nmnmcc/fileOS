@@ -18,16 +18,20 @@
 //! Every channel is reliable and ordered. One data-channel message is one
 //! frame of at most [`MAX_FRAME`] bytes.
 //!
-//! | Id                     | Name        | What goes on it                                                    |
-//! | ---------------------- | ----------- | ------------------------------------------------------------------ |
-//! | 0                      | [`CONTROL`] | The hello and the close: [`Control`]                               |
-//! | 1                      | [`TREE`]    | Messages of the data layer (`fileos-tree`), in pieces by [`Split`] |
-//! | 2                      | [`CONTENT`] | Content chunks, in pieces by [`Split`]                             |
-//! | 3                      | [`SIGNAL`]  | Signaling over a line that is open, for example to restart ICE     |
-//! | 16 to [`LAST_CHANNEL`] | exchanges   | One HTTP exchange each: [`Frame`]                                  |
+//! | Id       | Name        | What goes on it                                                    |
+//! | -------- | ----------- | ------------------------------------------------------------------ |
+//! | 0        | [`CONTROL`] | The hello and the close: [`Control`]                               |
+//! | 1        | [`TREE`]    | Messages of the data layer (`fileos-tree`), in pieces by [`Split`] |
+//! | 2        | [`CONTENT`] | Content chunks, in pieces by [`Split`]                             |
+//! | 3        | [`SIGNAL`]  | Signaling over a line that is open, for example to restart ICE     |
+//! | 4 and up | exchanges   | One HTTP exchange each: [`Frame`]                                  |
 //!
-//! Channels 0 to 3 are opened by both ends with these fixed ids when the
-//! line comes up. Ids 4 to 15 are kept for later.
+//! Channels 0 to 3 are the fixed channels. Both ends make them with these
+//! ids, negotiated out of band (`negotiated: true` in a page, `negotiated:
+//! Some(id)` in str0m), when they make the connection, before they open
+//! any other channel. The WebRTC stack then does not give these ids to
+//! another channel. No more fixed ids will be added: a new kind of channel
+//! later is opened in band, with a new label (see below).
 //!
 //! Content chunks have their own channel so that a big file does not hold
 //! up the messages of the tree: the order on one channel is fixed, but the
@@ -38,12 +42,27 @@
 //!
 //! # Exchanges
 //!
-//! Either end opens an exchange on a channel of its own, as in RFC 8832: the
-//! DTLS client takes even ids and the DTLS server odd ids ([`Role`],
-//! [`Ids`]), so the ids of the two ends never meet. Ids stop at
-//! [`LAST_CHANNEL`], because browsers have at most 1024 streams on a line.
-//! The channel is closed when the exchange ends, and its id may then be
-//! used again.
+//! Either end opens an exchange on a new channel, opened in band (DCEP,
+//! RFC 8832) with the label [`EXCHANGE`]: `createDataChannel("exchange")`
+//! in a page, with no `id` and no `negotiated`, or a `ChannelConfig` with
+//! `negotiated: None` in str0m. The other end learns of it from the open
+//! message (`ondatachannel` in a page).
+//!
+//! fileOS code never picks the id of an exchange: the WebRTC stack does.
+//! A page cannot pick it (`RTCDataChannelInit.id` is used only for a
+//! negotiated channel), and str0m picks it too. Every stack keeps the rule
+//! of RFC 8832: the DTLS client takes even ids and the DTLS server odd ids,
+//! so the ids of the two ends never meet. libwebrtc (Chrome, Safari) and
+//! str0m take the lowest free id of their side, so with them the first
+//! exchanges get ids 4 and 5, but no end may count on which id it gets.
+//! [`Role::of`] says which end opened a channel.
+//! The highest id is [`LAST_CHANNEL`]; how many channels a line may have
+//! is up to the stacks at the two ends. The channel is closed when the
+//! exchange ends, and the stack may then give its id again.
+//!
+//! An end closes a channel opened in band with a label it does not know.
+//! New kinds of channel get new labels, so old ends do not take them for
+//! exchanges.
 //!
 //! The end that opens it sends [`Frame::Head`], then any number of
 //! [`Frame::Body`], then [`Frame::End`]. The other end answers with
@@ -113,10 +132,11 @@ pub const TREE: u16 = 1;
 pub const CONTENT: u16 = 2;
 /// The channel of signaling over a line that is open.
 pub const SIGNAL: u16 = 3;
-/// The first channel of an exchange. The ids below it are fixed.
-pub const FIRST_EXCHANGE: u16 = 16;
-/// The last channel id. Browsers have 1024 streams on a line (0 to 1023).
-pub const LAST_CHANNEL: u16 = 1023;
+/// The label of a channel that carries one exchange. Channels opened in band
+/// with other labels are not exchanges.
+pub const EXCHANGE: &str = "exchange";
+/// The highest id a data channel may have (RFC 8831). 65535 is not an id.
+pub const LAST_CHANNEL: u16 = 65534;
 
 /// The most bytes of one frame, which is one data-channel message. Every
 /// browser takes messages of this size.
@@ -131,8 +151,8 @@ pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 /// credit.
 pub const DEFAULT_WINDOW: u64 = 1024 * 1024;
 
-/// The DTLS role of an end of the line, which says which exchange ids it
-/// takes.
+/// The DTLS role of an end of the line, which says which end opened a
+/// channel in band (RFC 8832).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     /// The DTLS client (`a=setup:active`): even ids.
@@ -142,10 +162,12 @@ pub enum Role {
 }
 
 impl Role {
-    /// The end that may open the exchange on `channel`, or `None` for the
-    /// fixed channels and for ids past [`LAST_CHANNEL`].
+    /// The end that opened the channel with this id in band, or `None` for
+    /// the fixed channels 0 to 3 and for 65535, which is not an id. The
+    /// WebRTC stack keeps this rule, so an end does not need to check it;
+    /// it may, to find a broken stack.
     pub fn of(channel: u16) -> Option<Self> {
-        if !(FIRST_EXCHANGE..=LAST_CHANNEL).contains(&channel) {
+        if channel <= SIGNAL || channel > LAST_CHANNEL {
             return None;
         }
         Some(if channel.is_multiple_of(2) {
@@ -156,103 +178,29 @@ impl Role {
     }
 }
 
-/// The exchange ids that one end has open. It gives the lowest free id of
-/// its role, and takes ids back when their channels are closed.
-#[derive(Clone, Debug)]
-pub struct Ids {
-    role: Role,
-    open: Vec<bool>,
-}
-
-impl Ids {
-    /// The ids of the end with `role`. Each role has 504 of them.
-    pub fn new(role: Role) -> Self {
-        let count = usize::from(LAST_CHANNEL - FIRST_EXCHANGE) / 2 + 1;
-        Self {
-            role,
-            open: vec![false; count],
-        }
-    }
-
-    /// A free id for a new exchange, or `None` when all of them are open.
-    pub fn take(&mut self) -> Option<u16> {
-        let index = self.open.iter().position(|open| !open)?;
-        self.open[index] = true;
-        Some(self.id(index))
-    }
-
-    /// Gives `channel` back when its channel is closed, so it may be used
-    /// again. Ids that are not open ids of this end are not changed.
-    pub fn give_back(&mut self, channel: u16) {
-        if Role::of(channel) == Some(self.role) {
-            let index = usize::from(channel - FIRST_EXCHANGE) / 2;
-            self.open[index] = false;
-        }
-    }
-
-    /// How many ids are open now.
-    pub fn open(&self) -> usize {
-        self.open.iter().filter(|open| **open).count()
-    }
-
-    fn id(&self, index: usize) -> u16 {
-        let first = match self.role {
-            Role::Client => FIRST_EXCHANGE,
-            Role::Server => FIRST_EXCHANGE + 1,
-        };
-        first + 2 * index as u16
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn exchange_ids_of_the_two_sides_never_meet() {
-        let mut client = Ids::new(Role::Client);
-        let mut server = Ids::new(Role::Server);
-        let mut seen = std::collections::HashSet::new();
-        while let Some(id) = client.take() {
-            assert_eq!(Role::of(id), Some(Role::Client));
-            assert!(seen.insert(id));
-        }
-        while let Some(id) = server.take() {
-            assert_eq!(Role::of(id), Some(Role::Server));
-            assert!(seen.insert(id), "{id} was taken by both sides");
-        }
-        assert_eq!(seen.len(), usize::from(LAST_CHANNEL - FIRST_EXCHANGE) + 1);
-        assert!(
-            seen.iter()
-                .all(|id| (FIRST_EXCHANGE..=LAST_CHANNEL).contains(id))
-        );
-        assert_eq!(client.open(), 504);
-        assert_eq!(server.open(), 504);
-
-        // An id given back is used again; ids of the other side are not taken.
-        client.give_back(40);
-        client.give_back(41);
-        client.give_back(CONTROL);
-        assert_eq!(client.open(), 503);
-        assert_eq!(client.take(), Some(40));
-        assert_eq!(client.take(), None);
+    fn exchange_ids_are_by_dtls_role() {
+        // The first ids that libwebrtc and str0m give to channels opened
+        // in band, when the fixed channels 0 to 3 are taken.
+        assert_eq!(Role::of(4), Some(Role::Client));
+        assert_eq!(Role::of(5), Some(Role::Server));
+        assert_eq!(Role::of(6), Some(Role::Client));
+        assert_eq!(Role::of(15), Some(Role::Server));
+        assert_eq!(Role::of(16), Some(Role::Client));
+        assert_eq!(Role::of(1023), Some(Role::Server));
+        assert_eq!(Role::of(1024), Some(Role::Client));
+        assert_eq!(Role::of(LAST_CHANNEL), Some(Role::Client));
+        assert_eq!(Role::of(LAST_CHANNEL - 1), Some(Role::Server));
     }
 
     #[test]
     fn fixed_channels_belong_to_no_side() {
-        for id in [
-            CONTROL,
-            TREE,
-            CONTENT,
-            SIGNAL,
-            4,
-            15,
-            LAST_CHANNEL + 1,
-            u16::MAX,
-        ] {
+        for id in [CONTROL, TREE, CONTENT, SIGNAL, u16::MAX] {
             assert_eq!(Role::of(id), None);
         }
-        assert_eq!(Ids::new(Role::Client).take(), Some(16));
-        assert_eq!(Ids::new(Role::Server).take(), Some(17));
     }
 }
