@@ -1790,7 +1790,15 @@ impl View<'_> {
                         Permission::DataCheckpoint,
                         &self.target(&Resource::Node(self.log.top())),
                     )?;
-                    if self.summary(entry.header.time, retention).hash() != *state {
+                    // The state is checked in step 3 only. The state is the
+                    // one after strong removal, which step 1 does not know:
+                    // else a checkpoint after a take-back at the same time
+                    // as a write would not make the entries at the same
+                    // time as it stale on a node that has every entry, but
+                    // would on a node that compacted at it.
+                    if self.causal.is_some()
+                        && self.summary(entry.header.time, retention).hash() != *state
+                    {
                         return Err(Error::invalid("a checkpoint whose state is wrong".into()));
                     }
                 }
