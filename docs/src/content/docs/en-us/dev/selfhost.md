@@ -151,14 +151,27 @@ every outside service, has its own origin: `<app>--<family>.<app domain>`. It is
 label, so one wildcard certificate for `*.<app domain>` covers every
 family; certificate authorities do not give wildcards two labels deep.
 
-- **App origins are under another domain**, which is in the Public Suffix
-  List, like github.io and googleusercontent.com. Then the browser sees
-  every family and every app as a separate site.
-- **Sign-in and passkeys stay on fileos.app** (the passkey RP ID is
-  fileos.app). If apps were under fileos.app, the page of any app could ask
-  for a passkey signature in the name of fileos.app, so there are two
-  domains. The authority also checks the origin in every passkey signature
-  and takes only fileos.app itself.
+- **App origins are under another domain, not under fileos.app.**
+  Sign-in and passkeys stay on fileos.app (the passkey RP ID is
+  fileos.app). There are two reasons. First, the page of an app can never
+  ask for a passkey signature in the name of fileos.app, and this does not
+  depend on any list. Second, outside services hold people's own content.
+  If Safe Browsing, a company gateway or DNS blocking stops one, it stops
+  the app domain, and fileos.app, the way in for everyone, keeps working.
+  The authority also checks the origin in every passkey signature and
+  takes only fileos.app itself.
+- **Safety does not depend on the Public Suffix List.** With the app
+  domain in the Public Suffix List (as github.io is), the browser sees
+  every family and every app as a separate site. But the list takes only
+  projects that serve thousands of people, and it takes months to get from
+  the list into browsers, so we start without it. Until then, the browser
+  sees all apps as one site, and our two ends fill the gap: the Service
+  Worker takes writes only from its own origin (it checks `Origin` and
+  `Sec-Fetch-Site`); cookies of outside services are kept on the
+  authority; the Service Worker deletes cookies that another origin set
+  for the whole domain; and every answer has `Origin-Agent-Cluster: ?1`.
+  One gap is left: keeping sites in separate processes (against Spectre)
+  comes only when the entry is in the browsers.
 - A Service Worker on the app's origin gives the app's pages: it sends
   requests over a WebRTC data channel to the authority at home, and gives
   the answers to the browser.
