@@ -351,6 +351,21 @@ impl Node {
             grants,
             groups: leave.groups.clone(),
         }];
+        if dir.is_none() {
+            // A split: the identities its grants and groups name are shown
+            // in the new log too.
+            let dids: std::collections::BTreeSet<Hash> = leave
+                .grants
+                .iter()
+                .flat_map(|g| [g.giver, g.to])
+                .chain(leave.groups.iter().map(|g| g.owner))
+                .filter_map(|p| match p {
+                    Principal::Identity(d) => Some(d),
+                    _ => None,
+                })
+                .collect();
+            acts.extend(self.logs[&from].vouches_of(&dids));
+        }
         if let Some(dir) = dir {
             acts.push(Act::Link {
                 dir,

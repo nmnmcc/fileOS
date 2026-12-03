@@ -324,6 +324,29 @@ impl Log {
         })
     }
 
+    /// The `Vouch` and `Unvouch` acts that show, in a new log, what this
+    /// log shows of the identities in `dids`: a vouch proves itself, so
+    /// grants to and from them work there at once.
+    pub fn vouches_of(&self, dids: &BTreeSet<Hash>) -> Vec<Act> {
+        let view = self.now();
+        let mut out = Vec::new();
+        for did in dids {
+            let Some((ops, certs)) = view.identity(*did) else {
+                continue;
+            };
+            for cert in certs {
+                out.push(Act::Vouch {
+                    ops: ops.clone(),
+                    cert,
+                });
+            }
+            for revocation in view.revocations_of(*did) {
+                out.push(Act::Unvouch { revocation });
+            }
+        }
+        out
+    }
+
     /// The first entry of the log that `node` went to in a split that
     /// counts here: a log of the same owner that took over `node`.
     pub fn split_genesis(&self, node: Id) -> Option<crate::Entry> {

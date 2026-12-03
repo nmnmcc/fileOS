@@ -551,6 +551,46 @@ impl View<'_> {
     }
 
     /// The operations of the DID log of `did` that count at this point.
+    /// What this log shows of an identity: the operations of its DID
+    /// log, and the node certificates that are good. None when it shows
+    /// no signing key for it.
+    pub(super) fn identity(&self, did: Hash) -> Option<(Vec<Bytes>, Vec<Bytes>)> {
+        let ops = self.did_ops(did);
+        let signing = self.signing_key(did, &[])?;
+        let mut certs: Vec<Bytes> = self
+            .state
+            .vouches
+            .iter()
+            .filter(|(at, d, _, _)| *d == did && self.counts(*at))
+            .filter_map(|(_, _, _, c)| c.clone())
+            .filter(|c| c.verify(signing))
+            .map(|c| Bytes(c.to_bytes()))
+            .collect();
+        certs.sort_by(|a, b| a.0.cmp(&b.0));
+        certs.dedup();
+        let mut ops: Vec<Bytes> = ops.iter().map(|o| Bytes(o.to_bytes())).collect();
+        ops.sort_by(|a, b| a.0.cmp(&b.0));
+        Some((ops, certs))
+    }
+
+    /// The node revocations of an identity that are good here.
+    pub(super) fn revocations_of(&self, did: Hash) -> Vec<Bytes> {
+        let mut out: Vec<Bytes> = self
+            .state
+            .unvouches
+            .iter()
+            .filter(|(at, d, r)| {
+                *d == did
+                    && self.counts(*at)
+                    && self.signing_key(*d, &[]).is_some_and(|s| r.verify(s))
+            })
+            .map(|(_, _, r)| Bytes(r.to_bytes()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.dedup();
+        out
+    }
+
     fn did_ops(&self, did: Hash) -> Vec<DidOp> {
         let mut ops: Vec<DidOp> = Vec::new();
         for (at, d, more, _) in &self.state.vouches {
@@ -836,21 +876,7 @@ impl View<'_> {
         let identities = dids
             .into_iter()
             .filter_map(|did| {
-                let ops = self.did_ops(did);
-                let signing = self.signing_key(did, &[])?;
-                let mut certs: Vec<Bytes> = self
-                    .state
-                    .vouches
-                    .iter()
-                    .filter(|(at, d, _, _)| *d == did && self.counts(*at))
-                    .filter_map(|(_, _, _, c)| c.clone())
-                    .filter(|c| c.verify(signing))
-                    .map(|c| Bytes(c.to_bytes()))
-                    .collect();
-                certs.sort_by(|a, b| a.0.cmp(&b.0));
-                certs.dedup();
-                let mut ops: Vec<Bytes> = ops.iter().map(|o| Bytes(o.to_bytes())).collect();
-                ops.sort_by(|a, b| a.0.cmp(&b.0));
+                let (ops, certs) = self.identity(did)?;
                 Some((did, ops, certs))
             })
             .collect();

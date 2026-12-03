@@ -1011,12 +1011,11 @@ fn a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted(
     assert_eq!(count(&world, ming, log, changes), 1);
 }
 
-/// Ming's identity with two devices that both act for it, and a log of it
-/// with `Photos/cat.jpg`: (laptop, phone, the log, Photos).
-fn two_devices(world: &mut World) -> (usize, usize, Hash, Id) {
-    let (laptop, phone) = (world.add(1), world.add(2));
-    let rotation = SecretKey::from_seed(&[50; 32]);
-    let signing = SecretKey::from_seed(&[51; 32]);
+/// Makes an identity with `nodes` as its nodes (`seed` picks its keys),
+/// and gives back its DID hash.
+fn identity(world: &mut World, nodes: &[usize], seed: u8) -> Hash {
+    let rotation = SecretKey::from_seed(&[seed; 32]);
+    let signing = SecretKey::from_seed(&[seed + 1; 32]);
     let state = fileos_id::State {
         rotation_keys: vec![fileos_id::did_key(rotation.public())],
         verification_methods: [(
@@ -1029,19 +1028,52 @@ fn two_devices(world: &mut World) -> (usize, usize, Hash, Id) {
     let genesis = fileos_id::Op::genesis(state, &rotation).unwrap();
     let did = genesis.did();
     let ops = vec![fileos_core::Bytes(genesis.to_bytes())];
-    for node in [laptop, phone] {
+    for &node in nodes {
         let cert = fileos_id::NodeCert::sign(&did, &signing, world.key(node));
         world
             .set_identity(node, ops.clone(), fileos_core::Bytes(cert.to_bytes()))
             .unwrap();
     }
-    let home = world.create_owned(laptop, Principal::Identity(genesis.hash()));
-    let x = world.mkdir(laptop, home, "Photos").unwrap();
-    world.put(laptop, home, "Photos/cat.jpg", b"cat").unwrap();
-    world.connect(laptop, phone);
-    world.follow(phone, home);
-    world.disconnect(laptop, phone);
-    (laptop, phone, home, x)
+    genesis.hash()
+}
+
+#[test]
+fn a_split_shows_the_identities_of_its_grants_so_they_work_at_once() {
+    let mut world = World::default();
+    let (ming, mom, dad) = (world.add(1), world.add(2), world.add(3));
+    let did = identity(&mut world, &[mom], 60);
+    let home = world.create(ming);
+    let photos = world.mkdir(ming, home, "Photos").unwrap();
+    world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
+    world
+        .write(
+            ming,
+            home,
+            vec![Act::Give {
+                to: Principal::Identity(did),
+                effect: Effect::Allow,
+                permissions: READ.to_vec(),
+                on: Resource::Node(photos),
+            }],
+        )
+        .unwrap();
+    // Ming's node writes the vouch for Mom's node when they meet.
+    world.connect(ming, mom);
+    assert!(world.log(ming, home).unwrap().is_node_of(world.key(mom), did));
+    world.disconnect(ming, mom);
+    // The split, with Mom away: the new log shows at once that her node
+    // is a node of her identity.
+    let (log, _) = world.share(ming, home, photos, world.who(dad), &READ).unwrap();
+    let l = world.log(ming, log).unwrap();
+    assert!(l.is_node_of(world.key(mom), did));
+    world.connect(dad, mom);
+    world.connect(ming, dad);
+    world.follow(dad, log);
+    world.disconnect(ming, dad);
+    // Dad's node gives the log to Mom's node, which Ming's node never met
+    // since the split.
+    world.follow(mom, log);
+    assert_eq!(world.read(mom, log, "cat.jpg"), [b"cat".to_vec()]);
 }
 
 /// A log that goes on in another (its top dir moved) is compacted; a write
