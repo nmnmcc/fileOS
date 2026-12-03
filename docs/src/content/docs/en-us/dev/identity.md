@@ -11,6 +11,12 @@ records and rendezvous. The project does not run a rendezvous node yet
 address records are not built yet.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: every person keeping identity keys on their own node, with `add-node`, `join` and node certificates.
+:::
+
 ## The goal
 
 A person has **one identity**. Anyone who knows the identity can find
