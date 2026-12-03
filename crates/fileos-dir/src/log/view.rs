@@ -1099,6 +1099,8 @@ impl View<'_> {
     ///   log it went to.
     /// - Of two adopts of one ID at the same time, the one with the lowest
     ///   act ID takes effect.
+    /// - An adopt of an ID that an entry of this log made has no effect,
+    ///   unless a move took the ID out of this log.
     ///
     /// These use the results of step 1, as strong removal does, so they
     /// never depend on each other. Acts at the same time as a checkpoint
@@ -1139,6 +1141,26 @@ impl View<'_> {
                 return Err(Error::invalid(format!(
                     "made at the same time as {} went to log {}; it is written again there",
                     id, m.to
+                )));
+            }
+        }
+        // An ID that an entry of this log made belongs to the act there:
+        // an adopt of it has no effect, whatever order the entries came in,
+        // unless a move took it out of this log (it comes back).
+        let base = self.log.base.as_ref();
+        let made_here = |entry: Hash| {
+            state.place.contains_key(&entry)
+                || base.is_some_and(|b| {
+                    b.gone.contains(&entry) || b.snapshot.checkpoint.hash() == entry
+                })
+        };
+        for (_, _, ids) in state.adopts.iter().filter(|(at, ..)| *at == i) {
+            if let Some(id) = ids
+                .iter()
+                .find(|id| made_here(id.entry) && self.gone_to(**id).is_none())
+            {
+                return Err(Error::invalid(format!(
+                    "an adopt of {id}, which an entry of this log made"
                 )));
             }
         }

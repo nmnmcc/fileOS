@@ -454,6 +454,7 @@ Again {
 这些规则在检查的第 3 步中，和强移除一样。它们使用通过第 1 步的 `Moved` 和 `Adopt` 动作：
 
 - 两个同时发生、节点集合有重叠的 `Moved` 动作中，动作 ID 最小的生效，另一个不生效。同一个 ID 的两个 `Adopt` 也一样。
+- 带来某个 ID 的 `Adopt`，如果该 ID 的 `entry` 是本日志中某个条目的哈希，就不生效：这个 ID 属于那里的动作。这只取决于条目的集合，与到达的顺序无关；条目可以声称与任何其他条目同时写。唯一允许的情况是本日志的 `Moved` 曾把这个 ID 移出：它回来了。测试：`an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`。
 - 与一个生效的 `Moved` 同时发生、并且涉及移走的节点（或其上授权）的条目，在旧日志中不生效。移走的节点在留下的目录中的链接不算涉及它。
 
 然后节点做的事（`Log::unsettled`，每次日志变化时都做，节点启动时由 `Node::resume` 做）：
@@ -468,10 +469,10 @@ Again {
 - **移动的 `Adopt` 没有生效，而它的 `Moved` 生效了。** 这发生在它与检查点同时写，或者同时有一个相同 ID 的 `Adopt` 先到时。后者可能是假的：能写 `N`、能读 `O` 的 Eve 写一个 Ming 的文件的 `Adopt`，内容不同，并通过尝试不同的条目哈希得到更小的动作 ID。数据绝不能两棵树里都没有，所以移动者的节点按顺序做下面之一：
 
   1. 如果这些 ID 在 `N` 中是空的，用新的密钥重新写这个 `Adopt`。
-  2. 否则在 `N` 的同一个目录中写一个**新 ID 的副本**。每个新 ID 是 `hash("fileOS copy", <随机种子>, <旧 ID>)`，每个副本用新的随机种子，所以在条目发出之前没有人能知道它，也没有人能抢先占用。
+  2. 否则在 `N` 的同一个目录中写一个**副本**，由普通的 `Create` 动作组成：每一层一个条目（`Create` 只能指向已有的目录），文件的每个最新版本各成一个文件。每个新 ID 就是它自己的 `Create` 的位置，所以属于那个条目，没有人能占用它（见下文）。
   3. 如果它不能在 `N` 中写（它的访问权同时被收回了），就把副本**写回 `O`**，放在节点原来所在的目录中（该目录不在时放在顶层目录）。
 
-  副本不带授权。会告诉这个人（`Event::MoveLost`）。每种做法最后都有一个指出落选条目的 `Again` 动作。只有这样的条目生效时才算做完：如果它输给了同时发生的事（比如收回了移动者的访问权），节点会在每次变化时再按顺序尝试，重启之后也是。如果 Ming 的节点在移动之前就知道假的 `Adopt`，移动会被拒绝，文件留在原处。测试：`a_move_whose_adopt_loses_to_a_false_one_is_not_lost`、`a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`、`a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`、`a_copy_that_loses_is_tried_again_another_way`。
+  副本不带授权。会告诉这个人（`Event::MoveLost`）。每种做法最后都有一个指出落选条目的 `Again` 动作。只有这样的条目生效时才算做完：如果它输给了同时发生的事（比如收回了移动者的访问权），节点会在每次变化时再按顺序尝试，重启之后也是。如果 Ming 的节点在移动之前就知道假的 `Adopt`，移动会被拒绝，文件留在原处。测试：`a_move_whose_adopt_loses_to_a_false_one_is_not_lost`、`a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`、`a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`、`a_copy_that_loses_is_tried_again_another_way`、`a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it`。
 
 - **拆分输给了移进另一个所有者日志的移动。** Eve 在 Ming 拆分 `x` 的同时，把 `x` 移进她自己的日志，动作 ID 更小。落选的日志不能在 Eve 的日志中继续（顶层目录的 `Moved` 只能去所有者相同的日志）。所以它**仍是一个独立的日志**，保留它有的 `x` 的副本。Ming 的节点在 `O` 中写一个 `Again` 动作，说明它已经知道，并告诉这个人一次。测试：`a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own`。
 - **压缩之后。** 检查点在摘要中保留移出日志的记录（`Summary::moves`：移走了什么、去了哪里、`Moved` 动作、时间），保留的时间和已删除文件一样长。所以与移动同时写、在 `O` 压缩之后才到的条目，在 `O` 中仍然不生效，它的作者的节点仍会在 `N` 中重新写它。在每个节点上，检查点覆盖的条目都在它的过去：压缩丢掉的条目，以及（签名检查之后）来到从快照开始的节点的条目。所以在它们之后、与检查点同时写的条目，在每个节点上都一样作为过时条目进来，并被重新写。测试：`a_write_at_the_same_time_as_a_move_is_not_lost_when_the_old_log_is_compacted`、`a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compaction`、`an_entry_after_a_covered_one_gets_in_on_a_node_that_starts_from_a_snapshot`。

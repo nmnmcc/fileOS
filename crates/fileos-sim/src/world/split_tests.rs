@@ -1603,3 +1603,161 @@ fn a_copy_that_loses_is_tried_again_another_way() {
     }
     panic!("Eve's adopt never came first");
 }
+
+/// Eve sees Ming's copy (a `Create`), and writes an `Adopt` of its ID that
+/// says it was made at the same time, with a lower act ID. The ID is of an
+/// entry of this log, so her adopt has no effect: the file stays Ming's,
+/// in both orders, after compaction, and when the log is made again.
+#[test]
+fn an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect() {
+    let (owner, ming) = person(1);
+    let (eve, eve_who) = person(5);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        2,
+        vec![Act::Give {
+            to: eve_who,
+            effect: Effect::Allow,
+            permissions: WRITE.to_vec(),
+            on: Resource::Node(top),
+        }],
+    )
+    .unwrap();
+    let before = log.clone();
+    let copy = log
+        .write(
+            &owner,
+            3,
+            vec![Act::Create {
+                kind: FileKind::File,
+                dir: top,
+                name: "f".into(),
+                content: Content::of(b"real"),
+                key: None,
+            }],
+        )
+        .unwrap();
+    let id = Id {
+        entry: copy.hash(),
+        index: 0,
+    };
+    // Eve's adopt leaves Ming's entry out of its past; she tries times
+    // until its act ID is lower.
+    let fake = (3..1000)
+        .find_map(|time| {
+            let mut hers = before.clone();
+            let mut acts = false_adopt_of(id, top);
+            if let Act::Adopt { from, .. } = &mut acts[0] {
+                *from = Hash::of(b"another log");
+            }
+            let e = hers.write(&eve, time, acts).unwrap();
+            (e.hash() < copy.hash()).then_some(e)
+        })
+        .expect("a lower act ID");
+    let mut first = log.clone();
+    first.insert(vec![fake.clone()]).unwrap();
+    let mut other = before.clone();
+    other.insert(vec![fake.clone()]).unwrap();
+    assert!(other.file(id).is_some(), "alone, Eve's adopt counts");
+    other.insert(vec![copy.clone()]).unwrap();
+    for l in [&first, &other] {
+        let f = l.file(id).unwrap();
+        assert_eq!(f.versions.len(), 1);
+        assert_eq!(f.versions[0].author, owner.public());
+        assert_eq!(f.versions[0].content, Content::of(b"real"));
+        assert!(l.rejected().contains_key(&fake.hash()));
+        assert!(l.matches_full_work_out());
+    }
+    assert_eq!(first.digest(), other.digest());
+    // Made again from its entries.
+    let mut again = Log::from_genesis(first.genesis().unwrap()).unwrap();
+    again.insert(first.entries()).unwrap();
+    assert_eq!(again.digest(), first.digest());
+    // After compaction, Eve's adopt still has no effect.
+    first
+        .checkpoint(&owner, 2000, Retention::default())
+        .unwrap();
+    assert!(first.compact());
+    let mut fresh = Log::from_snapshot(first.base().unwrap().clone()).unwrap();
+    let _ = fresh.insert(vec![fake.clone()]);
+    let f = fresh.file(id).unwrap();
+    assert_eq!(f.versions[0].author, owner.public());
+    assert_eq!(f.versions[0].content, Content::of(b"real"));
+}
+
+/// An adopt by Eve of the file `id` into `dir`, with false content.
+fn false_adopt_of(id: Id, dir: Id) -> Vec<Act> {
+    let (_, who) = person(1);
+    let Principal::Key(ming) = who else {
+        unreachable!()
+    };
+    vec![
+        Act::Adopt {
+            from: Hash::of(b"a log"),
+            moved: id,
+            nodes: vec![fileos_dir::Adopted {
+                id,
+                kind: FileKind::File,
+                heads: vec![fileos_dir::Head {
+                    version: id,
+                    name: "f".into(),
+                    content: Content::of(b"false"),
+                    author: ming,
+                    time: 1,
+                    key: None,
+                }],
+                dirs: Vec::new(),
+                keys: Vec::new(),
+            }],
+            grants: Vec::new(),
+            groups: Vec::new(),
+        },
+        Act::Link {
+            dir,
+            child: id,
+            log: None,
+            place: true,
+            key: None,
+        },
+    ]
+}
+
+#[test]
+fn a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it() {
+    for wait in 0..40 {
+        let (mut world, ming, eve, home, log, shared, _) = eve_in_shared();
+        let d = world.mkdir(ming, home, "Private/d").unwrap();
+        world.put(ming, home, "Private/d/x", b"x").unwrap();
+        world.put(ming, home, "Private/d/e/y", b"y").unwrap();
+        world.connect(ming, eve);
+        world.disconnect(ming, eve);
+        world.wait(wait * 1000);
+        let mut acts = false_adopt(&world, home, d, shared, ming);
+        if let Act::Adopt { nodes, .. } = &mut acts[0] {
+            nodes[0].kind = FileKind::Dir;
+            nodes[0].heads[0].name = "d".into();
+            nodes[0].heads[0].content = Content::empty();
+        }
+        world.write(eve, log, acts).unwrap();
+        world.move_to(ming, home, d, log, shared).unwrap();
+        world.connect(ming, eve);
+        if world
+            .log(ming, log)
+            .unwrap()
+            .file(d)
+            .is_none_or(|f| f.versions[0].author != world.key(eve))
+        {
+            continue;
+        }
+        assert_eq!(world.read(ming, log, "d/x"), [b"x".to_vec()]);
+        assert_eq!(world.read(ming, log, "d/e/y"), [b"y".to_vec()]);
+        world.restart(ming);
+        world.connect(ming, eve);
+        assert_eq!(world.read(ming, log, "d/x"), [b"x".to_vec()]);
+        agree(&world, &[ming, eve], log);
+        return;
+    }
+    panic!("Eve's adopt never came first");
+}

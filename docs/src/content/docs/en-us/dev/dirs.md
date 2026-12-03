@@ -762,6 +762,12 @@ These rules are in step 3 of the check, as strong removal is. They use the
 - Of two `Moved` acts at the same time on sets of nodes that overlap, the one
   with the lowest act ID takes effect; the other has no effect. The same for
   two `Adopt` acts of one ID.
+- An `Adopt` that brings an ID whose `entry` is the hash of an entry of this
+  log has no effect: that ID belongs to the act there. This depends only on
+  the set of entries, not on the order they came in, and an entry can say
+  it was made at the same time as any other. The one case it allows is an
+  ID that a `Moved` of this log took out: it comes back. Test:
+  `an_adopt_of_an_id_that_an_entry_of_the_log_made_has_no_effect`.
 - An entry at the same time as a `Moved` that takes effect, and that is about
   a node that moved (or a grant on one), has no effect in the old log. A
   link of the moved node in a dir that stays is not about it.
@@ -812,10 +818,11 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
 
   1. When the IDs are free in `N`, it writes the `Adopt` again, with new
      keys.
-  2. Else it writes a **copy with new IDs** in the same dir of `N`. Each
-     new ID is `hash("fileOS copy", <random seed>, <old ID>)`, with a new
-     random seed for each copy, so no one can know it before the entry is
-     out, and no one can take it first.
+  2. Else it writes a **copy** in the same dir of `N`, made of plain
+     `Create` acts: one entry for each depth (a `Create` names a dir that
+     is there), and one file for each newest version of a file. Each new ID
+     is the place of its own `Create`, so it belongs to that entry, and no
+     one can take it (see below).
   3. When it may not write in `N` (its access went at the same time), it
      writes the copy **back in `O`**, in the dir the node was in (or the top
      dir, when that dir is gone).
@@ -829,7 +836,8 @@ What nodes do then (`Log::unsettled`, done on every change of a log, and by
   `a_move_whose_adopt_loses_to_a_false_one_is_not_lost`,
   `a_move_whose_adopt_loses_and_cannot_be_copied_goes_back`,
   `a_false_adopt_written_before_a_move_keeps_the_data_where_it_is`,
-  `a_copy_that_loses_is_tried_again_another_way`.
+  `a_copy_that_loses_is_tried_again_another_way`,
+  `a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it`.
 
 - **A split that loses to a move into a log of another owner.** Eve moves
   `x` into her own log at the same time as Ming splits it, with a lower act
