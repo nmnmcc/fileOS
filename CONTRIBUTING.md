@@ -89,7 +89,7 @@ The budgets are for a laptop with 4 cores and 8 GB of RAM. We will change the bu
 To time file writes, sync, and reads in a fixed test world, run
 `cargo bench -p fileos-sim --features test-util --bench sync`. Use the same
 machine and build profile when comparing runs. If a run gets slower,
-profile the work in `fileos-space` that checks the causal graph.
+profile the work in `fileos-dir` that checks the causal graph.
 
 ## Workspace layout
 
@@ -101,7 +101,7 @@ crates/
   fileos-runtime    wasmtime: .app files and folders, and apps
   fileos-net        libp2p: carries sync messages between nodes
   fileos-store      the data directory: node key, content, logs and bases of spaces, app caches
-  fileos-space      spaces: signed logs, files, grants, checkpoints and sync (sans-IO, portable)
+  fileos-dir        files and dirs: signed logs, the tree, grants, keys, checkpoints and sync (sans-IO, portable)
   fileos-auth       sign-in: passkeys, tokens and DPoP
   fileos-id         identities: did:fileos, node certificates, identity links (portable)
   fileos-core       formats: CBOR, ed25519, BLAKE3 (bottom of the graph, portable)

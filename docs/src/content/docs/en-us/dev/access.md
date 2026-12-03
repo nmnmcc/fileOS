@@ -4,8 +4,9 @@ description: Seven ideas (content, files, spaces, principals, grants, views and 
 ---
 
 :::note[Status: built in part]
-Built: content, files, spaces, principals (keys and groups) and grants, with
-strong removal, and people as principals (in `fileos-space`); views for apps,
+Built: content, files and dirs with IDs, spaces, principals (keys and groups)
+and grants on files and dirs, with strong removal, and people as principals
+(in `fileos-dir`); views for apps,
 with private data, given to apps as `wasi:filesystem`; grants given at run
 time; the picker and sharing between apps, answered from the command line;
 the `watch` options and `schedule` events. Not built yet: checks on writes
@@ -21,15 +22,15 @@ both what is the same and what is kept apart, and why.
 
 ## Seven ideas
 
-| Idea          | What it is                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Content**   | Bytes that never change, cut into chunks named by their BLAKE3 hash                                         |
-| **File**      | Something with a fixed ID that changes and has versions; its content is plain bytes or a CRDT               |
-| **Space**     | The unit of sync, owner, keys, checkpoints and retention; inside, a flat set of names, each naming one file |
-| **Principal** | A person, a device, a group or an app: something that acts and can be given access                          |
-| **Grant**     | Access given to a principal: policies of permissions on a part of a space; kept in the space                |
-| **View**      | The tree that a principal sees: the grants it has, mounted at names it picks                                |
-| **Event**     | What wakes an app: an HTTP request, a change to files it watches, or a time                                 |
+| Idea          | What it is                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| **Content**   | Bytes that never change, cut into chunks named by their BLAKE3 hash                               |
+| **File**      | Something with a fixed ID that changes and has versions; its content is plain bytes or a CRDT     |
+| **Space**     | The unit of sync, owner, keys, checkpoints and retention; inside, a tree of dirs from its top dir |
+| **Principal** | A person, a device, a group or an app: something that acts and can be given access                |
+| **Grant**     | Access given to a principal: policies of permissions on a part of a space; kept in the space      |
+| **View**      | The tree that a principal sees: the grants it has, mounted at names it picks                      |
+| **Event**     | What wakes an app: an HTTP request, a change to files it watches, or a time                       |
 
 ### Content
 
@@ -64,8 +65,13 @@ a git repository, an S3 bucket, a Syncthing folder.
 
 - A space is the unit of **sync, owner, keys, checkpoints and retention**. Its
   ID is the hash of its first entry, so it proves itself.
-- Inside, a space is a **flat set of names**. A name can have `/` in it; a
-  "directory" is only a prefix of names. Each file has one name in its space.
+- Inside, a space is a **tree of dirs**, from its top dir. A dir is a file of
+  kind dir, with an ID, and its children are the files and dirs linked into
+  it. A file's name is one part, with no `/` in it. A file or dir has one
+  place, its parent; any other link is a reference by ID that gives no
+  rights. The node and the command line still use paths
+  such as `2026/cat.jpg` in a space: the node walks them from the top dir.
+  The plan for this tree is in [Files and dirs](../dirs/).
 - The log of a space is made of the signed logs of every writer, in a causal
   graph (see [Data](../data/)).
 
@@ -111,38 +117,39 @@ A **grant** is the only form of access, for every kind of principal. It is
 - A grant is a list of **policies**. A policy is an effect (allow or deny) × a
   set of **permissions** × a set of **resources**. **Deny wins.** This is the
   shape of [Cloudflare API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/).
-- A resource is a **prefix** of names in the space, or **one file** (by its ID,
-  so a rename does not change the grant).
+- A resource is **one file, or one dir and everything under it** in the tree
+  of the space, by its ID. So a rename or a move does not change the grant: a
+  grant on a dir goes with the dir when it moves.
 - A grant says **where it came from**: the grant it was given on from, or the
   owner.
 
 ### Permissions
 
-| Group  | Permission         | What it lets you do                                |
-| ------ | ------------------ | -------------------------------------------------- |
-| Files  | `files.list`       | See the names                                      |
-|        | `files.read`       | Read the content, and get the keys for it          |
-|        | `files.create`     | Make new files                                     |
-|        | `files.change`     | Change files that are there                        |
-|        | `files.delete`     | Delete files                                       |
-|        | `files.history`    | Read old versions                                  |
-|        | `files.watch`      | Watch for changes                                  |
-| Access | `access.view`      | See the grants on the resource                     |
-|        | `access.give`      | Give on what you have, never more                  |
-|        | `access.take`      | Take back grants that came from yours              |
-| Rules  | `rules.set`        | Put checks on writes; set the node lists of events |
-| Share  | `share.send`       | Send a file to another app through the share sheet |
-| Keep   | `data.keep`        | Keep and pass on the ciphertext, with no keys      |
-| Space  | `space.checkpoint` | Sign checkpoints for the owner                     |
+| Group  | Permission        | What it lets you do                                |
+| ------ | ----------------- | -------------------------------------------------- |
+| Files  | `files.list`      | See the names                                      |
+|        | `files.read`      | Read the content, and get the keys for it          |
+|        | `files.create`    | Make new files                                     |
+|        | `files.change`    | Change files that are there                        |
+|        | `files.delete`    | Delete files                                       |
+|        | `files.history`   | Read old versions                                  |
+|        | `files.watch`     | Watch for changes                                  |
+| Access | `access.view`     | See the grants on the resource                     |
+|        | `access.give`     | Give on what you have, never more                  |
+|        | `access.take`     | Take back grants that came from yours              |
+| Rules  | `rules.set`       | Put checks on writes; set the node lists of events |
+| Share  | `share.send`      | Send a file to another app through the share sheet |
+| Keep   | `data.keep`       | Keep and pass on the ciphertext, with no keys      |
+|        | `data.checkpoint` | Sign checkpoints for the owner (on the top dir)    |
 
 ### Templates are for giving access to others
 
-| Template       | Permissions                                                                                    |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| Read           | `files.list`, `files.read`, `files.watch`                                                      |
-| Read and write | Read, and `files.create`, `files.change`, `files.delete`                                       |
-| Manage         | Read and write, and `files.history`, `access.*`, `rules.set`, `share.send`, `space.checkpoint` |
-| Relay          | `data.keep`                                                                                    |
+| Template       | Permissions                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| Read           | `files.list`, `files.read`, `files.watch`                                                     |
+| Read and write | Read, and `files.create`, `files.change`, `files.delete`                                      |
+| Manage         | Read and write, and `files.history`, `access.*`, `rules.set`, `share.send`, `data.checkpoint` |
+| Relay          | `data.keep`                                                                                   |
 
 A template is only a named set of permissions; a grant keeps the
 permissions, not the name. **Apps never use templates**: they ask for exact
@@ -156,7 +163,8 @@ permissions.
    too.
 3. **Strong removal:** an act made at the same time as the taking back of the
    grant that allowed it is not valid. It stays in the graph with no effect,
-   and so does what depends on it.
+   and so does what depends on it. The same is true for a node of a person:
+   what it writes at the same time as an `Unvouch` of it has no effect.
 4. **Checking a write:** a write by principal P is valid when, in its causal
    past, there is a chain of valid grants from the owner of the space to P that
    allows it. Only grants and causal order are used, never time, so every node
@@ -192,8 +200,8 @@ invitation is taken.
 | A person   | Contacts: the people and groups they know                                                    |
 | An app     | `/`: its private data; `/granted/<handle>/`: what it was given                               |
 
-**A file can be at many paths**, in many views, while it has one name in its
-space. The same file can be `/photos/2026/cat.jpg` for Ming,
+**A file can be at many paths**, in many views and through references,
+while it has one ID. The same file can be `/photos/2026/cat.jpg` for Ming,
 `/from-ming/2026/cat.jpg` for Mom and `/granted/7Hq2/cat.jpg` for an app.
 
 ### What an app sees
@@ -210,7 +218,7 @@ space. The same file can be `/photos/2026/cat.jpg` for Ming,
 ### Asking at run time
 
 - **The manifest is the most an app may ask for**: exact permissions, the kind
-  of resource (a file or a prefix), and an optional type hint such as
+  of resource (a file or a dir), and an optional type hint such as
   `image/*`. It gives nothing by itself.
 - **An app asks when it needs something**, by sending the person to the
   kernel's picker (a "powerbox", as in [Sandstorm](https://sandstorm.io)). The
@@ -272,27 +280,28 @@ messages, later.
 
 ## An example
 
-Ming owns a space `S1`. Its names are `2026/beach.jpg`, `2026/cat.jpg` and
-`private/diary.md`.
+Ming owns a space `S1`. It has the dirs `2026/` and `private/`, with the files
+`2026/beach.jpg`, `2026/cat.jpg` and `private/diary.md`.
 
 1. **Ming's view** mounts `S1` at `/photos/`.
 2. **Ming shares 2026 with Mom.** A grant is added to `S1`: to Mom, Read, on the
-   prefix `2026/`, from the owner. Mom mounts it at `/from-ming/2026/`. She sees
+   dir `2026/` (by its ID), from the owner. Mom mounts it at `/from-ming/2026/`. She sees
    `/from-ming/2026/cat.jpg`, the same file as Ming's `/photos/2026/cat.jpg`, and
    cannot reach `private/`.
 3. **The photos app asks for photos.** Ming picks `/photos/2026/` and ticks
    `files.create` too. A grant is added to `S1`: to the app, `files.list`,
    `files.read`, `files.watch` and `files.create`, on `2026/`. The kernel mounts
    it at `/granted/7Hq2/` in the app's view. The app does not know `S1` or the
-   names above `2026/`. When it uploads `dog.jpg`, the name `2026/dog.jpg` is
-   made in `S1`, and Ming and Mom see it.
+   names above `2026/`. When it uploads `dog.jpg`, the file is
+   made in the dir `2026/` of `S1`, and Ming and Mom see it.
 4. **The photos app shares `cat.jpg` with the chat app.** A grant is added to
    `S1`: to the chat app, `files.read` and `files.watch`, on the file `cat.jpg`
    (by its ID), from the photos app's grant. It is mounted at
    `/granted/K9pa/cat.jpg`.
-5. **Ming renames `cat.jpg` to `best/cat.jpg`.** The chat app's grant is on the
-   file's ID, so it still works. Mom's grant is on the prefix `2026/`, so she no
-   longer sees it. Both follow from what was given: a file, or a place.
+5. **Ming moves `cat.jpg` into the dir `best/`.** The chat app's grant is on the
+   file's ID, so it still works. Mom's grant is on the dir `2026/`, so she no
+   longer sees it. Both follow from what was given: a file, or a dir. When Ming
+   moves the whole dir `2026/` into `old/`, Mom's grant goes with it.
 6. **Who has access?** Ming opens the access page of `S1` and sees all the
    grants, because they are kept in `S1`.
 7. **Ming takes back the photos app's grant.** The chat app's grant came from it
@@ -319,5 +328,5 @@ Ming owns a space `S1`. Its names are `2026/beach.jpg`, `2026/cat.jpg` and
 | File and content        | A file keeps its identity when it changes; bytes do not                |
 | Grant and mount         | Authority that every node checks, against a name that the holder picks |
 | Principal and file      | One acts, one is acted on; signed and checked by different rules       |
-| Space and directory     | A unit of sync, owner and keys, against a prefix of names              |
+| Space and dir           | A unit of sync, owner and keys, against a place in its tree            |
 | Data, time, short-lived | Only data is stored                                                    |

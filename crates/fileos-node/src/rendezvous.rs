@@ -11,8 +11,8 @@ use std::fmt::{self, Write as _};
 use std::time::Duration;
 
 use fileos_core::{Error, PublicKey};
+use fileos_dir::Principal;
 use fileos_id::rendezvous::{self, Look, Request, Response, Target};
-use fileos_space::Principal;
 
 use super::{Changed, IDENTITY_AT, Inner, Node};
 
@@ -135,7 +135,7 @@ impl Inner {
                 if theirs.is_some() && theirs == self.node.identity() {
                     return true;
                 }
-                self.node.spaces().any(|s| {
+                self.node.logs().any(|s| {
                     s.grants().iter().any(|g| {
                         g.given.to == Principal::Key(peer)
                             || theirs.is_some_and(|did| g.given.to == Principal::Identity(did))

@@ -7,16 +7,17 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
+use fileos_dir::work::{self, Job, Kind as EventKind};
+use fileos_dir::{Act, Effect, Id, Permission, Principal, Resource};
 use fileos_runtime::{
     AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest, Meta, Stat,
 };
-use fileos_space::work::{self, Job, Kind as EventKind};
-use fileos_space::{Act, Effect, Id, Permission, Principal, Resource};
 
 use super::{
     APP_SEED, APPDATA, AccessRequest, Changed, Inner, MANAGE, Node, READ, REQUESTS, Shared, VIEWS,
     ViewMount, WRITE, clean, grant_text, lock, newest_version, parse_grant, parse_permissions,
 };
+use crate::space::Spaces as _;
 
 /// Packs the `.app` folder `dir` into the bytes of an `.app` file: a zip
 /// with no compression, with `manifest.toml` as it is and the other files in
@@ -261,7 +262,6 @@ impl Node {
             .ok_or_else(|| Error::unavailable("the space of the file is not here".into()))?;
         let f = s
             .file(file)
-            .filter(|f| !f.deleted())
             .ok_or_else(|| Error::not_found("the file is not there any more".into()))?;
         let name = f.versions[0].name.clone();
         let short = name.rsplit('/').next().unwrap_or(&name).to_string();
@@ -283,7 +283,7 @@ impl Node {
                 to: Principal::Key(key),
                 effect: Effect::Allow,
                 permissions: vec![Permission::FilesRead],
-                on: Resource::File(file),
+                on: Resource::Node(file),
             }],
             &self.shared.changed,
         )?;
@@ -759,7 +759,7 @@ impl Inner {
             }
             let v = newest_version(&file).ok_or(FsError::NotFound)?;
             return Ok(Stat::File(Meta {
-                size: v.content.map_or(0, |c| c.size),
+                size: v.content.size,
                 version: grant_text(v.id),
                 author: v.author.to_string(),
                 time: v.time,
@@ -776,7 +776,7 @@ impl Inner {
         let under = s
             .files()
             .iter()
-            .any(|f| !f.deleted() && f.versions.iter().any(|v| v.name.starts_with(&prefix)));
+            .any(|f| f.versions.iter().any(|v| v.name.starts_with(&prefix)));
         if !under {
             return Err(FsError::NotFound);
         }
@@ -825,7 +825,8 @@ impl Inner {
             permission,
             Permission::FilesCreate | Permission::FilesChange
         );
-        if writes && !self.node.can_seal(space, name) {
+        let dir = self.node.space(space).map(|s| s.nearest_dir(name));
+        if writes && !dir.is_some_and(|dir| self.node.can_seal(space, dir)) {
             return Err(FsError::Unavailable(format!(
                 "this node has no key for {path} yet: try again soon"
             )));
@@ -1012,13 +1013,21 @@ impl Inner {
         self.node.add_shared_key(before.clone());
         self.node.add_shared_key(now.clone());
         let person = self.identity_principal();
-        let all = Resource::Prefix(String::new());
+        let all = Resource::Node(Id {
+            entry: old.space,
+            index: 0,
+        });
         if let Some(person) = person {
             self.give_once(None, old.space, person, &READ, &all, changed)?;
         }
         // The data space stays owned by the key the app had: that key gives
         // the key it has now every permission on it.
         if let Some(data) = old.data {
+            // The whole data space: its own top dir.
+            let all = Resource::Node(Id {
+                entry: data,
+                index: 0,
+            });
             if changes_key {
                 let every: Vec<Permission> = READ.into_iter().chain(WRITE).chain(MANAGE).collect();
                 let to = Principal::Key(now.public());
@@ -1381,7 +1390,7 @@ impl AppHost for Host {
             if !s.may(
                 Principal::Key(key),
                 Permission::ShareSend,
-                &Resource::File(file.id),
+                &Resource::Node(file.id),
             ) {
                 return Err(format!("{app} may not share {path} (it needs share.send)"));
             }

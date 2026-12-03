@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A node with many spaces, and the messages between nodes, with no I/O.
+//! A node with many logs, and the messages between nodes, with no I/O.
 //!
 //! A [`Node`] takes messages from peers and gives back messages to send and
 //! events for the caller. It never touches the network or the disk itself.
 //!
 //! The rules:
 //!
-//! - When two nodes connect, each says which spaces it has and how long each
-//!   log is (`Have`), but only for spaces that the other may keep. Each sends
+//! - When two nodes connect, each says which logs it has and how long each
+//!   log is (`Have`), but only for logs that the other may keep. Each sends
 //!   the other the entries it does not have. A node that sees that the other
 //!   has more says what it has, so that the other sends the rest.
 //! - A node writes at any time, also when offline. New entries go to every
-//!   connected node that may keep the space, and every node that gets new
+//!   connected node that may keep the log, and every node that gets new
 //!   entries sends them on in the same way.
-//! - A node may keep a space when its key has `data.keep` or `files.read` on
-//!   the whole space. (Reading part of a space, by prefix or by file, is done
+//! - A node may keep a log when its key has `data.keep` or `files.read` on
+//!   the whole log. (Reading part of a log, by prefix or by file, is done
 //!   through a node that has it all, until keys follow prefixes.)
 //! - Content is asked for from the node that sent the entry, and is given
-//!   only to nodes that may keep a space that has it.
+//!   only to nodes that may keep a log that has it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,30 +27,31 @@ use fileos_core::{Bytes, Error, Hash, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 
 use crate::content;
-use crate::crypto::{self, Key, Random, Recipient, Wrapped};
+use crate::crypto::{self, For, Key, Random, Recipient, Wrapped};
 use crate::entry::{
     Act, Content, Entry, Id, KeyRef, Permission, Principal, Resource, Retention, Sealed,
 };
-use crate::space::{Keyring, Snapshot, Space, Version};
+use crate::log::{Keyring, Log, Snapshot, Version};
 
-/// What [`Node::seal`] gives: the content, the wrapped data key, and the
-/// pieces for the content store.
-pub type Sealing = (Content, Option<Wrapped>, Vec<(Hash, Vec<u8>)>);
+/// What [`Node::seal`] gives: the content, the data key wrapped under each
+/// dir it can be wrapped under (none when the log is not encrypted), and
+/// the pieces for the content store.
+pub type Sealing = (Content, Vec<Wrapped>, Vec<(Hash, Vec<u8>)>);
 
 /// A message between two nodes.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Msg {
-    /// The spaces I have, with the length of each log.
+    /// The logs I have, with the length of each log.
     Have(Vec<(Hash, BTreeMap<PublicKey, u64>)>),
-    /// Send me this space.
+    /// Send me this log.
     Want(Hash),
     Entries {
-        space: Hash,
+        log: Hash,
         entries: Vec<Entry>,
     },
     /// The state at a checkpoint, for a node that lacks entries before it.
     Snapshot {
-        space: Hash,
+        log: Hash,
         snapshot: Box<Snapshot>,
     },
     WantContent(Hash),
@@ -67,12 +68,12 @@ pub enum Msg {
     /// its address record. Only nodes of one identity send these to each
     /// other.
     Addresses(Vec<(Bytes, Bytes)>),
-    /// Send me these entries of a space, if you have them. A node asks for
+    /// Send me these entries of a log, if you have them. A node asks for
     /// entries that its entries come after and that do not come by numbers:
     /// a log can have two entries with one number. At most 64 hashes; a
     /// node that does not know this message drops it.
     WantEntries {
-        space: Hash,
+        log: Hash,
         hashes: Vec<Hash>,
     },
 }
@@ -80,13 +81,13 @@ pub enum Msg {
 /// Something the caller acts on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Event {
-    /// The state of a space changed.
+    /// The state of a log changed.
     Changed(Hash),
     /// Content came. The caller keeps it.
     Content { from: PublicKey, data: Vec<u8> },
     /// Acts of this node made at the same time as a checkpoint had no
     /// effect, and were written again on top. The person is told.
-    Again { space: Hash, entries: usize },
+    Again { log: Hash, entries: usize },
     /// A newer address record of another node of this node's identity
     /// came, and that node is not connected.
     Addresses { node: PublicKey, addrs: Vec<String> },
@@ -117,7 +118,7 @@ const REQUEST_TICKS: u64 = 3;
 /// The most address records a node keeps for the nodes of its identity.
 const MAX_ADDRESS_RECORDS: usize = 256;
 /// The most hashes in one [`Msg::WantEntries`], and the most entries a node
-/// asks one peer for in one space at a time.
+/// asks one peer for in one log at a time.
 pub const WANT_ENTRIES_MAX: usize = 64;
 /// The most heads a node sends in answer to [`Msg::Have`], on top of the
 /// entries the peer lacks by numbers.
@@ -139,18 +140,18 @@ struct Request {
     list: Option<Content>,
 }
 
-/// The spaces on one node, and its peers.
+/// The logs on one node, and its peers.
 #[derive(Debug)]
 pub struct Node {
     key: SecretKey,
-    spaces: BTreeMap<Hash, Space>,
-    /// Spaces to get, whose first entry this node does not have yet.
+    logs: BTreeMap<Hash, Log>,
+    /// Logs to get, whose first entry this node does not have yet.
     wanted: BTreeSet<Hash>,
     peers: BTreeSet<PublicKey>,
-    /// Peers that have offered entries for a space.
+    /// Peers that have offered entries for a log.
     sources: BTreeMap<PublicKey, BTreeSet<Hash>>,
     asked: BTreeMap<Hash, Request>,
-    /// For each space and peer: entries that waiting entries come after and
+    /// For each log and peer: entries that waiting entries come after and
     /// that were asked of that peer with [`Msg::WantEntries`]. So a peer is
     /// not asked again and again for entries that it does not have. Only
     /// entries that are still lacking stay, at most [`WANT_ENTRIES_MAX`].
@@ -165,7 +166,7 @@ pub struct Node {
     /// The peers in `proofs`, in the order they first showed it: at a fork
     /// of a DID log, the operation seen first stands.
     proof_order: Vec<PublicKey>,
-    /// The vouches and unvouches this node has tried to write, by (space,
+    /// The vouches and unvouches this node has tried to write, by (log,
     /// node, hash of the certificate or revocation), so each is tried once
     /// and writing one never starts writing it again.
     tried: BTreeSet<(Hash, PublicKey, Hash)>,
@@ -183,7 +184,7 @@ pub struct Node {
     /// Keys that other nodes hold too, such as app keys.
     shared: Vec<SecretKey>,
     random: Random,
-    /// The opened keys of each space, with the heads they were opened at.
+    /// The opened keys of each log, with the heads they were opened at.
     rings: RefCell<BTreeMap<Hash, (Vec<Hash>, Keyring)>>,
     /// The recipient keys of this node, with the time each was made, the
     /// newest last. Keys are sealed to the newest; the one before is kept
@@ -192,7 +193,7 @@ pub struct Node {
 }
 
 impl Node {
-    /// `nonce` should be random, so that spaces made after a restart are
+    /// `nonce` should be random, so that logs made after a restart are
     /// different.
     pub fn new(key: SecretKey, nonce: u64) -> Self {
         let random = Random::new(blake3::derive_key(
@@ -206,7 +207,7 @@ impl Node {
             rings: RefCell::new(BTreeMap::new()),
             recipients: Vec::new(),
             key,
-            spaces: BTreeMap::new(),
+            logs: BTreeMap::new(),
             wanted: BTreeSet::new(),
             peers: BTreeSet::new(),
             sources: BTreeMap::new(),
@@ -275,13 +276,13 @@ impl Node {
         }
     }
 
-    /// The keys this node has opened in a space.
-    pub fn keyring(&self, space: Hash) -> Keyring {
-        let Some(s) = self.spaces.get(&space) else {
+    /// The keys this node has opened in a log.
+    pub fn keyring(&self, log: Hash) -> Keyring {
+        let Some(s) = self.logs.get(&log) else {
             return Keyring::default();
         };
         let heads = s.heads();
-        if let Some((at, ring)) = self.rings.borrow().get(&space)
+        if let Some((at, ring)) = self.rings.borrow().get(&log)
             && *at == heads
         {
             return ring.clone();
@@ -294,7 +295,7 @@ impl Node {
             .chain(self.shared.iter().map(Self::shared_recipient))
             .collect();
         let ring = s.keyring_with(&mine.iter().collect::<Vec<_>>(), &recipients);
-        self.rings.borrow_mut().insert(space, (heads, ring.clone()));
+        self.rings.borrow_mut().insert(log, (heads, ring.clone()));
         ring
     }
 
@@ -323,7 +324,7 @@ impl Node {
 
     /// Makes a new recipient key, and destroys all but the one before it.
     /// When to do it is the caller's policy (for example every 30 days). The
-    /// new key goes into every space this node may read, and other nodes
+    /// new key goes into every log this node may read, and other nodes
     /// then seal keys to it.
     pub fn rotate_recipient(&mut self, time: u64) -> Step {
         let new = Recipient::new(&mut self.random);
@@ -333,7 +334,7 @@ impl Node {
         }
         self.rings.borrow_mut().clear();
         let mut step = Step::default();
-        let ids: Vec<Hash> = self.spaces.keys().copied().collect();
+        let ids: Vec<Hash> = self.logs.keys().copied().collect();
         for id in ids {
             self.upkeep_at(id, time, &mut step);
         }
@@ -341,18 +342,17 @@ impl Node {
     }
 
     /// Seals `keys` for the key `to`, to its newest recipient key in the
-    /// space. Never to the key itself: it cannot be changed, so whoever
+    /// log. Never to the key itself: it cannot be changed, so whoever
     /// steals it later could open every key ever sealed to it.
     fn seal_for(
         &mut self,
-        space: Hash,
+        log: Hash,
         to: PublicKey,
         refs: Vec<KeyRef>,
         keys: &[u8],
     ) -> Option<Sealed> {
-        let (recipient, _) = self.spaces.get(&space)?.recipient_of(to)?;
-        let (enc, sealed) =
-            crypto::seal_to_recipient(&recipient, &space.0, keys, &mut self.random)?;
+        let (recipient, _) = self.logs.get(&log)?.recipient_of(to)?;
+        let (enc, sealed) = crypto::seal_to_recipient(&recipient, &log.0, keys, &mut self.random)?;
         Some(Sealed {
             to,
             refs,
@@ -362,36 +362,41 @@ impl Node {
         })
     }
 
-    /// Makes content for a file named `name` (the file `file`, when it is
-    /// there): encrypted under the newest epoch of the space, with the data
-    /// key wrapped by the key of the prefix it is in. Gives back the content,
-    /// the wrapped key, and the pieces for the content store. With no epoch
-    /// in the space, the content is not encrypted.
+    /// Makes content for the file `to` (a file, or the new file that a
+    /// `Create` by an author makes), in the dirs `dirs`: encrypted under the
+    /// newest epoch of the log, with the data key wrapped under the key of
+    /// each of those dirs that this node has. Gives back the content, the wraps, and the pieces for the
+    /// content store. With no epoch in the log, the content is not
+    /// encrypted.
     ///
     /// # Errors
     ///
-    /// When the space is not here, or this node has no key for that prefix.
-    pub fn seal(
-        &mut self,
-        space: Hash,
-        name: &str,
-        file: Option<Id>,
-        data: &[u8],
-    ) -> Result<Sealing, Error> {
+    /// When the log is not here, or this node has the key of none of the
+    /// dirs.
+    pub fn seal(&mut self, log: Hash, dirs: &[Id], to: For, data: &[u8]) -> Result<Sealing, Error> {
+        let file = match to {
+            For::Node(id) => Some(id),
+            For::New(_) => None,
+        };
         let s = self
-            .spaces
-            .get(&space)
-            .ok_or_else(|| Error::unavailable(format!("space {space} is not here")))?;
+            .logs
+            .get(&log)
+            .ok_or_else(|| Error::unavailable(format!("log {log} is not here")))?;
         let Some(epoch) = s.epoch() else {
             let (content, pieces) = content::split(data);
-            return Ok((content, None, pieces));
+            return Ok((content, Vec::new(), pieces));
         };
-        let ring = self.keyring(space);
-        let s = &self.spaces[&space];
-        let prefix = crypto::parent(name);
-        let kek = ring.prefix(epoch, &prefix).ok_or_else(|| {
-            Error::unavailable(format!("this node has no key for {prefix:?} yet"))
-        })?;
+        let ring = self.keyring(log);
+        let s = &self.logs[&log];
+        let keks: Vec<(Id, Key)> = dirs
+            .iter()
+            .filter_map(|d| Some((*d, ring.dir(epoch, *d)?)))
+            .collect();
+        if keks.is_empty() {
+            return Err(Error::unavailable(
+                "this node has no key for the dir yet".into(),
+            ));
+        }
         // The same data key while the epoch is the same, so chunks that do
         // not change are kept once.
         let same = file
@@ -403,63 +408,132 @@ impl Node {
             .and_then(|keys| keys.into_iter().next());
         let data_key = same.unwrap_or_else(|| self.random.key());
         let (content, pieces) = content::seal(data, &data_key);
-        let wrapped = crypto::wrap(&kek, epoch, &prefix, &data_key, &mut self.random);
-        Ok((content, Some(wrapped), pieces))
+        let wraps = keks
+            .into_iter()
+            .map(|(dir, kek)| crypto::wrap(&kek, epoch, dir, to, &data_key, &mut self.random))
+            .collect();
+        Ok((content, wraps, pieces))
     }
 
-    /// Says if [`seal`](Self::seal) can make content for a file named `name`
-    /// now: the space is here and, when it is encrypted, this node has the
-    /// key of the prefix that the name is in.
-    pub fn can_seal(&self, space: Hash, name: &str) -> bool {
-        let Some(s) = self.spaces.get(&space) else {
+    /// Says if [`seal`](Self::seal) can make content in the dir `dir` now:
+    /// the log is here and, when it is encrypted, this node has the key of
+    /// the dir.
+    pub fn can_seal(&self, log: Hash, dir: Id) -> bool {
+        let Some(s) = self.logs.get(&log) else {
             return false;
         };
         let Some(epoch) = s.epoch() else {
             return true;
         };
-        self.keyring(space)
-            .prefix(epoch, &crypto::parent(name))
-            .is_some()
+        self.keyring(log).dir(epoch, dir).is_some()
+    }
+
+    /// A new random key for a new dir in the dir `dir`, wrapped under the
+    /// key of `dir`, for an [`Act::Create`] by `author`. `None` when the log
+    /// is not encrypted.
+    ///
+    /// # Errors
+    ///
+    /// When the log is not here, or this node has no key for `dir`.
+    pub fn new_dir_key(
+        &mut self,
+        log: Hash,
+        dir: Id,
+        author: PublicKey,
+    ) -> Result<Option<Wrapped>, Error> {
+        let s = self
+            .logs
+            .get(&log)
+            .ok_or_else(|| Error::unavailable(format!("log {log} is not here")))?;
+        let Some(epoch) = s.epoch() else {
+            return Ok(None);
+        };
+        let kek = self
+            .keyring(log)
+            .dir(epoch, dir)
+            .ok_or_else(|| Error::unavailable("this node has no key for the dir yet".into()))?;
+        let key = self.random.key();
+        Ok(Some(crypto::wrap(
+            &kek,
+            epoch,
+            dir,
+            For::New(author),
+            &key,
+            &mut self.random,
+        )))
+    }
+
+    /// The key of `child` (the key of a dir, or the data key of a file)
+    /// wrapped under the key of `dir`, for an [`Act::Link`] of it into
+    /// `dir`. `None` when the log is not encrypted.
+    ///
+    /// # Errors
+    ///
+    /// When the log is not here, or this node lacks a key.
+    pub fn link_key(&mut self, log: Hash, child: Id, dir: Id) -> Result<Option<Wrapped>, Error> {
+        let s = self
+            .logs
+            .get(&log)
+            .ok_or_else(|| Error::unavailable(format!("log {log} is not here")))?;
+        let Some(epoch) = s.epoch() else {
+            return Ok(None);
+        };
+        let ring = self.keyring(log);
+        let s = &self.logs[&log];
+        let kek = ring
+            .dir(epoch, dir)
+            .ok_or_else(|| Error::unavailable("this node has no key for the dir yet".into()))?;
+        let key = s
+            .key_of(&ring, child, epoch)
+            .ok_or_else(|| Error::unavailable(format!("this node has no key for {child} yet")))?;
+        Ok(Some(crypto::wrap(
+            &kek,
+            epoch,
+            dir,
+            For::Node(child),
+            &key,
+            &mut self.random,
+        )))
     }
 
     /// The bytes of `version` of `file`, if this node can open them and all
     /// of the content is here.
     pub fn open(
         &self,
-        space: Hash,
+        log: Hash,
         file: Id,
         version: &Version,
         contents: &dyn Contents,
     ) -> Option<Vec<u8>> {
-        self.reader(space, file, version)?.join(contents)
+        self.reader(log, file, version)?.join(contents)
     }
 
     /// Prepares a read of one file version with the keys this node holds.
-    pub fn reader(&self, space: Hash, file: Id, version: &Version) -> Option<content::Reader> {
-        let content = version.content?;
+    pub fn reader(&self, log: Hash, file: Id, version: &Version) -> Option<content::Reader> {
+        let content = version.content;
         if version.key.is_none() {
             return Some(content::Reader::plain(content));
         }
-        let ring = self.keyring(space);
-        let space = self.spaces.get(&space)?;
-        content::Reader::sealed(content, space.data_keys(&ring, file, version))
+        let ring = self.keyring(log);
+        let log = self.logs.get(&log)?;
+        content::Reader::sealed(content, log.data_keys(&ring, file, version))
     }
 
-    /// Keeps the keys of a space in order, with the keys this node holds:
+    /// Keeps the keys of a log in order, with the keys this node holds:
     /// starts a new epoch when access was taken back (or there is none),
     /// and sends readers the keys they do not have yet.
-    fn upkeep(&mut self, space: Hash, step: &mut Step) {
-        self.upkeep_at(space, 0, step);
+    fn upkeep(&mut self, log: Hash, step: &mut Step) {
+        self.upkeep_at(log, 0, step);
     }
 
     /// [`upkeep`](Self::upkeep), when the time now is `now` (or the newest
-    /// time in the space, if later).
-    fn upkeep_at(&mut self, space: Hash, now: u64, step: &mut Step) {
-        let Some(s) = self.spaces.get(&space) else {
+    /// time in the log, if later).
+    fn upkeep_at(&mut self, log: Hash, now: u64, step: &mut Step) {
+        let Some(s) = self.logs.get(&log) else {
             return;
         };
         let time = s.latest_time().max(now);
-        // Show that this node is a node of its identity, in a space that
+        // Show that this node is a node of its identity, in a log that
         // names the identity and does not show it yet.
         if let Some((did, ops, cert)) = self.identity.clone()
             && s.identities().contains(&did)
@@ -474,56 +548,108 @@ impl Node {
                 let Some(public) = self.recipient_for(&key) else {
                     continue;
                 };
-                let s = &self.spaces[&space];
+                let s = &self.logs[&log];
                 if s.recipient_of(key.public()).map(|(k, _)| k) == Some(public) {
                     continue;
                 }
                 let act = Act::Recipient {
                     key: Bytes(public.to_vec()),
                 };
-                if let Ok(more) = self.write_inner(space, &key, time, vec![act]) {
+                if let Ok(more) = self.write_inner(log, &key, time, vec![act]) {
                     step.out.extend(more.out);
                     step.events.extend(more.events);
                 }
             }
         }
-        let Some(s) = self.spaces.get(&space) else {
+        if !self.logs.contains_key(&log) {
             return;
-        };
-        let whole = Resource::Prefix(String::new());
+        }
+        self.wrap_again(log, time, step);
+        let ring = self.keyring(log);
+        let s = &self.logs[&log];
+        let whole = Resource::Node(s.top());
         let mine = self.mine();
-        if s.needs_new_epoch(time)
+        if s.needs_new_epoch_with(time, &ring)
             && let Some(author) = mine.iter().find(|k| {
                 s.may(
                     Principal::Key(k.public()),
-                    Permission::SpaceCheckpoint,
+                    Permission::DataCheckpoint,
                     &whole,
                 )
             })
         {
-            let ring = self.keyring(space);
-            let s = &self.spaces[&space];
+            let ring = self.keyring(log);
+            let s = &self.logs[&log];
             let epoch = Hash(self.random.key());
             let root = self.random.key();
+            let top = s.top();
+            // A new key for each dir, wrapped under the new key of its
+            // parent, each parent first; dirs in the trash with no parent
+            // under the top dir.
+            let mut keys: BTreeMap<Id, Key> = BTreeMap::from([(top, root)]);
             let mut rewrap = Vec::new();
-            for f in s.files() {
+            let trash = s.trash();
+            let mut todo: Vec<(Id, Id)> = s
+                .dirs()
+                .into_iter()
+                .chain(trash.iter().filter(|(f, _)| f.is_dir()).map(|(f, _)| f.id))
+                .filter_map(|d| Some((d, s.key_dirs(d).first().copied()?)))
+                .collect();
+            while !todo.is_empty() {
+                let before = todo.len();
+                let mut later = Vec::new();
+                for (dir, parent) in todo {
+                    let Some(kek) = keys.get(&parent).copied() else {
+                        later.push((dir, parent));
+                        continue;
+                    };
+                    let key = self.random.key();
+                    rewrap.push((
+                        dir,
+                        crypto::wrap(&kek, epoch, parent, For::Node(dir), &key, &mut self.random),
+                    ));
+                    keys.insert(dir, key);
+                }
+                if later.len() == before {
+                    break;
+                }
+                todo = later;
+            }
+            // The data key of each file, under its parent.
+            let files = s
+                .files()
+                .into_iter()
+                .chain(trash.into_iter().map(|(f, _)| f))
+                .filter(|f| !f.is_dir());
+            for f in files {
                 let Some(v) = f.versions.iter().max_by_key(|v| (v.time, v.id)) else {
                     continue;
                 };
                 if v.key.is_none() {
                     continue;
                 }
-                if let Some(dk) = s.data_keys(&ring, f.id, v).into_iter().next() {
-                    let prefix = crypto::parent(&v.name);
-                    let kek = crypto::prefix_key(&root, &prefix);
-                    rewrap.push((
-                        f.id,
-                        crypto::wrap(&kek, epoch, &prefix, &dk, &mut self.random),
-                    ));
+                let Some(dk) = s.data_keys(&ring, f.id, v).into_iter().next() else {
+                    continue;
+                };
+                let dirs: Vec<Id> = s
+                    .key_dirs(f.id)
+                    .into_iter()
+                    .filter(|d| keys.contains_key(d))
+                    .collect();
+                for dir in dirs {
+                    let w = crypto::wrap(
+                        &keys[&dir],
+                        epoch,
+                        dir,
+                        For::Node(f.id),
+                        &dk,
+                        &mut self.random,
+                    );
+                    rewrap.push((f.id, w));
                 }
             }
             if let Some(sealed) =
-                self.seal_for(space, author.public(), vec![KeyRef::Root(epoch)], &root)
+                self.seal_for(log, author.public(), vec![KeyRef::Dir(epoch, top)], &root)
             {
                 let act = Act::Keys {
                     epoch: Some(epoch),
@@ -531,7 +657,7 @@ impl Node {
                     rewrap,
                 };
                 let author = author.clone();
-                if let Ok(more) = self.write_inner(space, &author, time, vec![act]) {
+                if let Ok(more) = self.write_inner(log, &author, time, vec![act]) {
                     step.out.extend(more.out);
                     step.events.extend(more.events);
                 }
@@ -539,26 +665,31 @@ impl Node {
         }
         // Send the keys that readers lack, with each key this node holds
         // that may give them.
-        let gaps = self.spaces[&space].key_gaps();
+        let gaps = self.logs[&log].key_gaps();
         if gaps.is_empty() {
             return;
         }
-        let ring = self.keyring(space);
+        let ring = self.keyring(log);
         // Keys sealed to this node's own keys give it nothing new. A shared
         // key is not only this node's: other nodes that hold it need them.
         let own: BTreeSet<PublicKey> = std::iter::once(self.key.public())
             .chain(self.keys.iter().map(SecretKey::public))
             .collect();
         for author in &mine {
-            let s = &self.spaces[&space];
+            let s = &self.logs[&log];
             let who = Principal::Key(author.public());
             // Who may give the access may give the key; a reader may give it
             // to a device that may read it too (a gap means it may).
             let may = |r: &KeyRef| {
                 let on = match r {
-                    KeyRef::Root(_) => return s.may(who, Permission::SpaceCheckpoint, &whole),
-                    KeyRef::Prefix(_, p) => Resource::Prefix(p.clone()),
-                    KeyRef::File(id, _) => Resource::File(*id),
+                    KeyRef::Dir(_, dir) if *dir == s.top() => {
+                        if s.may(who, Permission::DataCheckpoint, &whole) {
+                            return true;
+                        }
+                        Resource::Node(*dir)
+                    }
+                    KeyRef::Dir(_, dir) => Resource::Node(*dir),
+                    KeyRef::File(id, _) => Resource::Node(*id),
                 };
                 s.may(who, Permission::AccessGive, &on) || s.may(who, Permission::FilesRead, &on)
             };
@@ -566,7 +697,7 @@ impl Node {
             // The data key of a file is unwrapped from its newest version.
             let get = |r: &KeyRef| match r {
                 KeyRef::File(id, epoch) => s.data_key_in(&ring, *id, *epoch),
-                other => ring.get(other),
+                other @ KeyRef::Dir(..) => ring.get(other),
             };
             for (to, r) in &gaps {
                 if own.contains(to) {
@@ -585,7 +716,7 @@ impl Node {
             }
             let mut sealed = Vec::new();
             for (to, (refs, keys)) in by_device {
-                if let Some(x) = self.seal_for(space, to, refs, &keys) {
+                if let Some(x) = self.seal_for(log, to, refs, &keys) {
                     sealed.push(x);
                 }
             }
@@ -594,7 +725,7 @@ impl Node {
                 sealed,
                 rewrap: Vec::new(),
             };
-            if let Ok(more) = self.write_inner(space, author, time, vec![act]) {
+            if let Ok(more) = self.write_inner(log, author, time, vec![act]) {
                 step.out.extend(more.out);
                 step.events.extend(more.events);
             }
@@ -602,69 +733,144 @@ impl Node {
         }
     }
 
-    pub fn space(&self, id: Hash) -> Option<&Space> {
-        self.spaces.get(&id)
+    /// Wraps keys again in the newest epoch under the dirs they are in now,
+    /// where they are not (see [`Log::wrap_gaps_with`]), with the keys this node
+    /// holds, as a key that may change the file or dir.
+    fn wrap_again(&mut self, log: Hash, time: u64, step: &mut Step) {
+        let s = &self.logs[&log];
+        let Some(epoch) = s.epoch() else {
+            return;
+        };
+        let ring = self.keyring(log);
+        let s = &self.logs[&log];
+        let gaps = s.wrap_gaps_with(&ring);
+        if gaps.is_empty() {
+            return;
+        }
+        let mine = self.mine();
+        for author in &mine {
+            let s = &self.logs[&log];
+            let who = Principal::Key(author.public());
+            let mut rewrap = Vec::new();
+            for (id, dir) in &gaps {
+                if !s.may(who, Permission::FilesChange, &Resource::Node(*id)) {
+                    continue;
+                }
+                let Some(kek) = ring.dir(epoch, *dir) else {
+                    continue;
+                };
+                // A file: the data key of each newest version that is not
+                // under the dir yet.
+                if let Some(file) = s.file(*id).filter(|f| !f.is_dir()) {
+                    let there = s.keyed_under(&ring, *id, *dir);
+                    let mut done = BTreeSet::new();
+                    for v in &file.versions {
+                        let Some(commit) = v.key.as_ref().map(|w| w.commit) else {
+                            continue;
+                        };
+                        if there.contains(&commit) || !done.insert(commit) {
+                            continue;
+                        }
+                        let Some(key) = s
+                            .data_keys(&ring, *id, v)
+                            .into_iter()
+                            .find(|k| crypto::commit(k) == commit)
+                        else {
+                            continue;
+                        };
+                        rewrap.push((
+                            *id,
+                            crypto::wrap(&kek, epoch, *dir, For::Node(*id), &key, &mut self.random),
+                        ));
+                    }
+                    continue;
+                }
+                let Some(key) = s.key_moved(&ring, *id, epoch) else {
+                    continue;
+                };
+                rewrap.push((
+                    *id,
+                    crypto::wrap(&kek, epoch, *dir, For::Node(*id), &key, &mut self.random),
+                ));
+            }
+            if rewrap.is_empty() {
+                continue;
+            }
+            let act = Act::Keys {
+                epoch: None,
+                sealed: Vec::new(),
+                rewrap,
+            };
+            if let Ok(more) = self.write_inner(log, author, time, vec![act]) {
+                step.out.extend(more.out);
+                step.events.extend(more.events);
+            }
+            break;
+        }
     }
 
-    pub fn spaces(&self) -> impl Iterator<Item = &Space> {
-        self.spaces.values()
+    pub fn log(&self, id: Hash) -> Option<&Log> {
+        self.logs.get(&id)
     }
 
-    /// Puts a space that was kept on disk back in place.
-    pub fn insert(&mut self, space: Space) {
-        self.wanted.remove(&space.id());
-        self.spaces.insert(space.id(), space);
+    pub fn logs(&self) -> impl Iterator<Item = &Log> {
+        self.logs.values()
+    }
+
+    /// Puts a log that was kept on disk back in place.
+    pub fn insert(&mut self, log: Log) {
+        self.wanted.remove(&log.id());
+        self.logs.insert(log.id(), log);
     }
 
     /// How many entries this node has asked peers for by hash and waits
-    /// for, in all spaces.
+    /// for, in all logs.
     #[cfg(test)]
     pub(crate) fn asked_entries(&self) -> usize {
         self.asked_entries.values().map(BTreeSet::len).sum()
     }
 
-    fn may_keep(space: &Space, peer: PublicKey) -> bool {
-        let whole = Resource::Prefix(String::new());
+    fn may_keep(log: &Log, peer: PublicKey) -> bool {
+        let whole = Resource::Node(log.top());
         let who = Principal::Key(peer);
-        space.may(who, Permission::DataKeep, &whole)
-            || space.may(who, Permission::FilesRead, &whole)
+        log.may(who, Permission::DataKeep, &whole) || log.may(who, Permission::FilesRead, &whole)
     }
 
-    /// Makes a space owned by this node's key. `time` is now, in
+    /// Makes a log owned by this node's key. `time` is now, in
     /// milliseconds since 1970.
     pub fn create(&mut self, time: u64) -> (Hash, Step) {
         self.nonce += 1;
-        let (space, _) = Space::create(Principal::Key(self.me()), &self.key, time, self.nonce);
-        let id = space.id();
-        self.spaces.insert(id, space);
+        let (log, _) = Log::create(Principal::Key(self.me()), &self.key, time, self.nonce);
+        let id = log.id();
+        self.logs.insert(id, log);
         let mut step = Step::default();
         step.events.push(Event::Changed(id));
         self.upkeep(id, &mut step);
         (id, step)
     }
 
-    /// Makes a space owned by `owner`, which also signs its first entry: for
+    /// Makes a log owned by `owner`, which also signs its first entry: for
     /// example the signing key of an identity that this node holds.
     pub fn create_as(&mut self, owner: &SecretKey, time: u64) -> (Hash, Step) {
         self.nonce += 1;
         self.add_key(owner.clone());
-        let (space, _) = Space::create(Principal::Key(owner.public()), owner, time, self.nonce);
-        let id = space.id();
-        self.spaces.insert(id, space);
+        let (log, _) = Log::create(Principal::Key(owner.public()), owner, time, self.nonce);
+        let id = log.id();
+        self.logs.insert(id, log);
         let mut step = Step::default();
         step.events.push(Event::Changed(id));
         self.upkeep(id, &mut step);
         (id, step)
     }
 
-    /// Makes a space owned by `owner`, such as an identity: this node signs
-    /// its first entry. A node acts for the owner only as the space shows
+    /// Makes a log owned by `owner`, such as an identity: this node signs
+    /// its first entry. A node acts for the owner only as the log shows
     /// (for an identity, with a `Vouch`).
     pub fn create_owned(&mut self, owner: Principal, time: u64) -> (Hash, Step) {
         self.nonce += 1;
-        let (space, _) = Space::create(owner, &self.key, time, self.nonce);
-        let id = space.id();
-        self.spaces.insert(id, space);
+        let (log, _) = Log::create(owner, &self.key, time, self.nonce);
+        let id = log.id();
+        self.logs.insert(id, log);
         let mut step = Step::default();
         step.events.push(Event::Changed(id));
         (id, step)
@@ -697,8 +903,8 @@ impl Node {
             self.addresses.clear();
         }
         self.identity = Some((did, ops.clone(), cert.clone()));
-        // Show it in the spaces here that name the identity, such as a
-        // space the identity owns.
+        // Show it in the logs here that name the identity, such as a
+        // log the identity owns.
         let time = self.last_time();
         self.vouch(did, self.me(), &ops, &cert, time, &mut step);
         for peer in &self.peers {
@@ -725,7 +931,7 @@ impl Node {
 
     /// The DID operations that connected peers showed for the identity
     /// `did`. They check themselves, so a node may use them to learn of a
-    /// change to its identity before its identity space shows it.
+    /// change to its identity before its identity log shows it.
     /// They are in the order they were seen.
     pub fn peer_ops(&self, did: Hash) -> Vec<Bytes> {
         let mut out: Vec<Bytes> = Vec::new();
@@ -965,8 +1171,8 @@ impl Node {
         }
     }
 
-    /// Takes node revocations: from the identity space of this node, or
-    /// from a peer. Writes an `Unvouch` into each space here that still
+    /// Takes node revocations: from the identity log of this node, or
+    /// from a peer. Writes an `Unvouch` into each log here that still
     /// counts the node as a node of its identity, and tells connected peers.
     pub fn add_revocations(&mut self, revocations: Vec<Bytes>) -> Step {
         let mut step = Step::default();
@@ -1004,14 +1210,14 @@ impl Node {
         step
     }
 
-    /// Writes the `Unvouch`es that the spaces here still lack.
+    /// Writes the `Unvouch`es that the logs here still lack.
     fn unvouch_all(&mut self, step: &mut Step) {
         let time = self.last_time();
         let todo: Vec<(Hash, PublicKey, Bytes)> = self
             .revocations
             .iter()
             .flat_map(|(did, node, bytes)| {
-                self.spaces
+                self.logs
                     .values()
                     .filter(|s| s.is_node_of(*node, *did))
                     .filter(|s| !self.tried.contains(&(s.id(), *node, Hash::of(&bytes.0))))
@@ -1019,19 +1225,19 @@ impl Node {
                     .collect::<Vec<_>>()
             })
             .collect();
-        for (space, node, bytes) in todo {
-            if !self.tried.insert((space, node, Hash::of(&bytes.0))) {
+        for (log, node, bytes) in todo {
+            if !self.tried.insert((log, node, Hash::of(&bytes.0))) {
                 continue;
             }
             let act = Act::Unvouch { revocation: bytes };
-            if let Ok((_, more)) = self.write(space, time, vec![act]) {
+            if let Ok((_, more)) = self.write(log, time, vec![act]) {
                 step.out.extend(more.out);
                 step.events.extend(more.events);
             }
         }
     }
 
-    /// Writes a `Vouch` for `node` into each space here that names `did` and
+    /// Writes a `Vouch` for `node` into each log here that names `did` and
     /// does not show yet that `node` is its node.
     fn vouch(
         &mut self,
@@ -1049,21 +1255,21 @@ impl Node {
         {
             return;
         }
-        let spaces: Vec<Hash> = self
-            .spaces
+        let logs: Vec<Hash> = self
+            .logs
             .values()
             .filter(|s| s.identities().contains(&did) && !s.is_node_of(node, did))
-            .map(Space::id)
+            .map(Log::id)
             .collect();
-        for space in spaces {
-            if !self.tried.insert((space, node, Hash::of(&cert.0))) {
+        for log in logs {
+            if !self.tried.insert((log, node, Hash::of(&cert.0))) {
                 continue;
             }
             let act = Act::Vouch {
                 ops: ops.to_vec(),
                 cert: cert.clone(),
             };
-            if let Ok((_, more)) = self.write(space, time, vec![act]) {
+            if let Ok((_, more)) = self.write(log, time, vec![act]) {
                 step.out.extend(more.out);
                 step.events.extend(more.events);
             }
@@ -1074,7 +1280,7 @@ impl Node {
         self.time
     }
 
-    /// Writes the vouches for connected peers that a space now names, for
+    /// Writes the vouches for connected peers that a log now names, for
     /// example after a grant to their identity.
     fn vouch_peers(&mut self, step: &mut Step) {
         let proofs: Vec<(PublicKey, Proof)> =
@@ -1094,17 +1300,17 @@ impl Node {
         self.peers.iter()
     }
 
-    /// The spaces this node follows and does not have yet.
+    /// The logs this node follows and does not have yet.
     pub fn wanted(&self) -> impl Iterator<Item = &Hash> {
         self.wanted.iter()
     }
 
-    /// Starts to get a space from peers.
+    /// Starts to get a log from peers.
     pub fn follow(&mut self, id: Hash) -> Step {
         let mut step = Step::default();
         // Asked again when it was asked before: a peer that did not send it
         // then may send it now, for example after a grant or a vouch.
-        if !self.spaces.contains_key(&id) {
+        if !self.logs.contains_key(&id) {
             self.wanted.insert(id);
             for peer in &self.peers {
                 step.out.push((*peer, Msg::Want(id)));
@@ -1117,15 +1323,10 @@ impl Node {
     ///
     /// # Errors
     ///
-    /// When the space is not here, or the key may not do these acts.
-    pub fn write(
-        &mut self,
-        space: Hash,
-        time: u64,
-        acts: Vec<Act>,
-    ) -> Result<(Entry, Step), Error> {
+    /// When the log is not here, or the key may not do these acts.
+    pub fn write(&mut self, log: Hash, time: u64, acts: Vec<Act>) -> Result<(Entry, Step), Error> {
         let key = self.key.clone();
-        self.write_as(space, &key, time, acts)
+        self.write_as(log, &key, time, acts)
     }
 
     /// Writes acts signed by `author`: this node or one of its apps. Gives
@@ -1133,52 +1334,50 @@ impl Node {
     ///
     /// # Errors
     ///
-    /// When the space is not here, or `author` may not do these acts.
+    /// When the log is not here, or `author` may not do these acts.
     pub fn write_as(
         &mut self,
-        space: Hash,
+        log: Hash,
         author: &SecretKey,
         time: u64,
         acts: Vec<Act>,
     ) -> Result<(Entry, Step), Error> {
-        let (entry, mut step) = self.write_entry(space, author, time, acts)?;
-        self.upkeep(space, &mut step);
+        let (entry, mut step) = self.write_entry(log, author, time, acts)?;
+        self.upkeep(log, &mut step);
         Ok((entry, step))
     }
 
     fn write_inner(
         &mut self,
-        space: Hash,
+        log: Hash,
         author: &SecretKey,
         time: u64,
         acts: Vec<Act>,
     ) -> Result<Step, Error> {
-        self.write_entry(space, author, time, acts)
+        self.write_entry(log, author, time, acts)
             .map(|(_, step)| step)
     }
 
     fn write_entry(
         &mut self,
-        space: Hash,
+        log: Hash,
         author: &SecretKey,
         time: u64,
         acts: Vec<Act>,
     ) -> Result<(Entry, Step), Error> {
         let s = self
-            .spaces
-            .get_mut(&space)
-            .ok_or_else(|| Error::invalid(format!("space {space} is not here")))?;
+            .logs
+            .get_mut(&log)
+            .ok_or_else(|| Error::invalid(format!("log {log} is not here")))?;
         self.time = self.time.max(time);
         let mut new = Vec::new();
         // This node shows first that it is a node of its identity, when the
-        // space names that identity.
+        // log names that identity.
         if author.public() == self.key.public()
             && let Some((did, ops, cert)) = &self.identity
             && s.identities().contains(did)
             && !s.is_node_of(author.public(), *did)
-            && self
-                .tried
-                .insert((space, author.public(), Hash::of(&cert.0)))
+            && self.tried.insert((log, author.public(), Hash::of(&cert.0)))
         {
             new.push(s.write(
                 author,
@@ -1192,83 +1391,86 @@ impl Node {
         let entry = s.write(author, time, acts)?;
         new.push(entry.clone());
         let mut step = Step::default();
-        step.events.push(Event::Changed(space));
-        self.send_on(space, &new, None, &mut step);
+        step.events.push(Event::Changed(log));
+        self.send_on(log, &new, None, &mut step);
         if !self.proofs.is_empty() && new.iter().any(|e| e.header.author == self.key.public()) {
             self.vouch_peers(&mut step);
         }
         Ok((entry, step))
     }
 
-    /// Makes a checkpoint of a space, signed with this node's key. When to
+    /// Makes a checkpoint of a log, signed with this node's key. When to
     /// make one is the caller's policy (for example once a day, on a node of
     /// the owner).
     ///
     /// # Errors
     ///
-    /// When the space is not here, or the key may not make checkpoints.
+    /// When the log is not here, or the key may not make checkpoints.
     pub fn checkpoint(
         &mut self,
-        space: Hash,
+        log: Hash,
         time: u64,
         retention: Retention,
     ) -> Result<Step, Error> {
         // Keys first: a new epoch that is due goes in before the checkpoint,
         // so the checkpoint can drop the keys of the old one.
         let mut step = Step::default();
-        self.upkeep_at(space, time, &mut step);
+        self.upkeep_at(log, time, &mut step);
         let s = self
-            .spaces
-            .get_mut(&space)
-            .ok_or_else(|| Error::invalid(format!("space {space} is not here")))?;
+            .logs
+            .get_mut(&log)
+            .ok_or_else(|| Error::invalid(format!("log {log} is not here")))?;
         let entry = s.checkpoint(&self.key, time, retention)?;
-        step.events.push(Event::Changed(space));
-        self.send_on(space, &[entry], None, &mut step);
-        self.again(space, Vec::new(), &mut step);
+        step.events.push(Event::Changed(log));
+        self.send_on(log, &[entry], None, &mut step);
+        self.again(log, Vec::new(), &mut step);
         Ok(step)
     }
 
-    /// Drops the entries of a space before its newest checkpoint that every
+    /// Drops the entries of a log before its newest checkpoint that every
     /// entry here is ordered with. When to do it is the caller's policy.
     /// Gives back false when there is nothing to drop.
-    pub fn compact(&mut self, space: Hash) -> (bool, Step) {
+    pub fn compact(&mut self, log: Hash) -> (bool, Step) {
         let mut step = Step::default();
-        let Some(s) = self.spaces.get_mut(&space) else {
+        let Some(s) = self.logs.get_mut(&log) else {
             return (false, step);
         };
         let stale = s.take_stale(self.key.public());
         let done = s.compact();
-        self.again(space, stale, &mut step);
+        // The keyring is kept by heads, which a compaction does not change:
+        // keys that it drops must not stay in it.
+        self.rings.borrow_mut().remove(&log);
+        self.again(log, stale, &mut step);
         (done, step)
     }
 
     /// Writes again, on top, this node's acts that were made at the same
     /// time as a checkpoint.
-    fn again(&mut self, space: Hash, mut stale: Vec<(u64, Vec<Act>)>, step: &mut Step) {
+    fn again(&mut self, log: Hash, mut stale: Vec<(u64, Vec<Act>)>, step: &mut Step) {
         let me = self.key.public();
-        if let Some(s) = self.spaces.get_mut(&space) {
+        if let Some(s) = self.logs.get_mut(&log) {
             stale.extend(s.take_stale(me));
         }
         let mut written = 0;
         let key = self.key.clone();
         for (time, acts) in stale {
-            if let Ok(more) = self.write_inner(space, &key, time, acts) {
+            if let Ok(more) = self.write_inner(log, &key, time, acts) {
                 written += 1;
                 step.out.extend(more.out);
             }
         }
         if written > 0 {
             step.events.push(Event::Again {
-                space,
+                log,
                 entries: written,
             });
         }
-        self.upkeep(space, step);
+        self.upkeep(log, step);
     }
 
-    /// Sends new entries to every connected peer that may keep the space.
-    fn send_on(&self, space: Hash, entries: &[Entry], except: Option<PublicKey>, step: &mut Step) {
-        let Some(s) = self.spaces.get(&space) else {
+    /// Sends new entries to every connected peer that may keep the log.
+    fn send_on(&self, log: Hash, entries: &[Entry], except: Option<PublicKey>, step: &mut Step) {
+        let Some(s) = self.logs.get(&log) else {
             return;
         };
         for peer in &self.peers {
@@ -1276,7 +1478,7 @@ impl Node {
                 step.out.push((
                     *peer,
                     Msg::Entries {
-                        space,
+                        log,
                         entries: entries.to_vec(),
                     },
                 ));
@@ -1286,10 +1488,10 @@ impl Node {
 
     fn have_for(&self, peer: PublicKey) -> Msg {
         Msg::Have(
-            self.spaces
+            self.logs
                 .values()
                 .filter(|s| Self::may_keep(s, peer))
-                .map(|s| (s.id(), s.logs()))
+                .map(|s| (s.id(), s.lengths()))
                 .collect(),
         )
     }
@@ -1367,20 +1569,13 @@ impl Node {
         }
         let start = (self.ticks / REQUEST_TICKS) as usize % sources.len();
         sources.rotate_left(start);
-        for (&peer, spaces) in sources {
-            for &id in spaces {
+        for (&peer, logs) in sources {
+            for &id in logs {
                 if self.asked.len() >= CONTENT_IN_FLIGHT {
                     return step;
                 }
-                if let Some(space) = self.spaces.get(&id) {
-                    ask_contents(
-                        &mut self.asked,
-                        self.ticks,
-                        peer,
-                        space,
-                        contents,
-                        &mut step,
-                    );
+                if let Some(log) = self.logs.get(&id) {
+                    ask_contents(&mut self.asked, self.ticks, peer, log, contents, &mut step);
                 }
             }
         }
@@ -1391,25 +1586,25 @@ impl Node {
     pub fn receive(&mut self, from: PublicKey, msg: Msg, contents: &dyn Contents) -> Step {
         let mut step = Step::default();
         match msg {
-            Msg::Have(spaces) => {
+            Msg::Have(logs) => {
                 let mut ask = Vec::new();
-                for (id, logs) in spaces {
-                    let Some(s) = self.spaces.get(&id) else {
+                for (id, lengths) in logs {
+                    let Some(s) = self.logs.get(&id) else {
                         continue;
                     };
                     if Self::may_keep(s, from) {
-                        if s.needs_base(&logs)
+                        if s.needs_base(&lengths)
                             && let Some(snapshot) = s.base()
                         {
                             step.out.push((
                                 from,
                                 Msg::Snapshot {
-                                    space: id,
+                                    log: id,
                                     snapshot: Box::new(snapshot.clone()),
                                 },
                             ));
                         }
-                        let mut entries = s.missing(&logs);
+                        let mut entries = s.missing(&lengths);
                         // And the heads at a number the peer has already. A
                         // log can have two entries with one number, when its
                         // node wrote the acts of a stale entry again on top;
@@ -1421,13 +1616,14 @@ impl Node {
                                 .into_iter()
                                 .filter_map(|h| s.entry(h))
                                 .filter(|e| {
-                                    e.header.seq < logs.get(&e.header.author).copied().unwrap_or(0)
+                                    e.header.seq
+                                        < lengths.get(&e.header.author).copied().unwrap_or(0)
                                 })
                                 .take(HEADS_MAX)
                                 .cloned(),
                         );
                         if !entries.is_empty() {
-                            step.out.push((from, Msg::Entries { space: id, entries }));
+                            step.out.push((from, Msg::Entries { log: id, entries }));
                         }
                     }
                     // The peer has entries we do not have: say what we have,
@@ -1435,12 +1631,12 @@ impl Node {
                     // they prove themselves. Entries that came and wait
                     // count as had, or two nodes would ask and send the
                     // same entries again and again.
-                    let seen = s.logs_with_waiting();
-                    if logs
+                    let seen = s.lengths_with_waiting();
+                    if lengths
                         .iter()
                         .any(|(k, n)| seen.get(k).copied().unwrap_or(0) < *n)
                     {
-                        ask.push((id, s.logs()));
+                        ask.push((id, s.lengths()));
                     }
                     self.ask_contents(from, id, contents, &mut step);
                 }
@@ -1449,14 +1645,14 @@ impl Node {
                 }
             }
             Msg::Want(id) => {
-                if let Some(s) = self.spaces.get(&id)
+                if let Some(s) = self.logs.get(&id)
                     && Self::may_keep(s, from)
                 {
                     if let Some(snapshot) = s.base() {
                         step.out.push((
                             from,
                             Msg::Snapshot {
-                                space: id,
+                                log: id,
                                 snapshot: Box::new(snapshot.clone()),
                             },
                         ));
@@ -1464,17 +1660,17 @@ impl Node {
                     step.out.push((
                         from,
                         Msg::Entries {
-                            space: id,
+                            log: id,
                             entries: s.entries(),
                         },
                     ));
                 }
             }
-            Msg::Entries { space, entries } => {
-                self.take_entries(from, space, entries, contents, &mut step);
+            Msg::Entries { log, entries } => {
+                self.take_entries(from, log, entries, contents, &mut step);
             }
-            Msg::WantEntries { space, hashes } => {
-                if let Some(s) = self.spaces.get(&space)
+            Msg::WantEntries { log, hashes } => {
+                if let Some(s) = self.logs.get(&log)
                     && Self::may_keep(s, from)
                 {
                     let entries: Vec<Entry> = hashes
@@ -1483,7 +1679,7 @@ impl Node {
                         .filter_map(|h| s.entry(*h).cloned())
                         .collect();
                     if !entries.is_empty() {
-                        step.out.push((from, Msg::Entries { space, entries }));
+                        step.out.push((from, Msg::Entries { log, entries }));
                     }
                 }
             }
@@ -1515,11 +1711,11 @@ impl Node {
                 step.out.extend(more.out);
                 step.events.extend(more.events);
             }
-            Msg::Snapshot { space, snapshot } => {
-                self.take_snapshot(from, space, *snapshot, contents, &mut step);
+            Msg::Snapshot { log, snapshot } => {
+                self.take_snapshot(from, log, *snapshot, contents, &mut step);
             }
             Msg::WantContent(hash) => {
-                let allowed = self.spaces.values().any(|s| {
+                let allowed = self.logs.values().any(|s| {
                     Self::may_keep(s, from)
                         && s.contents().iter().any(|c| {
                             c.hash == hash
@@ -1563,46 +1759,47 @@ impl Node {
     fn take_snapshot(
         &mut self,
         from: PublicKey,
-        space: Hash,
+        log: Hash,
         snapshot: Snapshot,
         contents: &dyn Contents,
         step: &mut Step,
     ) {
-        if snapshot.genesis.hash() != space {
+        if snapshot.genesis.hash() != log {
             return;
         }
-        let stale = if let Some(s) = self.spaces.get_mut(&space) {
+        let stale = if let Some(s) = self.logs.get_mut(&log) {
+            self.rings.borrow_mut().remove(&log);
             match s.adopt(snapshot, self.key.public()) {
                 Ok(stale) => stale,
                 Err(_) => return,
             }
         } else {
-            if !self.wanted.contains(&space) {
+            if !self.wanted.contains(&log) {
                 return;
             }
-            let Ok(s) = Space::from_snapshot(snapshot) else {
+            let Ok(s) = Log::from_snapshot(snapshot) else {
                 return;
             };
-            self.wanted.remove(&space);
-            self.spaces.insert(space, s);
+            self.wanted.remove(&log);
+            self.logs.insert(log, s);
             Vec::new()
         };
-        step.events.push(Event::Changed(space));
-        self.ask_contents(from, space, contents, step);
-        self.again(space, stale, step);
+        step.events.push(Event::Changed(log));
+        self.ask_contents(from, log, contents, step);
+        self.again(log, stale, step);
     }
 
     /// Remembers a source and asks it for missing content.
     fn ask_contents(
         &mut self,
         from: PublicKey,
-        space: Hash,
+        log: Hash,
         contents: &dyn Contents,
         step: &mut Step,
     ) {
-        if let Some(s) = self.spaces.get(&space) {
+        if let Some(s) = self.logs.get(&log) {
             if self.peers.contains(&from) {
-                self.sources.entry(from).or_default().insert(space);
+                self.sources.entry(from).or_default().insert(log);
             }
             ask_contents(&mut self.asked, self.ticks, from, s, contents, step);
         }
@@ -1616,13 +1813,13 @@ impl Node {
     }
 
     fn fill_from(&mut self, from: PublicKey, contents: &dyn Contents, step: &mut Step) {
-        if let Some(spaces) = self.sources.get(&from) {
-            for id in spaces {
+        if let Some(logs) = self.sources.get(&from) {
+            for id in logs {
                 if self.asked.len() >= CONTENT_IN_FLIGHT {
                     break;
                 }
-                if let Some(space) = self.spaces.get(id) {
-                    ask_contents(&mut self.asked, self.ticks, from, space, contents, step);
+                if let Some(log) = self.logs.get(id) {
+                    ask_contents(&mut self.asked, self.ticks, from, log, contents, step);
                 }
             }
         }
@@ -1631,52 +1828,52 @@ impl Node {
     fn take_entries(
         &mut self,
         from: PublicKey,
-        space: Hash,
+        log: Hash,
         mut entries: Vec<Entry>,
         contents: &dyn Contents,
         step: &mut Step,
     ) {
-        if !self.spaces.contains_key(&space) {
-            if !self.wanted.contains(&space) {
+        if !self.logs.contains_key(&log) {
+            if !self.wanted.contains(&log) {
                 return;
             }
-            let Some(pos) = entries.iter().position(|e| e.hash() == space) else {
+            let Some(pos) = entries.iter().position(|e| e.hash() == log) else {
                 // Only new entries came, maybe because we were just given
-                // access: ask for the whole space.
-                step.out.push((from, Msg::Want(space)));
+                // access: ask for the whole log.
+                step.out.push((from, Msg::Want(log)));
                 return;
             };
             let genesis = entries.remove(pos);
-            let Ok(s) = Space::from_genesis(&genesis) else {
+            let Ok(s) = Log::from_genesis(&genesis) else {
                 return;
             };
-            self.wanted.remove(&space);
-            self.spaces.insert(space, s);
-            step.events.push(Event::Changed(space));
+            self.wanted.remove(&log);
+            self.logs.insert(log, s);
+            step.events.push(Event::Changed(log));
             // Ask for anything that came before we followed.
             step.out.push((from, self.have_for(from)));
         }
-        let s = self.spaces.get_mut(&space).expect("the space is here");
+        let s = self.logs.get_mut(&log).expect("the log is here");
         let (added, _) = s.insert_batch(entries);
         // Entries that wait for entries that numbers do not bring (from a
         // log with two entries with one number): ask the peer for them by
         // hash, once each. Anyone can send an entry that waits for ever, so
-        // this asks for little and never for the whole space.
+        // this asks for little and never for the whole log.
         let lacking: BTreeSet<Hash> = s.lacking().into_iter().take(WANT_ENTRIES_MAX).collect();
-        let asked = self.asked_entries.entry((space, from)).or_default();
+        let asked = self.asked_entries.entry((log, from)).or_default();
         asked.retain(|h| lacking.contains(h));
         let hashes: Vec<Hash> = lacking.difference(asked).copied().collect();
         asked.extend(hashes.iter().copied());
         if asked.is_empty() {
-            self.asked_entries.remove(&(space, from));
+            self.asked_entries.remove(&(log, from));
         }
         if !hashes.is_empty() {
-            step.out.push((from, Msg::WantEntries { space, hashes }));
+            step.out.push((from, Msg::WantEntries { log, hashes }));
         }
         if added.is_empty() {
             return;
         }
-        step.events.push(Event::Changed(space));
+        step.events.push(Event::Changed(log));
         let new: Vec<Entry> = added
             .into_iter()
             .filter_map(|hash| s.entry(hash).cloned())
@@ -1684,13 +1881,13 @@ impl Node {
         if let Some(t) = new.iter().map(|e| e.header.time).max() {
             self.time = self.time.max(t);
         }
-        self.ask_contents(from, space, contents, step);
-        self.send_on(space, &new, Some(from), step);
+        self.ask_contents(from, log, contents, step);
+        self.send_on(log, &new, Some(from), step);
         self.vouch_peers(step);
         if !self.revocations.is_empty() {
             self.unvouch_all(step);
         }
-        self.again(space, Vec::new(), step);
+        self.again(log, Vec::new(), step);
     }
 }
 
@@ -1698,11 +1895,11 @@ fn ask_contents(
     asked: &mut BTreeMap<Hash, Request>,
     ticks: u64,
     from: PublicKey,
-    space: &Space,
+    log: &Log,
     contents: &dyn Contents,
     step: &mut Step,
 ) {
-    for content in space.contents() {
+    for content in log.contents() {
         if asked.len() >= CONTENT_IN_FLIGHT {
             break;
         }

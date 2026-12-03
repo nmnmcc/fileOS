@@ -5,13 +5,24 @@
 use fileos_core::{Bytes, Hash, PublicKey};
 use serde::Serialize;
 
-use super::{Given, Id, Principal, Sealed, Version, Wrapped};
+use super::{FileKind, Given, Id, Principal, Sealed, Version, Wrapped};
 
-/// The state that a checkpoint signs: the newest versions of every file,
-/// the grants in place, and the last entry of each log.
+/// The state that a checkpoint signs: the newest versions of every file and
+/// dir, the links between them, the grants in place, and the last entry of
+/// each author.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, serde::Deserialize)]
 pub struct Summary {
-    pub files: Vec<(Id, Vec<Version>)>,
+    /// Every file and dir that is kept, with its kind and newest versions.
+    pub files: Vec<(Id, FileKind, Vec<Version>)>,
+    /// Every live place: (the act that made it, the dir, the child).
+    /// Places with no effect by the tree rule are here too.
+    pub links: Vec<(Id, Id, Id)>,
+    /// Every live reference: (the act that made it, the dir, the child).
+    pub refs: Vec<(Id, Id, Id)>,
+    /// For each file and dir that was taken out of a dir, the time of the
+    /// latest entry that did it: when it is in the trash, it went there
+    /// then.
+    pub unlinked: Vec<(Id, u64)>,
     pub grants: Vec<Given>,
     /// Every group, with its owner.
     pub groups: Vec<(Id, Principal)>,
@@ -28,8 +39,13 @@ pub struct Summary {
     /// need. Keys that nothing needs are left out, so content that is gone
     /// cannot be opened again (crypto-shredding).
     pub sealed: Vec<Sealed>,
-    /// The data keys of files, wrapped again under the newest epochs.
-    pub rewrap: Vec<(Id, Wrapped)>,
+    /// Keys of files and dirs wrapped under the keys of dirs, in the newest
+    /// epochs.
+    pub wraps: Vec<(Id, Wrapped)>,
+    /// The key commitments that the `Create` of a dir or the start of an
+    /// epoch made, in the newest epochs: (the file or dir, the epoch, the
+    /// commitment).
+    pub commits: Vec<(Id, Hash, Hash)>,
     /// The newest recipient key of each device, with the time it was made.
     pub recipients: Vec<(PublicKey, Bytes, u64)>,
 }

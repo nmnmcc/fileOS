@@ -5,8 +5,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use fileos_dir::{Permission, Resource};
 use fileos_sim::world::World;
-use fileos_space::{Permission, Resource};
 
 fn main() {
     for count in [100, 1000, 5000] {
@@ -20,7 +20,7 @@ fn main() {
                 space,
                 reader,
                 &[Permission::FilesRead],
-                Resource::Prefix(String::new()),
+                Resource::Node(World::top(space)),
             )
             .unwrap();
 
@@ -37,8 +37,8 @@ fn main() {
         world.follow(reader, space);
         let sync = start.elapsed();
         assert_eq!(
-            world.space(writer, space).unwrap().digest(),
-            world.space(reader, space).unwrap().digest()
+            world.log(writer, space).unwrap().digest(),
+            world.log(reader, space).unwrap().digest()
         );
 
         let start = Instant::now();

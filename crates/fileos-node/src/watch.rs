@@ -17,12 +17,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fileos_core::{Error, Hash};
+use fileos_dir::Permission;
+use fileos_dir::work::{self, Kind as EventKind};
 use fileos_runtime::watch::{Change, Include, MAX_BODY, Since, WATCH_PATH, encode};
 use fileos_runtime::{ChangeKind, FsError, Meta, Watch};
-use fileos_space::Permission;
-use fileos_space::work::{self, Kind as EventKind};
 
 use super::{Inner, Node, Shared, ViewMount, grant_text, lock, newest_version};
+use crate::space::Spaces as _;
 
 /// How long to wait before the same changes come again, after the app
 /// failed.
@@ -368,13 +369,11 @@ impl Inner {
                 {
                     continue;
                 }
-                let ready = v
-                    .content
-                    .is_none_or(|c| fileos_space::content::complete(&c, &self.store));
+                let ready = fileos_dir::content::complete(&v.content, &self.store);
                 for path in paths_in(&views, data, space, &v.name) {
                     if any.wants(&path, ChangeKind::Made) {
                         let meta = Meta {
-                            size: v.content.map_or(0, |c| c.size),
+                            size: v.content.size,
                             version: grant_text(v.id),
                             author: v.author.to_string(),
                             time: v.time,

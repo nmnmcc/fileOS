@@ -4,7 +4,7 @@ description: How data is kept and synced with no ordering node, how conflicts ar
 ---
 
 :::note[Status: built in part]
-Most of this page is built, in `fileos-space`, and the node runs on it: the
+Most of this page is built, in `fileos-dir`, and the node runs on it: the
 data model, conflicts, strong removal, content in chunks, checkpoints,
 retention and [encryption](#encryption). Not built yet: checks on writes,
 bookmarks, the authority path, budgets and CRDT files.
@@ -45,25 +45,33 @@ This is close to the format of [p2panda](https://p2panda.org): Ed25519,
 BLAKE3, CBOR, one log for each author, and headers apart from bodies. We take
 its format as our model.
 
-### A space is a flat key space
+### A space is a tree of dirs
 
-Inside a space, data is a **flat set of keys**, as in S3, not a tree of
-directory nodes:
+Inside a space, files are kept **flat, by ID**, and a **tree of dirs** is on
+top of them. The plan for this tree is in [Files and dirs](../dirs/).
 
-- A key is a path such as `/photos/2026/a.jpg`. A "directory" is only a prefix
-  that keys have in common. Listing a directory is a search by prefix.
-- There is no move operation. A rename makes a new key and deletes the old
-  one. This is cheap: the content is chunks named by their hash, so no data is
-  copied.
-- An empty directory is a marker key, if one is needed.
-- Keys are UTF-8 in NFC form, with `/` between parts. They are case-sensitive.
-  `.` and `..` are not allowed, and keys have a size limit.
+- A **dir** is a file of kind dir. Its children are the files and dirs that
+  are linked into it, by `Create`, `Link` and `Unlink` acts. A dir's children
+  are an add-wins set: a link made at the same time as an unlink of it stays.
+- A **name** is one part, such as `a.jpg`. A path such as `/photos/2026/a.jpg`
+  is a walk from the top dir of the space, one part at a time.
+- A **move** is an `Unlink` from the old dir and a `Link` into the new dir, in
+  one entry. The file keeps its ID, and no data is copied.
+- **A file or dir has one place: its parent dir.** Any other link is a
+  reference by ID, as a symlink is: it gives no rights and carries no key. A
+  file or dir with no live place is in the trash.
+- Names are case-sensitive. They are not empty, not `.` or `..`, have no `/`
+  or NUL in them, and are at most 255 bytes. (NFC form is not checked yet.)
 
-Why not a tree: when directories can move, a concurrent move can make a cycle (A
-into B while B goes into A), and every node must agree where a node was at
-the time of each write and each grant. That is very hard to get right, and
-it changes access without anyone asking. With a flat key space, access goes
-with the path, and a path is never changed by another operation.
+Moves at the same time are the hard part of a tree: two moves can make a cycle
+(A into B while B goes into A), or put one dir in two places. Every node uses
+one fixed rule for this: the live places of files and dirs are taken in the
+order of their act IDs, and a place takes effect only when the child has no
+parent yet and the place makes no cycle. A dir whose places all lose goes
+into the top dir. The
+rule uses no clock, so every node gets the same tree. A write and a grant are
+checked against the tree **in their causal past**, so a move made later does
+not make an old write not valid.
 
 People still see a tree, made by views: a holder mounts the grants it has at
 names it picks. A space is the large unit of sync, owners and keys, like an S3
@@ -84,12 +92,12 @@ bucket, and it changes seldom.
 
 ## Access: grants, with strong removal
 
-### Grants of exact permissions on prefixes or files
+### Grants of exact permissions on files and dirs
 
 Access is a **grant** of exact permissions (such as `files.read` or
-`access.give`) on a prefix of names in a space (an "area", as in
-[Willow's Meadowcap](https://willowprotocol.org/specs/meadowcap/index.html))
-or on one file by its ID, to an app, a person, a device or a group. A grant can be given on to others, but only
+`access.give`) on one file, or on one dir and everything under it in the tree
+of its space, by ID, to an app, a person, a device or a group. A grant on a
+dir goes with the dir when it moves. A grant can be given on to others, but only
 made smaller. Every node can check a write with no network. There is no
 authorization engine: rules are made by apps that manage files. The whole
 model (content, files, spaces, principals, grants, views and events) is in
@@ -163,7 +171,8 @@ settled by a fixed rule. These still happen:
   letters of the two writes. Newer ones such as
   [Fugue](https://arxiv.org/abs/2305.00583) keep this very small.
 - **Moves.** Concurrent moves in a list can make two copies, and in a tree they
-  can make a cycle. (A reason for flat keys.)
+  can make a cycle. (fileOS settles this with a fixed rule: see
+  [A space is a tree of dirs](#a-space-is-a-tree-of-dirs).)
 - **A delete at the same time as an edit.** Most often the delete wins, and the
   edit is lost.
 - **Rules about meaning** (unique names, two bookings, below zero). A CRDT
@@ -235,8 +244,10 @@ versions. The default:
 - the last 30 days: one version each day;
 - older: one version each week, with a limit.
 
-It is a policy for each space. Deleted files go to a bin that empties after
-a time.
+It is a policy for each space. A file or dir with no live place is in the
+trash. The time it went there is the time of the latest `Unlink` of it, or of
+a dir above it. At a checkpoint, what has been in the trash longer than the
+retention (`deleted_days`) is dropped. The top dir is never dropped.
 
 ### Chunks named by content
 
@@ -250,7 +261,7 @@ the size of the file.
 ### Checkpoints: smaller logs and final history
 
 The owner of a space (at the end of its chain of owners), or a principal
-with `space.checkpoint`, signs a **checkpoint** from time to time (a policy:
+with `data.checkpoint` on its top dir, signs a **checkpoint** from time to time (a policy:
 for example once a day, when a device of the owner is online). When nobody who
 may sign is online for a long time, checkpoints wait, and so does compaction:
 data is right, it only takes more space for a time. A checkpoint says:
@@ -301,34 +312,40 @@ we keep it there:
 | Moving over the network   | libp2p's Noise already gives it                                                                              |
 | "Burn after reading" chat | A double ratchet for that conversation, if the person wants it (new devices then cannot read older messages) |
 
-### Keys that follow prefixes
+### Keys that follow dirs
 
-A grant can be on a prefix deep in a space, or on one file. A read grant
-must give the keys of that part only. So keys follow the prefixes of names, in
-the way of Cryptree (Grolimund and others) and Tahoe-LAFS:
+A grant can be on a dir deep in a space, or on one file. A read grant must
+give the keys of that part only. So keys follow the tree of dirs, in the way
+of Cryptree (Grolimund and others) and Tahoe-LAFS:
 
-1. **Each chunk is encrypted with a random data key.** Data keys are kept
-   encrypted with the key of the prefix that the file is under (key
-   wrapping).
-2. **The key of a prefix is worked out from the key of the prefix above it**,
-   by a one-way function. Whoever has the key of `2026/` in space `S1` can work
-   out the keys of everything under it, but not the key of the whole space or
-   of `private/`.
+1. **Each chunk is encrypted with a random data key.** A file's data key is
+   kept encrypted with the key of its parent dir (key wrapping). References
+   carry no key.
+2. **In each epoch, every dir has its own random key**, wrapped under the key
+   of its parent dir. The key of the top dir is the root key of the epoch.
+   Whoever has the key of `2026/` in space `S1` can open the keys of
+   everything under it, but not the key of the whole space or of `private/`.
 3. **A read grant gives the key of what it is on.** Mom, with a grant on
    `2026/`, gets the key of `2026/`; an app with a grant on one file gets the
    data key of that file only.
-4. **When a device loses access** (a take-back, a device taken away from an
+4. **A move wraps one key again.** Moving a dir wraps only its own key under
+   its new parent's key, whatever its size. Moving a file wraps its data key
+   under the new dir. When a move at the same time as a new epoch leaves a
+   key only under the dir it left, a node wraps it again under the dir it is
+   in now, in a `Keys` act with no epoch (this needs `files.change` on it). When a dir has no key in the
+   newest epoch, the node starts a new epoch.
+5. **When a device loses access** (a take-back, a device taken away from an
    identity, a new signing key, a member taken out of a group), the space
-   gets a new **epoch**: a new
-   random root key, from which all prefix keys come. The data keys of the
-   files that are there now are wrapped again under it (the data is not
-   encrypted again), and a new version of a file gets a new data key. The
-   new keys go to everyone who still has a read grant: this is
-   post-compromise security. Today the whole space changes epoch; changing
-   only the part that the grant reached can come later.
-5. **Delete means destroy the key** (crypto-shredding). A checkpoint keeps
+   gets a new **epoch**: every dir gets a new random key, from the top dir
+   down (dirs in the trash go under the top dir), and the data key of each
+   file is wrapped again under its parent dir (the data is not encrypted
+   again). A new version of a file gets a new data key. The new keys go to
+   everyone who still has a read grant: this is post-compromise security.
+   Today the whole space changes epoch; changing only the part that the
+   grant reached can come later.
+6. **Delete means destroy the key** (crypto-shredding). A checkpoint keeps
    only the sealed keys that the files it keeps still need. When a file is
-   deleted and the bin empties, or an old version leaves the retention
+   dropped from the trash, or an old version leaves the retention
    policy, its data key and the keys of old epochs that nothing uses are
    dropped with it. Copies of the ciphertext on friends' nodes and in backups
    are then only bytes. We cannot make a friend's node delete your data;
@@ -365,7 +382,7 @@ on it.
   only the one before it, so older secrets are destroyed. Other nodes seal
   the keys again to the new one.
 - **Each epoch lasts at most 30 days** (a policy), the time deleted files
-  stay in the bin. So keys of deleted data, and keys sealed to old
+  stay in the trash. So keys of deleted data, and keys sealed to old
   recipient keys, stop being of use: a deleted file cannot be opened
   anywhere, even from copies, about 60 days at most after it was deleted.
 

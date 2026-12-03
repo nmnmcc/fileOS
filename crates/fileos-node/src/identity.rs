@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
+use fileos_dir::{Act, Id, Principal};
 use fileos_id::{Link, NodeCert, Op as DidOp, Service, State};
-use fileos_space::{Act, Id, Principal, Space};
 
 use super::{APP_SEED, Changed, Inner, MOUNTS, Node, READ, clean};
+use crate::space::{Space, Spaces as _};
 
 /// Where the identity space is mounted in the home space.
 pub const IDENTITY_AT: &str = "/identity";
@@ -625,9 +626,12 @@ impl Inner {
                         new,
                         vec![Act::Give {
                             to: Principal::Key(node),
-                            effect: fileos_space::Effect::Allow,
+                            effect: fileos_dir::Effect::Allow,
                             permissions: READ.to_vec(),
-                            on: fileos_space::Resource::Prefix(String::new()),
+                            on: fileos_dir::Resource::Node(Id {
+                                entry: new,
+                                index: 0,
+                            }),
                         }],
                         changed,
                     )?;
@@ -649,7 +653,7 @@ impl Inner {
             // The nodes that still read the old space learn of the move there,
             // when this node held the old key. Others learn of it from peers.
             if let Some(old) = &old_signing
-                && self.node.space(space).map(Space::owner) == Some(Principal::Key(old.public()))
+                && self.node.space(space).map(|s| s.owner()) == Some(Principal::Key(old.public()))
             {
                 let name = fileos_id::op_path(&op);
                 let _ = self.put_name(

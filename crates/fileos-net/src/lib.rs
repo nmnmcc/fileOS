@@ -4,7 +4,7 @@
 //!
 //! It carries [`Msg`] values between nodes, for sync, and work requests
 //! ([`work::Request`]) between the nodes of a person, with an answer. It
-//! does not know what they mean: [`fileos_space::Node`] and the node do. The node key is the libp2p identity, so
+//! does not know what they mean: [`fileos_dir::Node`] and the node do. The node key is the libp2p identity, so
 //! a [`PublicKey`] and a `PeerId` name the same node.
 //!
 //! In use: TCP, Noise, Yamux, Identify, Ping, mDNS on the home
@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
+use fileos_dir::Msg;
+use fileos_dir::work;
 use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse};
-use fileos_space::Msg;
-use fileos_space::work;
 use libp2p::futures::StreamExt as _;
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;

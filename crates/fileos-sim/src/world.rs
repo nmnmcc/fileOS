@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A deterministic simulation of fileOS nodes ([`fileos_space`]).
+//! A deterministic simulation of fileOS nodes ([`fileos_dir`]).
 //!
 //! Each node is a [`Node`] with its content in memory. Messages go through
 //! one queue, in order, and only between nodes that are connected. A message
@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
-use fileos_space::crypto::Wrapped;
-use fileos_space::{
-    Act, Content, Contents, Effect, Event, File, Id, Msg, Node, Permission, Principal, Resource,
-    Retention, Space, Step,
+use fileos_dir::crypto::{For, Wrapped};
+use fileos_dir::{
+    Act, Content, Contents, Effect, Event, File, FileKind, Id, Log, Msg, Node, Permission,
+    Principal, Resource, Retention, Step,
 };
 
 /// Content in memory.
@@ -248,25 +248,155 @@ impl World {
         })
     }
 
-    /// Makes a file. Gives back its ID.
+    /// Makes a file at `path`, with the dirs on the way that are not there
+    /// (as `mkdir -p`). Gives back its ID.
     ///
     /// # Errors
     ///
     /// When the node may not make it.
-    pub fn put(&mut self, node: usize, space: Hash, name: &str, bytes: &[u8]) -> Result<Id, Error> {
-        let (content, key) = self.keep(node, space, name, None, bytes)?;
+    pub fn put(&mut self, node: usize, space: Hash, path: &str, bytes: &[u8]) -> Result<Id, Error> {
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((dir, name)) => (self.mkdir(node, space, dir)?, name),
+            None => (Self::top(space), path),
+        };
+        self.put_in(node, space, dir, name, bytes)
+    }
+
+    /// Makes a file named `name` in the dir `dir`. Gives back its ID.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not make it.
+    pub fn put_in(
+        &mut self,
+        node: usize,
+        space: Hash,
+        dir: Id,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Id, Error> {
+        let (content, mut keys) = self.keep(node, space, &[dir], None, bytes)?;
         self.write(
             node,
             space,
             vec![Act::Create {
+                kind: FileKind::File,
+                dir,
                 name: name.into(),
                 content,
-                key,
+                key: keys.pop(),
             }],
         )
     }
 
-    /// Changes a file: a new version after the newest ones here.
+    /// The top dir of a log.
+    pub fn top(space: Hash) -> Id {
+        Id {
+            entry: space,
+            index: 0,
+        }
+    }
+
+    /// The dir at `path`, made with the dirs above it when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not make it.
+    pub fn mkdir(&mut self, node: usize, space: Hash, path: &str) -> Result<Id, Error> {
+        let mut dir = Self::top(space);
+        let mut at = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            let found = self
+                .log(node, space)
+                .and_then(|s| s.lookup(&at).into_iter().find(File::is_dir));
+            if let Some(found) = found {
+                dir = found.id;
+                continue;
+            }
+            let me = self.nodes[node].node.me();
+            let key = self.nodes[node].node.new_dir_key(space, dir, me)?;
+            dir = self.write(
+                node,
+                space,
+                vec![Act::Create {
+                    kind: FileKind::Dir,
+                    dir,
+                    name: part.into(),
+                    content: Content::empty(),
+                    key,
+                }],
+            )?;
+        }
+        Ok(dir)
+    }
+
+    /// Moves `child` from every place it has on the node into `to`, in one
+    /// entry.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not move it.
+    pub fn mv(&mut self, node: usize, space: Hash, child: Id, to: Id) -> Result<Id, Error> {
+        let from = self.in_dirs(node, space, child);
+        let key = self.nodes[node].node.link_key(space, child, to)?;
+        let mut acts: Vec<Act> = from
+            .into_iter()
+            .map(|dir| Act::Unlink { dir, child })
+            .collect();
+        acts.push(Act::Link {
+            dir: to,
+            child,
+            log: None,
+            place: true,
+            key,
+        });
+        self.write(node, space, acts)
+    }
+
+    /// The dirs where `child` has a live place on the node, also places
+    /// with no effect.
+    fn in_dirs(&self, node: usize, space: Hash, child: Id) -> Vec<Id> {
+        self.log(node, space)
+            .map(|s| s.linked_in(child))
+            .unwrap_or_default()
+    }
+
+    /// Puts a reference to `child` into `dir`: it shows there, and gives
+    /// no rights and no key.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn link(&mut self, node: usize, space: Hash, child: Id, dir: Id) -> Result<Id, Error> {
+        self.write(
+            node,
+            space,
+            vec![Act::Link {
+                dir,
+                child,
+                log: None,
+                place: false,
+                key: None,
+            }],
+        )
+    }
+
+    /// Takes `child` out of `dir`.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn unlink(&mut self, node: usize, space: Hash, child: Id, dir: Id) -> Result<Id, Error> {
+        self.write(node, space, vec![Act::Unlink { dir, child }])
+    }
+
+    /// Changes a file: a new version after the newest ones here, with the
+    /// name `name` (one part) in the same dirs. With no bytes, takes the
+    /// file out of its dir (to the trash).
     ///
     /// # Errors
     ///
@@ -279,32 +409,44 @@ impl World {
         name: &str,
         bytes: Option<&[u8]>,
     ) -> Result<Id, Error> {
-        let parents = self
-            .space(node, space)
-            .and_then(|s| s.file(file))
+        let s = self
+            .log(node, space)
+            .ok_or_else(|| Error::invalid("no such space".into()))?;
+        let parents = s
+            .file(file)
             .ok_or_else(|| Error::invalid("no such file".into()))?
             .versions
             .iter()
             .map(|v| v.id)
             .collect();
-        let (content, key) = match bytes {
-            Some(b) => {
-                let (c, k) = self.keep(node, space, name, Some(file), b)?;
-                (Some(c), k)
-            }
-            None => (None, None),
+        let dirs = s.dirs_of(file);
+        let Some(bytes) = bytes else {
+            // Out of every place, also places that lost.
+            let acts = s
+                .linked_in(file)
+                .into_iter()
+                .map(|dir| Act::Unlink { dir, child: file })
+                .collect();
+            return self.write(node, space, acts);
         };
-        self.write(
-            node,
-            space,
-            vec![Act::Change {
-                file,
-                parents,
-                name: name.into(),
-                content,
-                key,
-            }],
-        )
+        let (content, keys) = self.keep(node, space, &dirs, Some(file), bytes)?;
+        let mut keys = keys.into_iter();
+        let mut acts = vec![Act::Change {
+            file,
+            parents,
+            name: name.into(),
+            content,
+            key: keys.next(),
+        }];
+        let rewrap: Vec<(Id, Wrapped)> = keys.map(|w| (file, w)).collect();
+        if !rewrap.is_empty() {
+            acts.push(Act::Keys {
+                epoch: None,
+                sealed: Vec::new(),
+                rewrap,
+            });
+        }
+        self.write(node, space, acts)
     }
 
     /// Gives `to` the permissions on `on`. Gives back the ID of the grant.
@@ -376,36 +518,53 @@ impl World {
         &mut self,
         node: usize,
         space: Hash,
-        name: &str,
+        dirs: &[Id],
         file: Option<Id>,
         bytes: &[u8],
-    ) -> Result<(Content, Option<Wrapped>), Error> {
+    ) -> Result<(Content, Vec<Wrapped>), Error> {
         let n = &mut self.nodes[node];
-        let (content, key, pieces) = n.node.seal(space, name, file, bytes)?;
+        let to = file.map_or_else(|| For::New(n.node.me()), For::Node);
+        let (content, keys, pieces) = n.node.seal(space, dirs, to, bytes)?;
         n.contents.0.extend(pieces);
-        Ok((content, key))
+        Ok((content, keys))
     }
 
-    pub fn space(&self, node: usize, id: Hash) -> Option<&Space> {
-        self.nodes[node].node.space(id)
+    pub fn log(&self, node: usize, id: Hash) -> Option<&Log> {
+        self.nodes[node].node.log(id)
     }
 
-    /// The files with `name` on a node.
-    pub fn find(&self, node: usize, space: Hash, name: &str) -> Vec<File> {
-        self.space(node, space)
-            .map(|s| s.find(name))
+    /// The files (not dirs) at `path` on a node.
+    pub fn find(&self, node: usize, space: Hash, path: &str) -> Vec<File> {
+        self.log(node, space)
+            .map(|s| s.lookup(path))
             .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !f.is_dir())
+            .collect()
     }
 
-    /// The content of every newest version of the file with `name`, as this
+    /// The content of every newest version of the files at `path`, as this
     /// node has it.
-    pub fn read(&mut self, node: usize, space: Hash, name: &str) -> Vec<Vec<u8>> {
-        let files = self.find(node, space, name);
+    pub fn read(&mut self, node: usize, space: Hash, path: &str) -> Vec<Vec<u8>> {
+        let files = self.find(node, space, path);
         let n = &mut self.nodes[node];
         files
             .into_iter()
             .flat_map(|f| f.versions.into_iter().map(move |v| (f.id, v)))
             .filter_map(|(id, v)| n.node.open(space, id, &v, &n.contents))
+            .collect()
+    }
+
+    /// The content of the newest versions of the file `file`, as this node
+    /// has it.
+    pub fn read_id(&mut self, node: usize, space: Hash, file: Id) -> Vec<Vec<u8>> {
+        let Some(f) = self.log(node, space).and_then(|s| s.file(file)) else {
+            return Vec::new();
+        };
+        let n = &mut self.nodes[node];
+        f.versions
+            .into_iter()
+            .filter_map(|v| n.node.open(space, file, &v, &n.contents))
             .collect()
     }
 
@@ -450,3 +609,6 @@ mod work_tests;
 
 #[cfg(test)]
 mod state_tests;
+
+#[cfg(test)]
+mod dir_tests;

@@ -11,7 +11,7 @@ publish.workspace = true
 
 [dependencies]
 fileos-core.workspace = true
-fileos-space.workspace = true
+fileos-dir.workspace = true
 getrandom.workspace = true
 
 tempfile.workspace = true

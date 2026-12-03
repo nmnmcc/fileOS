@@ -87,11 +87,16 @@ Its ID is the hash of its first entry, so it proves itself.
   **causal graph**. There is no ordering node: every node writes at any
   time, also offline, and every node with the same entries gets the same
   state, in any order.
-- Inside, a space is a **flat set of names**, as S3 is. A "directory" is only
-  a prefix. Names never move by themselves, so access by prefix never changes
-  without someone asking.
+- Inside, a space is a **tree of dirs**, from its top dir. A dir is a file
+  of kind dir; its children are the files and dirs linked into it. A file or
+  dir has one place, its parent. Any other link is a reference by ID, like a
+  symlink, and gives no rights. When two moves at the same time
+  would make a cycle, every node settles them with the same fixed rule. The
+  node and the command line still use paths in a space, walked from the top
+  dir.
 - A **file** has a fixed ID: the place of the act that made it. A rename is a
-  new version, and keeps the ID. When two devices change a file at the same
+  new version, and a move is an `Unlink` and a `Link` in one entry; both keep
+  the ID. When two devices change a file at the same
   time, both versions are kept, side by side.
 - **Content** is cut into chunks at points that the content picks, and each
   chunk is named by its hash. A new version keeps the chunks that did not
@@ -102,8 +107,9 @@ Details: [Data](../data/).
 ### Grants
 
 Access is a **grant**: allow or deny, exact permissions (`files.read`,
-`access.give`, `data.keep`, …), on a prefix of names or on one file by its
-ID, to a key or a group. A grant is given on only the same or smaller.
+`access.give`, `data.keep`, …), on one file, or on one dir and everything
+under it, by ID, to a key or a group. A grant on a dir goes with the dir when
+it moves. A grant is given on only the same or smaller.
 Taking one back takes back what was given on from it. A deny wins.
 
 With no ordering node, a take-back and a write can happen at the same time.
@@ -118,7 +124,7 @@ Details: [The model](../access/).
 
 ### Checkpoints
 
-The owner of a space, or a principal with `space.checkpoint`, signs a
+The owner of a space, or a principal with `data.checkpoint`, signs a
 **checkpoint**: the hash of the state in its past. Then:
 
 - at an owner-signed checkpoint, a node can **compact**. It keeps the state
@@ -126,7 +132,7 @@ The owner of a space, or a principal with `space.checkpoint`, signs a
 - a new node can start from an owner-signed **snapshot**. It needs the log
   to check the right to sign a checkpoint made with a grant;
 - old versions get **thinner with age**, as the retention in the checkpoint
-  says, and deleted files go after a time;
+  says, and files in the trash (with no link to them) go after a time;
 - changes made offline at the same time as a checkpoint are **written again
   on top** by the author's node, and the person is told.
 
@@ -269,7 +275,7 @@ crates/
   fileos-runtime    the app runtime (wasmtime): .app files and apps
   fileos-net        libp2p
   fileos-store      disk: the node key, logs and bases of spaces, content
-  fileos-space      spaces: logs, files, grants, checkpoints, sync (sans-IO, portable)
+  fileos-dir        logs (spaces): files and dirs, grants, keys, checkpoints, sync (sans-IO, portable)
   fileos-id         identities: did:fileos, node certificates, links (portable)
   fileos-core       hashes, keys, signatures, CBOR (portable)
   fileos-sim        a simulation of many nodes, for tests
@@ -283,34 +289,35 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 ## What is built
 
-| Part                                                              | Built                                        |
-| ----------------------------------------------------------------- | -------------------------------------------- |
-| Signed logs in a causal graph, with no ordering node              | Yes (`fileos-space`, tested in `fileos-sim`) |
-| Files with fixed IDs, versions side by side, content in chunks    | Yes                                          |
-| Grants: permissions, prefixes and files, give on, take back, deny | Yes                                          |
-| Strong removal                                                    | Yes                                          |
-| The state made step by step for new entries on top                | Yes (`fileos-space`, tested in `fileos-sim`) |
-| Groups, owned by keys or by groups                                | Yes                                          |
-| Checkpoints, compaction, snapshots, retention                     | Yes                                          |
-| The node, store, network and gateway                              | Yes                                          |
-| Identities: `did:fileos`, node certificates, an identity space    | Yes                                          |
-| Apps over `wasi:http`, with the photos and chat apps              | Yes                                          |
-| Encryption: keys that follow prefixes, HPKE, crypto-shredding     | Yes                                          |
-| People as principals (an identity acts for its devices)           | Yes                                          |
-| Views for apps, private app data, grants given at run time        | Yes                                          |
-| The picker, sharing between apps                                  | Yes                                          |
-| Apps as workers: a new instance for each event                    | Yes                                          |
-| Schedules: a request from the kernel to the app                   | Yes                                          |
-| Watch options: recursive, kinds, filter, include, batch, since    | Yes                                          |
-| Apps that belong to the identity, the same on every node          | Yes                                          |
-| Apps of a node move to the identity when it joins                 | Yes                                          |
-| Two mounts at one name: settled the same way on every node        | Yes                                          |
-| Lists of nodes for each event, with fallback and heartbeats       | Yes (`fileos-space`, tested in `fileos-sim`) |
-| Requests sent on to another node; addresses `<app>.localhost`     | Yes                                          |
-| `wasi:filesystem` for apps (`std::fs` works)                      | Yes                                          |
-| Sign-in for people (OAuth with PKCE and DPoP)                     | Yes                                          |
-| Signed URLs (URI Signing, RFC 9246)                               | Yes                                          |
-| The kernel as an OpenID Provider (ID tokens, Discovery, JWKS)     | Yes (`EdDSA` only)                           |
+| Part                                                             | Built                                      |
+| ---------------------------------------------------------------- | ------------------------------------------ |
+| Signed logs in a causal graph, with no ordering node             | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Files with fixed IDs, versions side by side, content in chunks   | Yes                                        |
+| Files and dirs with IDs: moves, links, the trash, one tree       | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Grants: permissions, on files and dirs, give on, take back, deny | Yes                                        |
+| Strong removal                                                   | Yes                                        |
+| The state made step by step for new entries on top               | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Groups, owned by keys or by groups                               | Yes                                        |
+| Checkpoints, compaction, snapshots, retention                    | Yes                                        |
+| The node, store, network and gateway                             | Yes                                        |
+| Identities: `did:fileos`, node certificates, an identity space   | Yes                                        |
+| Apps over `wasi:http`, with the photos and chat apps             | Yes                                        |
+| Encryption: keys that follow dirs, HPKE, crypto-shredding        | Yes                                        |
+| People as principals (an identity acts for its devices)          | Yes                                        |
+| Views for apps, private app data, grants given at run time       | Yes                                        |
+| The picker, sharing between apps                                 | Yes                                        |
+| Apps as workers: a new instance for each event                   | Yes                                        |
+| Schedules: a request from the kernel to the app                  | Yes                                        |
+| Watch options: recursive, kinds, filter, include, batch, since   | Yes                                        |
+| Apps that belong to the identity, the same on every node         | Yes                                        |
+| Apps of a node move to the identity when it joins                | Yes                                        |
+| Two mounts at one name: settled the same way on every node       | Yes                                        |
+| Lists of nodes for each event, with fallback and heartbeats      | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Requests sent on to another node; addresses `<app>.localhost`    | Yes                                        |
+| `wasi:filesystem` for apps (`std::fs` works)                     | Yes                                        |
+| Sign-in for people (OAuth with PKCE and DPoP)                    | Yes                                        |
+| Signed URLs (URI Signing, RFC 9246)                              | Yes                                        |
+| The kernel as an OpenID Provider (ID tokens, Discovery, JWKS)    | Yes (`EdDSA` only)                         |
 
 ## Costs and open questions
 
@@ -326,7 +333,7 @@ Dependencies go down only. Apps depend only on `fileos-app`.
    wrote what are in the open, because every node checks every entry. Each
    device gets keys with a recipient key that it changes every 30 days (see
    [Data](../data/)).
-3. **Reading part of a space** (one prefix or one file) is not yet sent to
+3. **Reading part of a space** (one dir or one file) is not yet sent to
    other nodes: a node keeps a whole space or none.
 4. **Asking for content** looks over all the content of a space each time
    content comes, so the first sync of a large space is slow (5000 files:

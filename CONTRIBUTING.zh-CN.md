@@ -86,7 +86,7 @@ direnv allow
 - Linux 上使用 `lld` 或 `mold` 链接器。新版 Rust 在 x86_64 Linux 上已默认使用 `lld`。
 - 给 rust-analyzer 单独的 target 目录（`"rust-analyzer.cargo.targetDir": true`），避免阻塞命令行编译。
 
-运行 `cargo bench -p fileos-sim --features test-util --bench sync`，可以在固定的模拟环境中测量写入、同步和读取文件的用时。比较结果时使用同一台机器和相同的构建配置。如果变慢，先分析 `fileos-space` 检查因果图的开销。
+运行 `cargo bench -p fileos-sim --features test-util --bench sync`，可以在固定的模拟环境中测量写入、同步和读取文件的用时。比较结果时使用同一台机器和相同的构建配置。如果变慢，先分析 `fileos-dir` 检查因果图的开销。
 
 ## Workspace 结构
 
@@ -98,7 +98,7 @@ crates/
   fileos-runtime    wasmtime：.app 文件和文件夹，以及 App
   fileos-net        libp2p：在节点之间传送同步消息
   fileos-store      数据目录：节点密钥、内容、空间的日志和基础、App 缓存
-  fileos-space      空间：签名日志、文件、授权、检查点与同步（sans-IO，可移植）
+  fileos-dir        文件和目录：签名日志、目录树、授权、密钥、检查点与同步（sans-IO，可移植）
   fileos-auth       登录：通行密钥、令牌与 DPoP
   fileos-id         身份：did:fileos、节点证书、身份链接（可移植）
   fileos-core       格式：CBOR、ed25519、BLAKE3（依赖图最底层，可移植）

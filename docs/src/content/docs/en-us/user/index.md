@@ -79,8 +79,9 @@ What you can give:
 | `relay`      | Keep a copy only (for a backup node)        |
 
 You can also give exact permissions, such as `files.read,files.create`. A
-grant on a path that is a file follows that file when it is renamed; a grant
-on a directory is on every name under it.
+grant on a path that is a file follows that file when it is renamed or moved;
+a grant on a directory is on the directory and everything under it, and goes
+with it when it moves.
 
 To share with a person and all their devices, give the access to their
 identity in place of a node key:
