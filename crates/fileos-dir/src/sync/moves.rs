@@ -412,13 +412,34 @@ impl Node {
                 self.adopt_again(from, key, *at, acts, step);
                 true
             }
-            Unsettled::Carry { to, time: at, acts, node, .. } => {
-                let Some(to) = self.end_of(*to) else {
+            Unsettled::Carry {
+                to,
+                time: at,
+                acts,
+                node,
+                moved,
+                ..
+            } => {
+                let Some(end) = self.end_of(*to) else {
                     let more = self.follow(*to);
                     step.out.extend(more.out);
                     return false;
                 };
-                self.carry(from, to, *node, key, *at, acts, step)
+                // Wait for what moved to be there: the `Adopt` of this
+                // move, or the top dir of the log it went on in.
+                let t = &self.logs[&end];
+                let whole = self.logs.get(&from).is_some_and(|s| s.top() == *node);
+                let there = if end == from {
+                    true
+                } else if end == *to && !whole {
+                    t.adopted(*moved)
+                } else {
+                    t.file(t.top()).is_some()
+                };
+                if !there {
+                    return false;
+                }
+                self.carry(from, end, *node, key, *at, acts, step)
             }
         }
     }
@@ -488,6 +509,8 @@ impl Node {
                 if let Ok(more) = self.write_inner(to, key, time, vec![act]) {
                     step.out.extend(more.out);
                     step.events.extend(more.events);
+                    // Its acts go on in the log that won.
+                    self.settle(to, time, step);
                 }
             }
             return;

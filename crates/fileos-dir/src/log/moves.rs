@@ -80,6 +80,8 @@ pub enum Unsettled {
         entry: Hash,
         to: Hash,
         node: Id,
+        /// The `Moved` act. In `to`, the acts wait for the `Adopt` of it.
+        moved: Id,
         time: u64,
         acts: Vec<(Id, Act)>,
     },
@@ -177,6 +179,19 @@ impl Log {
         let view = self.view_at(Some(at), &self.state.valid, None);
         let target = view.target(on);
         view.holds(who, permission, &target)
+    }
+
+    /// Says if an `Adopt` here that counts brought what the `Moved` act
+    /// `moved` (of another log) took out.
+    pub fn adopted(&self, moved: Id) -> bool {
+        let view = self.now();
+        self.state.adopts.iter().any(|(at, act, _)| {
+            view.counts(*at)
+                && matches!(
+                    self.known[&act.entry].acts.get(act.index as usize),
+                    Some(Act::Adopt { moved: m, .. }) if *m == moved
+                )
+        })
     }
 
     /// The grants here that an `Adopt` gave again for the grant `was` of
@@ -387,6 +402,7 @@ impl Log {
                         entry: h,
                         to: m.to,
                         node: m.node,
+                        moved: m.act,
                         time,
                         acts: there,
                     });
@@ -396,6 +412,7 @@ impl Log {
                         entry: h,
                         to: self.id,
                         node: m.node,
+                        moved: m.act,
                         time,
                         acts: here,
                     });

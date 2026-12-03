@@ -166,3 +166,160 @@ fn a_move_between_logs_keeps_the_id_and_the_grants_on_what_moves() {
     assert!(world.log(ming, log).unwrap().file(f).is_none());
     agree(&world, &[ming, mom], log);
 }
+
+#[test]
+fn a_write_in_the_old_log_at_the_same_time_as_the_split_is_written_again_in_the_new_one() {
+    let mut world = World::default();
+    let (ming, ana, mom) = (world.add(1), world.add(2), world.add(3));
+    let home = world.create(ming);
+    let x = world.mkdir(ming, home, "Photos").unwrap();
+    let cat = world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &WRITE, all).unwrap();
+    world.connect(ming, ana);
+    world.follow(ana, home);
+    world.disconnect(ming, ana);
+
+    // Ming shares Photos with Mom while Ana, offline, writes in it.
+    let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
+    world.put(ana, home, "Photos/dog.jpg", b"dog").unwrap();
+    world.change(ana, home, cat, "cat.jpg", Some(b"cat by Ana")).unwrap();
+    world.put(ana, home, "Notes/n", b"not about Photos").unwrap();
+    world.connect(ming, ana);
+
+    // In the old log, what Ana did in Photos has no effect; her other
+    // write stays.
+    agree(&world, &[ming, ana], home);
+    let s = world.log(ming, home).unwrap();
+    assert!(s.file(x).is_none());
+    assert_eq!(world.find(ming, home, "Notes/n").len(), 1);
+    // Ana's node followed the new log and wrote it again there, and told
+    // her.
+    agree(&world, &[ming, ana], log);
+    assert_eq!(world.read(ming, log, "dog.jpg"), [b"dog".to_vec()]);
+    assert_eq!(world.read(ming, log, "cat.jpg"), [b"cat by Ana".to_vec()]);
+    assert!(
+        world
+            .events(ana)
+            .iter()
+            .any(|e| matches!(e, Event::Again { log: l, .. } if *l == log))
+    );
+    world.connect(ming, mom);
+    world.follow(mom, log);
+    assert_eq!(world.read(mom, log, "dog.jpg"), [b"dog".to_vec()]);
+    agree(&world, &[ming, ana, mom], log);
+}
+
+#[test]
+fn a_take_back_at_the_same_time_as_a_move_between_logs_reaches_the_new_log() {
+    let mut world = World::default();
+    let (ming, ana, mom, dad) = (world.add(1), world.add(2), world.add(3), world.add(4));
+    let home = world.create(ming);
+    let all = Resource::Node(top(&world, ming, home));
+    world.give(ming, home, ana, &MANAGE, all).unwrap();
+    let shared = world.mkdir(ming, home, "Shared").unwrap();
+    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let f = world.put(ming, home, "Private/f", b"f").unwrap();
+    let grant = world
+        .give(ming, home, dad, &[DataKeep, FilesRead], Resource::Node(f))
+        .unwrap();
+    for n in [ana, mom] {
+        world.connect(ming, n);
+    }
+    world.follow(ana, home);
+    world.follow(ana, log);
+    world.follow(mom, log);
+    world.disconnect(ming, ana);
+
+    // Ming moves f into the shared dir while Ana takes Dad's grant back.
+    world.move_to(ming, home, f, log, shared).unwrap();
+    let n = world.log(ming, log).unwrap();
+    assert!(n.may_read(world.who(dad), f), "the grant came along");
+    world.take(ana, home, grant).unwrap();
+    world.connect(ming, ana);
+
+    // The take-back had no effect in the old log, where f is no more; Ana's
+    // node wrote it again on the grant in the new log.
+    agree(&world, &[ming, ana], home);
+    agree(&world, &[ming, ana, mom], log);
+    for n in [ming, ana, mom] {
+        let s = world.log(n, log).unwrap();
+        assert!(!s.may_read(world.who(dad), f), "node {n}: Dad's access went");
+        assert!(s.may_read(world.who(mom), f));
+    }
+}
+
+#[test]
+fn of_two_splits_of_one_dir_at_the_same_time_one_wins_and_the_other_log_goes_on_in_it() {
+    let mut world = World::default();
+    let (laptop, phone, mom, dad) = (world.add(1), world.add(2), world.add(3), world.add(4));
+    // Ming's identity, with the laptop and the phone as its nodes.
+    let rotation = SecretKey::from_seed(&[50; 32]);
+    let signing = SecretKey::from_seed(&[51; 32]);
+    let state = fileos_id::State {
+        rotation_keys: vec![fileos_id::did_key(rotation.public())],
+        verification_methods: [(
+            fileos_id::SIGNING_METHOD.to_string(),
+            fileos_id::did_key(signing.public()),
+        )]
+        .into(),
+        ..fileos_id::State::default()
+    };
+    let genesis = fileos_id::Op::genesis(state, &rotation).unwrap();
+    let did = genesis.did();
+    let ops = vec![fileos_core::Bytes(genesis.to_bytes())];
+    for node in [laptop, phone] {
+        let cert = fileos_id::NodeCert::sign(&did, &signing, world.key(node));
+        world
+            .set_identity(node, ops.clone(), fileos_core::Bytes(cert.to_bytes()))
+            .unwrap();
+    }
+    let ming = Principal::Identity(genesis.hash());
+    let home = world.create_owned(laptop, ming);
+    let x = world.mkdir(laptop, home, "Photos").unwrap();
+    world.put(laptop, home, "Photos/cat.jpg", b"cat").unwrap();
+    world.connect(laptop, phone);
+    world.follow(phone, home);
+    assert!(world.log(phone, home).unwrap().acts_for_owner(world.who(phone)));
+    world.disconnect(laptop, phone);
+
+    // Both devices share Photos while offline: two new logs.
+    let (a, _) = world.share(laptop, home, x, world.who(mom), &READ).unwrap();
+    let (b, _) = world.share(phone, home, x, world.who(dad), &READ).unwrap();
+    assert_ne!(a, b);
+    world.connect(laptop, phone);
+
+    // In the old log, the move with the lowest act ID won. The log that
+    // lost goes on in the one that won, with its grant written again there.
+    agree(&world, &[laptop, phone], home);
+    let won = world.log(laptop, home).unwrap().moved(x).unwrap();
+    let (lost, loser, given) = if won == a {
+        (b, phone, dad)
+    } else {
+        (a, laptop, mom)
+    };
+    agree(&world, &[laptop, phone], won);
+    let l = world.log(loser, lost).unwrap();
+    assert!(l.matches_full_work_out());
+    assert_eq!(l.moved_to(), Some(won));
+    assert!(l.files().is_empty());
+    assert!(
+        world
+            .events(loser)
+            .iter()
+            .any(|e| matches!(e, Event::MoveLost { node, .. } if *node == x))
+    );
+    let w = world.log(laptop, won).unwrap();
+    assert!(w.may_read(world.who(mom), x), "Mom may read Photos");
+    assert!(w.may_read(world.who(dad), x), "Dad may read Photos");
+    // Who was given the log that lost follows it to the one that won.
+    world.connect(loser, given);
+    world.follow(given, lost);
+    assert_eq!(world.log(given, lost).unwrap().moved_to(), Some(won));
+    for n in [mom, dad] {
+        world.connect(laptop, n);
+        world.follow(n, won);
+        assert_eq!(world.read(n, won, "cat.jpg"), [b"cat".to_vec()], "node {n}");
+    }
+    agree(&world, &[laptop, phone, mom, dad], won);
+}
