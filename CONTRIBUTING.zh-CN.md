@@ -98,7 +98,7 @@ crates/
   fileos-node       把各组件组装成一个节点
   fileos-gateway    给客户端用的本地 HTTP API
   fileos-runtime    wasmtime：.app 文件和文件夹，以及 App
-  fileos-net        libp2p：在节点之间传送同步消息
+  fileos-net        libp2p：在节点之间按连接和通道传送字节
   fileos-store      数据目录：节点密钥、内容、空间的日志和基础、App 缓存
   fileos-dir        文件和目录：签名日志、目录树、授权、密钥、检查点与同步（sans-IO，可移植）
   fileos-tree       新建，尚未使用：权威节点上的文件和目录：签名的修改、一条日志、账号、按目录的密钥（sans-IO，可移植）

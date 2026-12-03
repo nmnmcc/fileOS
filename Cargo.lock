@@ -1104,7 +1104,6 @@ name = "fileos-net"
 version = "0.1.0"
 dependencies = [
  "fileos-core",
- "fileos-dir",
  "fileos-id",
  "libp2p",
  "tokio",

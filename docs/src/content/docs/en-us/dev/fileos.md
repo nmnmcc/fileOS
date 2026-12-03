@@ -195,6 +195,11 @@ How sync works:
   the node can ask again.
 - The sync protocol is sans-IO. `fileos-net` connects it to libp2p, and
   `fileos-sim` to a simulation in memory.
+- `fileos-net` carries only bytes. A line to another end is a link (a
+  number), and bytes go on numbered channels of a link. The node puts its
+  messages into bytes itself: sync messages go on channel 1. The network
+  does not know what the bytes mean, so the same edge stays when the inside
+  changes to WebRTC. Signaling through rendezvous nodes comes then.
 
 ## The app runtime: wasmtime
 

@@ -101,7 +101,7 @@ crates/
   fileos-node       assembles the components into one node
   fileos-gateway    the local HTTP API for clients
   fileos-runtime    wasmtime: .app files and folders, and apps
-  fileos-net        libp2p: carries sync messages between nodes
+  fileos-net        libp2p: carries bytes on channels of links between nodes
   fileos-store      the data directory: node key, content, logs and bases of spaces, app caches
   fileos-dir        files and dirs: signed logs, the tree, grants, keys, checkpoints and sync (sans-IO, portable)
   fileos-tree       new, not used yet: files and dirs on an authority: signed changes, one journal, accounts, keys by dir (sans-IO, portable)

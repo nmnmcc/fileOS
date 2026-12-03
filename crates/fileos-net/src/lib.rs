@@ -2,26 +2,56 @@
 
 //! The fileOS network, on libp2p.
 //!
-//! It carries [`Msg`] values between nodes, for sync, and work requests
-//! ([`work::Request`]) between the nodes of a person, with an answer. It
-//! does not know what they mean: [`fileos_dir::Node`] and the node do. The node key is the libp2p identity, so
-//! a [`PublicKey`] and a `PeerId` name the same node.
+//! # The edge
+//!
+//! The node and the network talk through [`Command`] and [`Event`]. They
+//! carry bytes and handles, nothing more:
+//!
+//! - A line to another end is a [`Link`], a number. The node keeps a map
+//!   from node keys to links. A link has a node key when the other end is a
+//!   node, and none when it is a browser (this comes with WebRTC).
+//! - Bytes go on numbered channels ([`Command::Send`], [`Event::Data`]).
+//!   The network does not know what they mean: the node encodes and reads
+//!   its own messages.
+//! - Rendezvous requests and answers are the one thing the network reads,
+//!   because they also go to and come from ends with no link.
+//!
+//! The same edge stays when the inside changes to WebRTC (step N6 of the
+//! plan). Some parts of it are only there for that:
+//!
+//! - [`Event::Connected`] has a DTLS fingerprint with WebRTC. On libp2p it
+//!   is `None`, and every link has a node key.
+//! - [`Event::Writable`] comes when a channel can take more bytes after it
+//!   was full. On libp2p a send never waits, so it never comes.
+//! - [`Reach`] and [`Candidate`] have only a libp2p form (`Legacy`) now.
+//!   The forms with IP addresses, ports and fingerprints come with WebRTC,
+//!   and `Legacy` goes then.
+//! - Signaling is not here yet: a command to be reached through a
+//!   rendezvous node (`Listen`) and the event that gives a signal from
+//!   another end (`Signal`) come with steps N4 and N6.
+//!
+//! # Inside
+//!
+//! The node key is the libp2p identity, so a [`PublicKey`] and a `PeerId`
+//! name the same node. One link is one peer with one or more connections.
+//! Each [`Command::Send`] is one request of the protocol [`PROTOCOL`],
+//! which carries the channel and the bytes; the other end says it got
+//! them.
 //!
 //! In use: TCP, Noise, Yamux, Identify, Ping, mDNS on the home
 //! network, relays (Circuit Relay v2), hole punching (`DCUtR`) and `AutoNAT`.
 //! There is no DHT and no bitswap.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::Duration;
 
-use fileos_core::{Error, Hash, PublicKey};
-use fileos_dir::Msg;
-use fileos_dir::work;
-use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse};
+use fileos_core::{Bytes, Error, Hash, PublicKey};
+use fileos_id::rendezvous::{Request as RvRequest, Response as RvResponse, Source};
 use libp2p::futures::StreamExt as _;
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;
-use libp2p::swarm::dial_opts::DialOpts;
+use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, autonat, dcutr, identify, identity, mdns, noise,
@@ -29,17 +59,17 @@ use libp2p::{
 };
 use tokio::sync::mpsc;
 
-/// The libp2p protocol of fileOS sync.
-pub const PROTOCOL: &str = "/fileos/sync/0.1.0";
+/// The libp2p protocol that carries the bytes of a channel on a link.
+pub const PROTOCOL: &str = "/fileos/link/0.1.0";
 
-/// The libp2p protocol for work between the nodes of a person: heartbeats
-/// and HTTP requests sent on to another node.
-pub const WORK_PROTOCOL: &str = "/fileos/work/0.1.0";
+/// A line to another end: a node, or (with WebRTC) a browser. The network
+/// gives the numbers; a number is not used again while the network runs.
+pub type Link = u64;
 
-/// How long a node waits for the answer to a work request.
-const WORK_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the other end has to say it got a send.
+const SEND_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The largest message, in bytes. A message may carry a batch of entries.
+/// The most bytes in one send. A message may carry a batch of entries.
 const MAX_MESSAGE: u64 = 64 << 20;
 /// Keep queues short because a sync message can hold many entries.
 const QUEUE_CAPACITY: usize = 8;
@@ -59,39 +89,66 @@ pub struct Config {
     pub mdns: bool,
 }
 
+/// Where to reach another end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// A libp2p address. With `/p2p/<peer>` at its end, only that node may
+    /// answer there. Only until the network is on WebRTC.
+    Legacy(Address),
+}
+
+/// An address where this node may be reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Candidate {
+    /// A libp2p address that this node listens on, with `/p2p/<this
+    /// node>` at its end. Only until the network is on WebRTC.
+    Legacy(Address),
+}
+
+impl std::fmt::Display for Candidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Legacy(addr) => addr.fmt(f),
+        }
+    }
+}
+
 /// Something that happened on the network.
 #[derive(Clone, Debug)]
 pub enum Event {
-    Listening(String),
-    Connected(PublicKey),
-    Disconnected(PublicKey),
-    SendFailed {
-        to: PublicKey,
-        content: Option<Hash>,
+    /// The addresses where this node may be reached now: all of them, not
+    /// only the new ones.
+    Candidates(Vec<Candidate>),
+    /// A new link. `node` is `None` for an end with no node key (a
+    /// browser). `fingerprint` is the DTLS fingerprint of the other end,
+    /// `None` on libp2p.
+    Connected {
+        link: Link,
+        node: Option<PublicKey>,
+        fingerprint: Option<[u8; 32]>,
     },
-    Message {
-        from: PublicKey,
-        msg: Box<Msg>,
+    /// The link is gone. Its number is not used again.
+    Disconnected(Link),
+    /// Bytes came on a channel of a link.
+    Data {
+        link: Link,
+        channel: u16,
+        bytes: Vec<u8>,
     },
-    /// A work request from another node. Answer it with
-    /// [`Command::Answer`] and the same `id`.
-    Work {
-        from: PublicKey,
-        id: u64,
-        request: Box<work::Request>,
-    },
-    /// The answer to [`Command::Ask`] with this `id`, or why there is none.
-    Answered {
-        id: u64,
-        answer: Result<Box<work::Answer>, String>,
-    },
-    /// A rendezvous request from a peer. Answer it with
-    /// [`Command::RendezvousAnswer`] and the same `id`.
+    /// A channel that was full can take bytes again. It never comes on
+    /// libp2p.
+    Writable { link: Link, channel: u16 },
+    /// Bytes sent on a channel of a link may not have come to the other
+    /// end. The node sends what it still needs again.
+    SendFailed { link: Link, channel: u16 },
+    /// A rendezvous request. Answer it with [`Command::RendezvousAnswer`]
+    /// and the same `id`.
     RendezvousRequest {
-        from: PublicKey,
-        /// The address the request came from, for the limits of the store.
-        addr: Option<Address>,
         id: u64,
+        /// The node that asks, when it has a node key.
+        from: Option<PublicKey>,
+        /// Where the request came from, for the limits of the store.
+        source: Source,
         request: Box<RvRequest>,
     },
     /// The answer to [`Command::Rendezvous`] with this `tag`: `None` when it
@@ -102,47 +159,34 @@ pub enum Event {
     },
 }
 
-/// Whom a rendezvous request goes to.
-#[derive(Clone, Debug)]
-pub enum To {
-    Node(PublicKey),
-    /// An address. With `/p2p/<peer>` at its end, the request goes to that
-    /// peer there; without, to whatever node answers there.
-    Addr(Address),
-}
-
 /// What the node asks the network to do.
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Connects to a node, at `reach` or where the network last saw it. An
+    /// [`Event::Connected`] comes when there is a new link; nothing comes
+    /// when there is a link already or no way to the node.
+    Connect {
+        node: PublicKey,
+        reach: Option<Reach>,
+    },
+    /// Sends bytes on a channel of a link. When the link is gone, an
+    /// [`Event::SendFailed`] comes.
     Send {
-        to: PublicKey,
-        msg: Box<Msg>,
+        to: Link,
+        channel: u16,
+        bytes: Vec<u8>,
     },
-    Dial(Address),
-    /// Sends a work request. The answer comes as [`Event::Answered`] with
-    /// the same `id`, which the caller picks.
-    Ask {
-        to: PublicKey,
-        id: u64,
-        request: Box<work::Request>,
-    },
-    /// Answers the [`Event::Work`] with this `id`.
-    Answer {
-        id: u64,
-        answer: Box<work::Answer>,
-    },
+    /// Closes a link.
+    Close { to: Link },
     /// Sends a rendezvous request. The answer comes as
     /// [`Event::RendezvousResponse`] with the same `tag`.
     Rendezvous {
-        to: To,
+        at: Reach,
         tag: u64,
         request: Box<RvRequest>,
     },
     /// Answers the rendezvous request `id`.
-    RendezvousAnswer {
-        id: u64,
-        response: Box<RvResponse>,
-    },
+    RendezvousAnswer { id: u64, response: Box<RvResponse> },
 }
 
 /// An address on the network.
@@ -160,13 +204,27 @@ impl std::str::FromStr for Address {
 }
 
 impl Address {
+    /// The address that names only a node, with no place: `/p2p/<peer>`.
+    /// `None` when the key is not a good ed25519 key.
+    pub fn of_node(node: PublicKey) -> Option<Self> {
+        let mut addr = Multiaddr::empty();
+        addr.push(libp2p::multiaddr::Protocol::P2p(peer_for(node)?));
+        Some(Self(addr))
+    }
+
     /// The IP address that the address starts with, if it does.
-    pub fn ip(&self) -> Option<std::net::IpAddr> {
+    pub fn ip(&self) -> Option<IpAddr> {
         match self.0.iter().next()? {
             libp2p::multiaddr::Protocol::Ip4(ip) => Some(ip.into()),
             libp2p::multiaddr::Protocol::Ip6(ip) => Some(ip.into()),
             _ => None,
         }
+    }
+
+    /// The node that the address names at its end (`/p2p/<peer>`), if it
+    /// names one.
+    pub fn node(&self) -> Option<PublicKey> {
+        node_key(&peer_of(&self.0)?)
     }
 }
 
@@ -210,8 +268,8 @@ mod behaviour {
     #![allow(unreachable_code, reason = "made by the NetworkBehaviour derive")]
 
     use super::{
-        Msg, NetworkBehaviour, Toggle, autonat, dcutr, identify, mdns, ping, relay,
-        request_response, work,
+        Bytes, NetworkBehaviour, Toggle, autonat, dcutr, identify, mdns, ping, relay,
+        request_response,
     };
 
     #[derive(NetworkBehaviour)]
@@ -222,8 +280,8 @@ mod behaviour {
         pub relay: relay::client::Behaviour,
         pub dcutr: dcutr::Behaviour,
         pub autonat: autonat::Behaviour,
-        pub sync: request_response::cbor::Behaviour<Msg, bool>,
-        pub work: request_response::cbor::Behaviour<work::Request, work::Answer>,
+        /// A channel and its bytes; the answer says they came.
+        pub link: request_response::cbor::Behaviour<(u16, Bytes), bool>,
         pub rendezvous: request_response::cbor::Behaviour<
             fileos_id::rendezvous::Request,
             fileos_id::rendezvous::Response,
@@ -274,19 +332,12 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
         .map_err(|e| net_error(&e))?
         .with_behaviour(|key, relay| {
             let me = key.public().to_peer_id();
-            let sync = request_response::cbor::Behaviour::with_codec(
+            let link = request_response::cbor::Behaviour::with_codec(
                 request_response::cbor::codec::Codec::default()
                     .set_request_size_maximum(MAX_MESSAGE)
                     .set_response_size_maximum(1024),
                 [(StreamProtocol::new(PROTOCOL), ProtocolSupport::Full)],
-                request_response::Config::default().with_request_timeout(Duration::from_secs(60)),
-            );
-            let work = request_response::cbor::Behaviour::with_codec(
-                request_response::cbor::codec::Codec::default()
-                    .set_request_size_maximum(MAX_MESSAGE)
-                    .set_response_size_maximum(MAX_MESSAGE),
-                [(StreamProtocol::new(WORK_PROTOCOL), ProtocolSupport::Full)],
-                request_response::Config::default().with_request_timeout(WORK_TIMEOUT),
+                request_response::Config::default().with_request_timeout(SEND_TIMEOUT),
             );
             let rendezvous = request_response::cbor::Behaviour::with_codec(
                 request_response::cbor::codec::Codec::default()
@@ -313,8 +364,7 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
                 relay,
                 dcutr: dcutr::Behaviour::new(me),
                 autonat: autonat::Behaviour::new(me, autonat::Config::default()),
-                sync,
-                work,
+                link,
                 rendezvous,
             }
         })
@@ -337,6 +387,48 @@ pub fn start(seed: [u8; 32], config: Config) -> Result<(Commands, Events), Error
     let (event_tx, event_rx) = mpsc::channel(QUEUE_CAPACITY);
     tokio::spawn(run(swarm, cmd_rx, event_tx));
     Ok((Commands(cmd_tx), Events(event_rx)))
+}
+
+/// The links, and the sends on their way.
+#[derive(Default)]
+struct Links {
+    by_peer: HashMap<PeerId, Link>,
+    peers: HashMap<Link, PeerId>,
+    /// Sends that the other end has not said it got: where they went. Each
+    /// goes when the answer or the failure comes, which libp2p gives in
+    /// [`SEND_TIMEOUT`] at the most.
+    sending: HashMap<request_response::OutboundRequestId, (Link, u16)>,
+    /// The last link number given.
+    last: Link,
+    /// The addresses this node listens on, in the order they came.
+    listening: Vec<Multiaddr>,
+}
+
+impl Links {
+    fn open(&mut self, peer: PeerId) -> Link {
+        self.last += 1;
+        self.by_peer.insert(peer, self.last);
+        self.peers.insert(self.last, peer);
+        self.last
+    }
+
+    fn close(&mut self, peer: &PeerId) -> Option<Link> {
+        let link = self.by_peer.remove(peer)?;
+        self.peers.remove(&link);
+        Some(link)
+    }
+
+    /// The addresses this node listens on, as candidates.
+    fn candidates(&self, me: PeerId) -> Event {
+        Event::Candidates(
+            self.listening
+                .iter()
+                .map(|addr| {
+                    Candidate::Legacy(Address(addr.clone().with_p2p(me).unwrap_or_else(|a| a)))
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Rendezvous requests on their way.
@@ -380,8 +472,8 @@ async fn resolve(addr: Multiaddr) -> Vec<Multiaddr> {
         .map(|ip| {
             let mut out = Multiaddr::empty();
             out.push(match ip.ip() {
-                std::net::IpAddr::V4(a) => Protocol::Ip4(a),
-                std::net::IpAddr::V6(a) => Protocol::Ip6(a),
+                IpAddr::V4(a) => Protocol::Ip4(a),
+                IpAddr::V6(a) => Protocol::Ip6(a),
             });
             for p in &rest {
                 out.push(p.clone());
@@ -407,149 +499,153 @@ fn peer_of(addr: &Multiaddr) -> Option<PeerId> {
     }
 }
 
+/// Where a rendezvous request came from, for the limits of the store.
+///
+/// It is the IP address (for IPv6, its first 64 bits, which one machine
+/// often has all of), or else the key of the node. The network gives it
+/// with each [`Event::RendezvousRequest`]; a node uses it for its own
+/// records too.
+pub fn source(ip: Option<IpAddr>, from: Option<PublicKey>) -> Source {
+    let mut out = [0u8; 16];
+    match (ip, from) {
+        (Some(IpAddr::V4(ip)), _) => out[..4].copy_from_slice(&ip.octets()),
+        (Some(IpAddr::V6(ip)), _) => out[..8].copy_from_slice(&ip.octets()[..8]),
+        (None, Some(from)) => out.copy_from_slice(&Hash::of(&from.0).0[..16]),
+        (None, None) => {}
+    }
+    out
+}
+
 async fn run(
     mut swarm: Swarm<Behaviour>,
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) {
-    let mut requests = HashMap::new();
-    let mut work = Work::default();
+    let mut links = Links::default();
     let mut rv = Rendezvous::default();
     // Rendezvous requests to /dns/ addresses, once the names are looked up.
     let (resolved_tx, mut resolved) = mpsc::channel::<(u64, Box<RvRequest>, Option<Multiaddr>)>(64);
     loop {
-        tokio::select! {
-            Some((tag, request, addr)) = resolved.recv() => {
-                let failed = match addr {
-                    Some(addr) => send_rendezvous(&mut swarm, &mut rv, To::Addr(Address(addr)), tag, *request),
-                    None => Some(Event::RendezvousResponse { tag, response: None }),
-                };
-                if let Some(failed) = failed
-                    && events.send(failed).await.is_err()
-                {
-                    return;
-                }
-            }
+        let event = tokio::select! {
+            Some((tag, request, addr)) = resolved.recv() => match addr {
+                Some(addr) => send_rendezvous(&mut swarm, &mut rv, addr, tag, *request),
+                None => Some(Event::RendezvousResponse { tag, response: None }),
+            },
             command = commands.recv() => match command {
                 None => return,
-                Some(Command::Send { to, msg }) => {
-                    if let Some(peer) = peer_for(to) {
-                        let content = match msg.as_ref() {
-                            Msg::WantContent(hash) => Some(*hash),
-                            _ => None,
-                        };
-                        let id = swarm.behaviour_mut().sync.send_request(&peer, *msg);
-                        if let Some(hash) = content {
-                            requests.insert(id, hash);
-                        }
-                    }
-                }
-                Some(Command::Ask { to, id, request }) => {
-                    let Some(peer) = peer_for(to) else {
-                        let answer = Err("not a node key".to_string());
-                        if events.send(Event::Answered { id, answer }).await.is_err() {
-                            return;
-                        }
-                        continue;
-                    };
-                    let request_id = swarm.behaviour_mut().work.send_request(&peer, *request);
-                    work.asked.insert(request_id, id);
-                }
-                Some(Command::Answer { id, answer }) => {
-                    if let Some(channel) = work.answers.remove(&id) {
-                        let _ = swarm.behaviour_mut().work.send_response(channel, *answer);
-                    }
-                }
-                Some(Command::Dial(addr)) => {
-                    let text = addr.to_string();
-                    if let Err(e) = swarm.dial(addr.0) {
-                        tracing::warn!(name: "network.dial.failed", address = %text, error = %e, "could not dial node");
-                    }
-                }
-                Some(Command::Rendezvous { to: To::Addr(addr), tag, request }) if is_dns(&addr.0) => {
+                Some(Command::Rendezvous { at: Reach::Legacy(addr), tag, request }) if is_dns(&addr.0) => {
                     let back = resolved_tx.clone();
                     tokio::spawn(async move {
                         let addr = resolve(addr.0).await.into_iter().next();
                         let _ = back.send((tag, request, addr)).await;
                     });
+                    None
                 }
-                Some(Command::Rendezvous { to, tag, request }) => {
-                    if let Some(failed) = send_rendezvous(&mut swarm, &mut rv, to, tag, *request)
-                        && events.send(failed).await.is_err()
-                    {
-                        return;
-                    }
-                }
-                Some(Command::RendezvousAnswer { id, response }) => {
-                    if let Some(channel) = rv.answers.remove(&id) {
-                        let _ = swarm.behaviour_mut().rendezvous.send_response(channel, *response);
-                    }
-                }
+                Some(command) => command_to_swarm(&mut swarm, &mut links, &mut rv, command),
             },
-            event = swarm.select_next_some() => {
-                if let Some(event) = handle(&mut swarm, event, &mut requests, &mut work, &mut rv)
-                    && events.send(event).await.is_err()
-                {
-                    return;
-                }
-            }
+            event = swarm.select_next_some() => handle(&mut swarm, event, &mut links, &mut rv),
+        };
+        if let Some(event) = event
+            && events.send(event).await.is_err()
+        {
+            return;
         }
     }
 }
 
-/// The work requests in flight.
-#[derive(Default)]
-struct Work {
-    /// Requests this node sent: the IDs that the node picked.
-    asked: HashMap<request_response::OutboundRequestId, u64>,
-    /// Requests from other nodes that wait for an answer.
-    answers: HashMap<u64, request_response::ResponseChannel<work::Answer>>,
-    next: u64,
+/// Does a command. Gives an event when it failed at once.
+fn command_to_swarm(
+    swarm: &mut Swarm<Behaviour>,
+    links: &mut Links,
+    rv: &mut Rendezvous,
+    command: Command,
+) -> Option<Event> {
+    match command {
+        Command::Connect { node, reach } => {
+            let peer = peer_for(node)?;
+            let opts = match reach {
+                None => DialOpts::peer_id(peer).build(),
+                Some(Reach::Legacy(addr)) => {
+                    if peer_of(&addr.0).is_some_and(|p| p != peer) {
+                        tracing::warn!(name: "network.dial.wrong_node", address = %addr, %node, "the address names another node");
+                        return None;
+                    }
+                    swarm.add_peer_address(peer, addr.0.clone());
+                    DialOpts::peer_id(peer)
+                        .addresses(vec![addr.0])
+                        .condition(PeerCondition::Disconnected)
+                        .build()
+                }
+            };
+            if let Err(e) = swarm.dial(opts) {
+                tracing::debug!(name: "network.dial.failed", %node, error = %e, "could not dial node");
+            }
+            None
+        }
+        Command::Send { to, channel, bytes } => {
+            let Some(peer) = links.peers.get(&to) else {
+                return Some(Event::SendFailed { link: to, channel });
+            };
+            let id = swarm
+                .behaviour_mut()
+                .link
+                .send_request(peer, (channel, Bytes(bytes)));
+            links.sending.insert(id, (to, channel));
+            None
+        }
+        Command::Close { to } => {
+            if let Some(peer) = links.peers.get(&to) {
+                let _ = swarm.disconnect_peer_id(*peer);
+            }
+            None
+        }
+        Command::Rendezvous {
+            at: Reach::Legacy(addr),
+            tag,
+            request,
+        } => send_rendezvous(swarm, rv, addr.0, tag, *request),
+        Command::RendezvousAnswer { id, response } => {
+            if let Some(channel) = rv.answers.remove(&id) {
+                let _ = swarm
+                    .behaviour_mut()
+                    .rendezvous
+                    .send_response(channel, *response);
+            }
+            None
+        }
+    }
 }
-
-/// The most work requests from other nodes that wait for an answer at one
-/// time. More are answered at once with a failure.
-const MAX_WORK_IN: usize = 64;
 
 /// Sends a rendezvous request, or dials first. Gives an event when it
 /// failed at once.
 fn send_rendezvous(
     swarm: &mut Swarm<Behaviour>,
     rv: &mut Rendezvous,
-    to: To,
+    addr: Multiaddr,
     tag: u64,
     request: RvRequest,
 ) -> Option<Event> {
-    let failed = Event::RendezvousResponse {
-        tag,
-        response: None,
-    };
-    match to {
-        To::Node(key) => {
-            let peer = peer_for(key)?;
-            let id = swarm
-                .behaviour_mut()
-                .rendezvous
-                .send_request(&peer, request);
-            rv.out.insert(id, tag);
+    if let Some(peer) = peer_of(&addr) {
+        // Only `/p2p/<peer>` names the node and no place: libp2p uses the
+        // addresses it knows.
+        if addr.iter().count() > 1 {
+            swarm.add_peer_address(peer, addr);
         }
-        To::Addr(addr) => {
-            if let Some(peer) = peer_of(&addr.0) {
-                swarm.add_peer_address(peer, addr.0);
-                let id = swarm
-                    .behaviour_mut()
-                    .rendezvous
-                    .send_request(&peer, request);
-                rv.out.insert(id, tag);
-            } else {
-                let opts = DialOpts::unknown_peer_id().address(addr.0).build();
-                let connection = opts.connection_id();
-                if swarm.dial(opts).is_err() {
-                    return Some(failed);
-                }
-                rv.dialing.insert(connection, (tag, request));
-            }
+        let id = swarm
+            .behaviour_mut()
+            .rendezvous
+            .send_request(&peer, request);
+        rv.out.insert(id, tag);
+    } else {
+        let opts = DialOpts::unknown_peer_id().address(addr).build();
+        let connection = opts.connection_id();
+        if swarm.dial(opts).is_err() {
+            return Some(Event::RendezvousResponse {
+                tag,
+                response: None,
+            });
         }
+        rv.dialing.insert(connection, (tag, request));
     }
     None
 }
@@ -558,8 +654,7 @@ fn send_rendezvous(
 fn handle(
     swarm: &mut Swarm<Behaviour>,
     event: SwarmEvent<BehaviourEvent>,
-    requests: &mut HashMap<request_response::OutboundRequestId, Hash>,
-    work: &mut Work,
+    links: &mut Links,
     rv: &mut Rendezvous,
 ) -> Option<Event> {
     // A dial for a rendezvous request ended.
@@ -602,7 +697,8 @@ fn handle(
                     request, channel, ..
                 },
         })) => {
-            let from = node_key(&peer)?;
+            let from = node_key(&peer);
+            let ip = rv.remote.get(&connection_id).cloned().map(Address);
             rv.next += 1;
             rv.answers.insert(rv.next, channel);
             // Answers that never come must not pile up.
@@ -610,9 +706,9 @@ fn handle(
                 rv.answers.retain(|_, c| c.is_open());
             }
             Event::RendezvousRequest {
-                from,
-                addr: rv.remote.get(&connection_id).cloned().map(Address),
                 id: rv.next,
+                from,
+                source: source(ip.as_ref().and_then(Address::ip), from),
                 request: Box::new(request),
             }
         }
@@ -634,23 +730,28 @@ fn handle(
             response: None,
         },
 
-        SwarmEvent::NewListenAddr { address, .. } => Event::Listening(address.to_string()),
+        SwarmEvent::NewListenAddr { address, .. } => {
+            links.listening.push(address);
+            links.candidates(*swarm.local_peer_id())
+        }
+        SwarmEvent::ExpiredListenAddr { address, .. } => {
+            links.listening.retain(|a| *a != address);
+            links.candidates(*swarm.local_peer_id())
+        }
         SwarmEvent::ConnectionEstablished {
             peer_id,
             num_established,
             ..
-        } if num_established.get() == 1 => {
-            let key = node_key(&peer_id)?;
-            Event::Connected(key)
-        }
+        } if num_established.get() == 1 => Event::Connected {
+            link: links.open(peer_id),
+            node: node_key(&peer_id),
+            fingerprint: None,
+        },
         SwarmEvent::ConnectionClosed {
             peer_id,
             num_established: 0,
             ..
-        } => {
-            let key = node_key(&peer_id)?;
-            Event::Disconnected(key)
-        }
+        } => Event::Disconnected(links.close(&peer_id)?),
         SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {
             for (peer, addr) in found {
                 if !swarm.is_connected(&peer) {
@@ -670,107 +771,56 @@ fn handle(
             }
             return None;
         }
-        SwarmEvent::Behaviour(BehaviourEvent::Sync(request_response::Event::Message {
-            peer,
-            message:
-                request_response::Message::Request {
-                    request, channel, ..
-                },
-            ..
-        })) => {
-            let _ = swarm.behaviour_mut().sync.send_response(channel, true);
-            let from = node_key(&peer)?;
-            Event::Message {
-                from,
-                msg: Box::new(request),
-            }
-        }
-        SwarmEvent::Behaviour(BehaviourEvent::Sync(request_response::Event::Message {
-            message: request_response::Message::Response { request_id, .. },
-            ..
-        })) => {
-            requests.remove(&request_id);
-            return None;
-        }
-        SwarmEvent::Behaviour(BehaviourEvent::Sync(request_response::Event::OutboundFailure {
-            peer,
-            error,
-            request_id,
-            ..
-        })) => {
-            tracing::debug!(name: "network.send.failed", %peer, %error, "message lost");
-            let content = requests.remove(&request_id);
-            Event::SendFailed {
-                to: node_key(&peer)?,
-                content,
-            }
-        }
-        SwarmEvent::Behaviour(BehaviourEvent::Work(event)) => {
-            return handle_work(swarm, event, work);
+        SwarmEvent::Behaviour(BehaviourEvent::Link(event)) => {
+            return handle_link(swarm, event, links);
         }
         _ => return None,
     };
     Some(event)
 }
 
-fn handle_work(
+fn handle_link(
     swarm: &mut Swarm<Behaviour>,
-    event: request_response::Event<work::Request, work::Answer>,
-    work: &mut Work,
+    event: request_response::Event<(u16, Bytes), bool>,
+    links: &mut Links,
 ) -> Option<Event> {
     match event {
         request_response::Event::Message {
             peer,
             message:
                 request_response::Message::Request {
-                    request, channel, ..
+                    request: (channel, bytes),
+                    channel: answer,
+                    ..
                 },
             ..
         } => {
-            if work.answers.len() >= MAX_WORK_IN {
-                let busy = work::Answer::Failed("the node is busy".into());
-                let _ = swarm.behaviour_mut().work.send_response(channel, busy);
-                return None;
-            }
-            let from = node_key(&peer)?;
-            work.next += 1;
-            let id = work.next;
-            work.answers.insert(id, channel);
-            Some(Event::Work {
-                from,
-                id,
-                request: Box::new(request),
+            let _ = swarm.behaviour_mut().link.send_response(answer, true);
+            Some(Event::Data {
+                link: *links.by_peer.get(&peer)?,
+                channel,
+                bytes: bytes.0,
             })
         }
         request_response::Event::Message {
-            message:
-                request_response::Message::Response {
-                    request_id,
-                    response,
-                },
+            message: request_response::Message::Response { request_id, .. },
             ..
         } => {
-            let id = work.asked.remove(&request_id)?;
-            Some(Event::Answered {
-                id,
-                answer: Ok(Box::new(response)),
-            })
-        }
-        request_response::Event::OutboundFailure {
-            request_id, error, ..
-        } => {
-            let id = work.asked.remove(&request_id)?;
-            Some(Event::Answered {
-                id,
-                answer: Err(error.to_string()),
-            })
-        }
-        request_response::Event::InboundFailure { .. }
-        | request_response::Event::ResponseSent { .. } => {
-            // The channel is gone: drop answers that can no longer be sent.
-            work.answers.retain(|_, channel| channel.is_open());
+            links.sending.remove(&request_id);
             None
         }
+        request_response::Event::OutboundFailure {
+            peer,
+            error,
+            request_id,
+            ..
+        } => {
+            tracing::debug!(name: "network.send.failed", %peer, %error, "bytes may be lost");
+            let (link, channel) = links.sending.remove(&request_id)?;
+            Some(Event::SendFailed { link, channel })
+        }
+        request_response::Event::InboundFailure { .. }
+        | request_response::Event::ResponseSent { .. } => None,
     }
 }
 
@@ -788,5 +838,141 @@ mod tests {
             .to_peer_id();
         assert_eq!(id, from_libp2p);
         assert_eq!(node_key(&id), Some(key.public()));
+    }
+
+    #[test]
+    fn addresses_name_their_node() {
+        let key = fileos_core::SecretKey::from_seed(&[3; 32]).public();
+        let only = Address::of_node(key).unwrap();
+        assert_eq!(only.node(), Some(key));
+        assert_eq!(only.ip(), None);
+        let full: Address = format!("/ip4/192.0.2.1/tcp/1/p2p/{}", peer_id(key).unwrap())
+            .parse()
+            .unwrap();
+        assert_eq!(full.node(), Some(key));
+        let none: Address = "/ip4/192.0.2.1/tcp/1".parse().unwrap();
+        assert_eq!(none.node(), None);
+    }
+
+    #[test]
+    fn sources() {
+        let key = fileos_core::SecretKey::from_seed(&[1; 32]).public();
+        let ip = |text: &str| text.parse::<Address>().unwrap().ip();
+        let v4 = ip("/ip4/192.0.2.1/tcp/1");
+        let v6a = ip("/ip6/2001:db8::1/tcp/1");
+        let v6b = ip("/ip6/2001:db8::2/tcp/1");
+        assert_eq!(source(v6a, Some(key)), source(v6b, Some(key)));
+        assert_ne!(source(v4, Some(key)), source(v6a, Some(key)));
+        assert_ne!(source(None, Some(key)), source(v4, Some(key)));
+    }
+
+    /// The next event, in a short time.
+    async fn next(events: &mut Events) -> Event {
+        tokio::time::timeout(Duration::from_secs(20), events.recv())
+            .await
+            .expect("an event in time")
+            .expect("the network runs")
+    }
+
+    /// The next event that `pick` takes, after others that it does not.
+    async fn wait<T>(events: &mut Events, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = pick(next(events).await) {
+                return found;
+            }
+        }
+    }
+
+    /// Two networks on this machine: a link, bytes on channels both ways,
+    /// and failed sends to links that are not there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn links_carry_bytes_on_channels() {
+        let config = || Config {
+            listen: vec!["/ip4/127.0.0.1/tcp/0".into()],
+            ..Config::default()
+        };
+        let a_key = fileos_core::SecretKey::from_seed(&[1; 32]);
+        let b_key = fileos_core::SecretKey::from_seed(&[2; 32]);
+        let (a, mut a_events) = start(a_key.seed(), config()).unwrap();
+        let (b, mut b_events) = start(b_key.seed(), config()).unwrap();
+
+        let Candidate::Legacy(addr) = wait(&mut b_events, |e| match e {
+            Event::Candidates(list) => list.into_iter().next(),
+            _ => None,
+        })
+        .await;
+        assert_eq!(addr.node(), Some(b_key.public()));
+        a.send(Command::Connect {
+            node: b_key.public(),
+            reach: Some(Reach::Legacy(addr)),
+        })
+        .unwrap();
+
+        let connected = |e| match e {
+            Event::Connected {
+                link,
+                node,
+                fingerprint,
+            } => Some((link, node, fingerprint)),
+            _ => None,
+        };
+        let (a_link, node, fingerprint) = wait(&mut a_events, connected).await;
+        assert_eq!((node, fingerprint), (Some(b_key.public()), None));
+        let (b_link, node, _) = wait(&mut b_events, connected).await;
+        assert_eq!(node, Some(a_key.public()));
+
+        let data = |e| match e {
+            Event::Data {
+                link,
+                channel,
+                bytes,
+            } => Some((link, channel, bytes)),
+            _ => None,
+        };
+        a.send(Command::Send {
+            to: a_link,
+            channel: 1,
+            bytes: b"to b".to_vec(),
+        })
+        .unwrap();
+        let got = wait(&mut b_events, data).await;
+        assert_eq!(got, (b_link, 1, b"to b".to_vec()));
+        b.send(Command::Send {
+            to: b_link,
+            channel: 300,
+            bytes: vec![7; 100_000],
+        })
+        .unwrap();
+        let got = wait(&mut a_events, data).await;
+        assert_eq!(got, (a_link, 300, vec![7; 100_000]));
+
+        let failed = |e| match e {
+            Event::SendFailed { link, channel } => Some((link, channel)),
+            _ => None,
+        };
+        a.send(Command::Send {
+            to: a_link + 100,
+            channel: 2,
+            bytes: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(wait(&mut a_events, failed).await, (a_link + 100, 2));
+
+        // Closing the link ends it on both ends, and its number is not
+        // used again.
+        a.send(Command::Close { to: a_link }).unwrap();
+        let gone = |e| match e {
+            Event::Disconnected(link) => Some(link),
+            _ => None,
+        };
+        assert_eq!(wait(&mut a_events, gone).await, a_link);
+        assert_eq!(wait(&mut b_events, gone).await, b_link);
+        a.send(Command::Send {
+            to: a_link,
+            channel: 1,
+            bytes: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(wait(&mut a_events, failed).await, (a_link, 1));
     }
 }
