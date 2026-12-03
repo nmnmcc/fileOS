@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fileos_runtime::{AppHost, Bundle, ChangeKind, FsError, Runtime, Schedule, Watch, glob};
+use fileos_runtime::{
+    AppHost, Bundle, Caller, ChangeKind, FsError, Origin, Runtime, Schedule, Watch, glob,
+};
 
 /// The .app folders that `apps` (scripts/apps.py) builds.
 fn bundle(name: &str) -> Bundle {
@@ -24,23 +26,54 @@ fn bundle(name: &str) -> Bundle {
 #[derive(Default)]
 struct Host {
     files: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// The app and the person of every call to the host, in order.
+    callers: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Host {
     fn file(&self, path: &str) -> Option<Vec<u8>> {
         self.files.lock().unwrap().get(path).cloned()
     }
+
+    fn called(&self, caller: &Caller) {
+        self.callers
+            .lock()
+            .unwrap()
+            .push((caller.app.into(), caller.user.map(str::to_string)));
+    }
+
+    /// The callers since the last time this was called.
+    fn take_callers(&self) -> Vec<(String, Option<String>)> {
+        std::mem::take(&mut *self.callers.lock().unwrap())
+    }
+}
+
+/// The caller of the calls that a test makes itself.
+const TEST: Caller = Caller {
+    app: "photos",
+    user: None,
+};
+
+/// Where the tests put the app.
+fn origin() -> Origin {
+    Origin {
+        https: false,
+        host: "photos.localhost".into(),
+    }
 }
 
 impl AppHost for Host {
-    fn read(&self, _: &str, path: &str) -> Result<Vec<u8>, FsError> {
+    fn read(&self, caller: &Caller, path: &str) -> Result<Vec<u8>, FsError> {
+        self.called(caller);
         self.file(path).ok_or(FsError::NotFound)
     }
-    fn write(&self, _: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+    fn write(&self, caller: &Caller, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+        self.called(caller);
         self.files.lock().unwrap().insert(path.into(), data);
         Ok(())
     }
-    fn delete(&self, _: &str, path: &str) -> Result<(), FsError> {
+    fn delete(&self, caller: &Caller, path: &str) -> Result<(), FsError> {
+        self.called(caller);
         self.files
             .lock()
             .unwrap()
@@ -48,7 +81,8 @@ impl AppHost for Host {
             .map(drop)
             .ok_or(FsError::NotFound)
     }
-    fn list(&self, _: &str, path: &str) -> Result<Vec<String>, FsError> {
+    fn list(&self, caller: &Caller, path: &str) -> Result<Vec<String>, FsError> {
+        self.called(caller);
         let prefix = format!("{}/", path.trim_end_matches('/'));
         let mut names: Vec<String> = self
             .files
@@ -60,7 +94,9 @@ impl AppHost for Host {
         names.dedup();
         Ok(names)
     }
-    fn log(&self, _: &str, _: &str) {}
+    fn log(&self, caller: &Caller, _: &str) {
+        self.called(caller);
+    }
 }
 
 /// A PNG header of 64 by 32 pixels.
@@ -76,9 +112,13 @@ async fn the_photos_app_indexes_the_changes_of_its_watch() {
     use fileos_runtime::watch::{Change, Include, WATCH_PATH, encode};
     let runtime = Runtime::new().unwrap();
     let host = Arc::new(Host::default());
-    host.write("photos", "/photos/a.png", png()).unwrap();
+    host.write(&TEST, "/photos/a.png", png()).unwrap();
     let app = runtime
-        .http_app(&bundle("Photos.app"), Arc::<Host>::clone(&host).into())
+        .http_app(
+            &bundle("Photos.app"),
+            Arc::<Host>::clone(&host).into(),
+            origin(),
+        )
         .unwrap();
     let manifest = bundle("Photos.app").manifest().clone();
     assert_eq!(manifest.name, "Photos");
@@ -152,10 +192,14 @@ async fn the_photos_app_answers_http() {
     use http_body_util::BodyExt as _;
     let runtime = Runtime::new().unwrap();
     let host = Arc::new(Host::default());
-    host.write("photos", "/cache/sizes/photos/a.png", b"64x32".to_vec())
+    host.write(&TEST, "/cache/sizes/photos/a.png", b"64x32".to_vec())
         .unwrap();
     let app = runtime
-        .http_app(&bundle("Photos.app"), Arc::<Host>::clone(&host).into())
+        .http_app(
+            &bundle("Photos.app"),
+            Arc::<Host>::clone(&host).into(),
+            origin(),
+        )
         .unwrap();
 
     let response = app.handle(get("/", Some("did:fileos:abc"))).await.unwrap();
@@ -173,6 +217,51 @@ async fn the_photos_app_answers_http() {
     // Each request has a new instance; a second one works the same.
     let response = app.handle(get("/nothing", None)).await.unwrap();
     assert_eq!(response.status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_sees_the_user_of_the_request_in_its_host_calls() {
+    let runtime = Runtime::new().unwrap();
+    let host = Arc::new(Host::default());
+    host.write(&TEST, "/cache/sizes/photos/a.png", b"64x32".to_vec())
+        .unwrap();
+    let app = runtime
+        .http_app(
+            &bundle("Photos.app"),
+            Arc::<Host>::clone(&host).into(),
+            origin(),
+        )
+        .unwrap();
+    let request = |method: &'static str, path: &'static str, user: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let headers: Vec<(&str, &str)> = user.map(|u| ("fileos-user", u)).into_iter().collect();
+            let answer = app.request(method, path, &headers, png()).await.unwrap();
+            assert!(
+                answer.status < 300,
+                "{}",
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
+    };
+    let only = |user: Option<&str>| {
+        let callers = host.take_callers();
+        assert_ne!(callers, []);
+        let want = ("photos".to_string(), user.map(str::to_string));
+        assert!(callers.iter().all(|c| *c == want), "{callers:?}");
+    };
+    host.take_callers();
+
+    // The gallery lists and reads its index: with the person of the request.
+    request("GET", "/", Some("did:fileos:ann")).await;
+    only(Some("did:fileos:ann"));
+    // A file that the app writes with `std::fs`, for another person.
+    request("PUT", "/upload/b.png", Some("did:fileos:bob")).await;
+    only(Some("did:fileos:bob"));
+    assert_eq!(host.file("/photos/b.png"), Some(png()));
+    // No one is signed in, as in the requests of watches and schedules.
+    request("PUT", "/upload/c.png", None).await;
+    only(None);
 }
 
 #[test]
