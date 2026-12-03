@@ -86,7 +86,7 @@ fileos.app 是项目的一个静态网页（PWA）。里面是一个在浏览器
 
 ### fileos.app 承载一切
 
-fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos.app 里用。**不做 VPN，也不要求装手机 App**，原因是手机的权限和使用体验：
+fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos.app 里用。**不做 VPN，也不要求先装 App**，原因是手机的权限和使用体验：
 
 - VPN 要系统权限，弹出“这个 App 能看到你的所有流量”的提示；手机同时只能开一个 VPN，而很多人已经在用一个；它一直在后台，耗电。在中国大陆，应用商店不能上架 VPN 类的 App。
 - 装 App 本身就是门槛：要找、要装、要更新、要给权限。浏览器里什么权限都不要，任何设备打开一个链接就能用。
@@ -102,7 +102,18 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 | WebSocket        | **尚未决定**：Service Worker 截不到 WebSocket，见[尚未决定](#尚未决定)                                                                                                   |
 
 - **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。
-- **网页仍做不到的：** 在后台运行，比如手机在后台自动备份照片（打开 fileos.app 时可以上传，也可以从相册“分享”给它）。通知可以用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
+- **通知**用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
+
+### fileOS App：只有它能做的
+
+fileos.app 能完成几乎所有的工作，但网页有些事做不到。这些事由我们自己的 **fileOS App**（手机和电脑上）来做。它是可选的：不装它，其他一切照常；装了它，多出下面这些。它用和 fileos.app 同样的 Rust 代码（可移植的 crate），也是一个 p2p 反向代理，**不要 VPN 权限**，所以在中国大陆的应用商店也能上架。
+
+| 网页做不到的                     | fileOS App 怎么做                                                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 在后台运行                       | 在后台自动备份照片、同步离线文件。打开 fileos.app 时仍可以上传，也可以从相册“分享”给它                                                                                                                  |
+| 系统的文件管理器                 | iOS 的“文件”App（File Provider）、Android 的存储访问框架（DocumentsProvider）；电脑上挂载成一个盘                                                                                                       |
+| 外部服务的原生客户端             | App 在本机 `127.0.0.1` 上为每个外部服务开一个端口，做反向代理；Immich、Bitwarden、Jellyfin 的手机 App 把服务器地址设成它。只代理这一个服务，不接管系统的流量                                            |
+| 外部服务的 WebSocket（如果需要） | 外部服务的网页在 App 的 WebView 中打开，WebView 用同一进程里的代理（Android 的 `ProxyController`，iOS 17 起的 `WKWebsiteDataStore.proxyConfigurations`），所以 WebSocket 也经 WebRTC 回家，网页一字不改 |
 
 ### WebRTC first
 
@@ -189,10 +200,11 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 6. **编译时间和加密库：** 用 `budget` 测量 str0m 和 sctp-proto 的代价；决定 DTLS 用 RustCrypto 是否可以（现在的规则是 TLS 用 rustls 加 ring）。
 7. **网页代理：** Service Worker 经页面上的 WebRTC 连接转发请求；Cookie Store API 在各浏览器中的支持；常用外部服务（Immich、Jellyfin、Vaultwarden、Home Assistant 等）的网页不经改写能否正常工作。
 8. **WebAssembly 在家用硬件上的速度**，比如生成缩略图。
+9. **iOS 上的本机反向代理：** 别的 App 在前台时，fileOS App 被系统挂起，`127.0.0.1` 上的代理可能不再回应。要测出它能工作多久；如果不行，iOS 上外部服务的原生客户端只在权威能被直接访问时可用。
 
 ## 尚未决定
 
-- 外部服务的 WebSocket：Service Worker 截不到它，页面中的 `new WebSocket()` 会直接连到 App 域名，而不是家里。
+- 外部服务的 WebSocket 在 fileos.app 中怎么办：Service Worker 截不到它，页面中的 `new WebSocket()` 会直接连到 App 域名，而不是家里。一个固定的小脚本能否稳定地接管它，正在验证；不能的话，只在 fileOS App 中可用。
 - 数据中继由谁提供：项目要不要运行一个有限额的中继。
 - 外部服务的 issuer URL 和 forward auth 的具体做法。
 - 在新设备上，fileos.app 怎样知道去连哪个权威：记住上次的、输入家庭的名字，或者扫邀请码。
@@ -208,3 +220,4 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 6. **服务：** 外部服务的前门、标准的 OIDC、forward auth。
 7. **运维：** 安装和系统服务、自动升级、备份与验证、告警、导出。
 8. **文件在人用的地方：** WebDAV（挂载和同步），然后是 CalDAV/CardDAV 和 Bitwarden。
+9. **fileOS App：** 后台备份和同步、系统文件管理器、外部服务原生客户端的本机反向代理。

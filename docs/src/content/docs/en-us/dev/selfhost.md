@@ -150,7 +150,7 @@ every outside service, has its own origin: `<app>.<family>.<app domain>`.
 ### fileos.app carries everything
 
 Every part of fileOS, with the full web pages of outside services, is used
-in fileos.app. **There is no VPN, and no phone app to get.** The reasons are
+in fileos.app. **There is no VPN, and nobody has to get an app first.** The reasons are
 the rights a phone asks for, and what it is like to use:
 
 - A VPN needs a system right, with a warning that the app can see all your
@@ -179,11 +179,24 @@ So every problem is solved at one end, with the pages as they are:
   used in a Service Worker or a worker, so a page of fileos.app (or a
   hidden iframe) keeps the WebRTC line, and the Service Worker uses it
   through a `MessagePort`.
-- **What a web page still cannot do:** run in the background, for example
-  to back up photos from a phone (when fileos.app is open it can upload,
-  and photos can be shared to it from the photo app). Notifications work
-  with Web Push, also on iOS 16.4 and later for pages added to the home
-  screen.
+- **Notifications** work with Web Push, also on iOS 16.4 and later for
+  pages added to the home screen.
+
+### The fileOS app: what only it can do
+
+fileos.app does nearly all the work, but there are things a web page
+cannot do. Our own **fileOS app** (for phones and computers) does them. It
+is not needed: with no app, everything else works the same; with the app,
+you get the things below. It uses the same Rust code as fileos.app (the
+portable crates), and it is also a p2p reverse proxy. It **asks for no VPN
+right**, so app stores in mainland China can take it.
+
+| What a web page cannot do                 | How the fileOS app does it                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Run in the background                     | Backs up photos and syncs offline files in the background. With fileos.app open, you can still upload, and share photos to it from the photo app                                                                                                                               |
+| The file manager of the system            | The Files app on iOS (File Provider) and the Storage Access Framework on Android (DocumentsProvider); on a computer, mounted as a disk                                                                                                                                         |
+| Native apps of outside services           | The app opens one port on `127.0.0.1` for every outside service, as a reverse proxy. The phone apps of Immich, Bitwarden and Jellyfin use it as their server address. It sends on only that one service, and does not take the traffic of the system                           |
+| WebSocket of outside services (if needed) | The web pages of outside services open in a WebView in the app. The WebView uses a proxy in the same process (`ProxyController` on Android, `WKWebsiteDataStore.proxyConfigurations` on iOS 17 and later), so WebSocket also goes home over WebRTC, with the pages as they are |
 
 ### WebRTC first
 
@@ -339,11 +352,17 @@ stolen disk.
    Vaultwarden, Home Assistant and others) work with no rewriting.
 8. **How fast WebAssembly is on home hardware**, for example to make small
    pictures.
+9. **The reverse proxy on iOS:** when another app is in front, iOS stops
+   the fileOS app, and the proxy on `127.0.0.1` may stop answering. Measure
+   how long it keeps working. If it does not, on iOS the native apps of
+   outside services work only when the authority can be reached straight.
 
 ## Not decided yet
 
-- WebSocket of outside services: a Service Worker does not see it, so
-  `new WebSocket()` in a page connects to the app domain, not to home.
+- WebSocket of outside services in fileos.app: a Service Worker does not
+  see it, so `new WebSocket()` in a page connects to the app domain, not
+  to home. A test is checking if one fixed small script can take it over
+  well. If not, it works only in the fileOS app.
 - Who gives the data relay: will the project run one with limits?
 - The issuer URL for outside services, and how forward auth works.
 - How fileos.app on a new device knows which authority to connect to: the
@@ -370,3 +389,6 @@ stolen disk.
    backups and checks, warnings, export.
 8. **Files where people use them:** WebDAV (mounting and sync), then
    CalDAV/CardDAV and Bitwarden.
+9. **The fileOS app:** backup and sync in the background, the file manager
+   of the system, and the reverse proxy for native apps of outside
+   services.
