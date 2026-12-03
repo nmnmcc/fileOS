@@ -145,11 +145,14 @@ struct Known {
     acts: Vec<Act>,
 }
 
+mod moves;
 mod past;
 mod summary;
 mod tree;
 mod view;
 
+#[doc(inline)]
+pub use moves::{Leave, Leaving, Move, Unsettled};
 #[doc(inline)]
 pub use summary::Summary;
 
@@ -177,6 +180,24 @@ struct Lnk {
     child: Id,
     /// A place (the parent of `child`), not a reference.
     place: bool,
+    /// The log of `child`, for a link to another log.
+    log: Option<Hash>,
+}
+
+/// A `Moved` act, with the place of its entry in causal order.
+#[derive(Clone, Debug)]
+struct Mov {
+    at: usize,
+    act: Id,
+    node: Id,
+    to: Hash,
+    /// A split: the links to `node` stay, and name `to`.
+    split: bool,
+    /// The files and dirs that move: `node` and everything under it in the
+    /// causal past of the act, as step 1 finds them (`causal`) and as step
+    /// 3 finds them (`valid`). Empty while the act has no effect.
+    causal: BTreeSet<Id>,
+    valid: BTreeSet<Id>,
 }
 
 /// A grant, with the place of its entry in causal order.
@@ -196,9 +217,16 @@ struct State {
     past: Vec<Past>,
     versions: Vec<Ver>,
     by_file: BTreeMap<Id, Vec<usize>>,
-    /// The kind of each file and dir, with the place of the act that made
-    /// it.
-    kinds: BTreeMap<Id, (usize, FileKind)>,
+    /// The kind of each file and dir, with the place of each act that made
+    /// it or brought it in (a file can leave the log and come back).
+    kinds: BTreeMap<Id, Vec<(usize, FileKind)>>,
+    /// The `Moved` acts.
+    moves: Vec<Mov>,
+    /// The `Adopt` acts: (place of the entry, the act, the IDs it brings).
+    adopts: Vec<(usize, Id, Vec<Id>)>,
+    /// From the base: files and dirs that went to another log, and links
+    /// still name.
+    away: BTreeMap<Id, Hash>,
     links: Vec<Lnk>,
     /// Places in `links`, by child.
     by_child: BTreeMap<Id, Vec<usize>>,
@@ -275,6 +303,11 @@ pub struct Log {
     waiting: BTreeMap<Hash, Entry>,
     /// Stale entries of this node whose acts were already put on top again.
     rebased: BTreeSet<Hash>,
+    /// Entries of this node already given back by
+    /// [`unsettled`](Self::unsettled), each with the move it was given for.
+    settled: BTreeSet<(Hash, Id)>,
+    /// The top dir: made by the first entry, or the dir it takes over.
+    top: Id,
     state: State,
 }
 
@@ -303,14 +336,54 @@ impl Log {
         (log, entry)
     }
 
+    /// Makes a new log owned by `owner` that takes over the dir `dir` of
+    /// another log (a split). Its top dir is `dir`, which has no versions
+    /// until an [`Act::Adopt`] brings them. `author` signs the first entry.
+    ///
+    /// # Panics
+    ///
+    /// Never: the first entry it makes is always good.
+    pub fn create_split(
+        owner: Principal,
+        author: &SecretKey,
+        time: u64,
+        nonce: u64,
+        dir: Id,
+    ) -> (Self, Entry) {
+        let entry = Entry::sign(
+            None,
+            0,
+            None,
+            Vec::new(),
+            time,
+            &[Act::Genesis {
+                owner,
+                nonce,
+                dir: Some(dir),
+            }],
+            author,
+        );
+        let log = Self::from_genesis(&entry).expect("a genesis entry that was just made");
+        (log, entry)
+    }
+
     fn owner_of(entry: &Entry) -> Result<Principal, Error> {
+        Self::genesis_of(entry).map(|(owner, _)| owner)
+    }
+
+    /// The owner and the top dir that a first entry says.
+    pub(crate) fn genesis_of(entry: &Entry) -> Result<(Principal, Id), Error> {
         let acts = entry.open()?;
         let h = &entry.header;
         match acts.as_slice() {
-            [Act::Genesis { owner, .. }]
+            [Act::Genesis { owner, dir, .. }]
                 if h.log.is_none() && h.seq == 0 && h.prev.is_none() && h.deps.is_empty() =>
             {
-                Ok(*owner)
+                let top = dir.unwrap_or(Id {
+                    entry: entry.hash(),
+                    index: 0,
+                });
+                Ok((*owner, top))
             }
             _ => Err(Error::invalid("not the first entry of a log".into())),
         }
@@ -322,7 +395,7 @@ impl Log {
     ///
     /// When the entry is not a good first entry.
     pub fn from_genesis(entry: &Entry) -> Result<Self, Error> {
-        let owner = Self::owner_of(entry)?;
+        let (owner, top) = Self::genesis_of(entry)?;
         let id = entry.hash();
         let mut space = Self {
             id,
@@ -332,6 +405,8 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            settled: BTreeSet::new(),
+            top,
             state: State::default(),
         };
         space.known.insert(
@@ -372,6 +447,7 @@ impl Log {
 
     fn with_base(snapshot: Snapshot, owner: Principal) -> Result<Self, Error> {
         let id = snapshot.genesis.hash();
+        let (_, top) = Self::genesis_of(&snapshot.genesis)?;
         let mut space = Self {
             id,
             owner,
@@ -380,6 +456,8 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            settled: BTreeSet::new(),
+            top,
             state: State::default(),
         };
         space.set_base(snapshot)?;
@@ -422,12 +500,10 @@ impl Log {
         self.id
     }
 
-    /// The ID of the top dir: the first act of the log.
+    /// The ID of the top dir: the first act of the log, or the dir it took
+    /// over in a split.
     pub fn top(&self) -> Id {
-        Id {
-            entry: self.id,
-            index: 0,
-        }
+        self.top
     }
 
     pub fn owner(&self) -> Principal {
@@ -718,7 +794,7 @@ impl Log {
         // What the base and each entry do.
         if let Some(base) = &self.base {
             for (file, kind, versions) in &base.snapshot.summary.files {
-                state.kinds.insert(*file, (BASE, *kind));
+                state.kinds.insert(*file, vec![(BASE, *kind)]);
                 for version in versions {
                     state.versions.push(Ver {
                         at: BASE,
@@ -738,11 +814,17 @@ impl Log {
                 }
             }
             for (id, dir, child) in &base.snapshot.summary.links {
-                add_link(&mut state, BASE, *id, *dir, *child, true);
+                add_link(&mut state, BASE, *id, (*dir, *child), true, None);
             }
             for (id, dir, child) in &base.snapshot.summary.refs {
-                add_link(&mut state, BASE, *id, *dir, *child, false);
+                add_link(&mut state, BASE, *id, (*dir, *child), false, None);
             }
+            for (id, dir, child, log, place) in &base.snapshot.summary.outside {
+                add_link(&mut state, BASE, *id, (*dir, *child), *place, Some(*log));
+            }
+            state
+                .away
+                .extend(base.snapshot.summary.moved.iter().copied());
             state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
@@ -799,13 +881,18 @@ impl Log {
         }
         for at in 0..n {
             let h = state.order[at];
-            record(&mut state, at, &self.known[&h]);
+            record(&mut state, at, &self.known[&h], (self.top, self.owner));
         }
         // Step 1.
         state.stale = vec![false; n];
         let mut causal = vec![false; n];
         for i in 0..n {
             causal[i] = self.check_at(&state, i, &causal, None).is_ok();
+            if causal[i] {
+                for (m, set) in self.move_sets(&state, i, &causal, None) {
+                    state.moves[m].causal = set;
+                }
+            }
         }
         // Step 2.
         let checkpoints: Vec<usize> = (0..n)
@@ -828,7 +915,12 @@ impl Log {
                 continue;
             }
             match self.check_at(&state, i, &valid, Some(&causal)) {
-                Ok(()) => valid[i] = true,
+                Ok(()) => {
+                    valid[i] = true;
+                    for (m, set) in self.move_sets(&state, i, &valid, Some(&causal)) {
+                        state.moves[m].valid = set;
+                    }
+                }
                 Err(why) => {
                     state.why.insert(state.order[i], why.to_string());
                 }
@@ -874,7 +966,7 @@ impl Log {
         state.place.insert(hash, n);
         state.order.push(hash);
         state.past.push(past);
-        record(state, n, k);
+        record(state, n, k, (self.top, self.owner));
         // Steps 1 and 3 for the new entry alone; step 2 has nothing to do.
         state.stale.push(false);
         state.causal.push(false);
@@ -893,13 +985,26 @@ impl Log {
             self.state.stale = stale;
         }
         self.state.causal[n] = causal;
-        let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
-        let state = &mut self.state;
-        match valid {
-            Ok(()) => state.valid[n] = true,
-            Err(why) => {
-                state.why.insert(hash, why.to_string());
+        if causal {
+            for (m, set) in self.move_sets(&self.state, n, &self.state.causal, None) {
+                self.state.moves[m].causal = set;
             }
+        }
+        let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
+        if valid.is_ok() {
+            self.state.valid[n] = true;
+            for (m, set) in self.move_sets(
+                &self.state,
+                n,
+                &self.state.valid,
+                Some(&self.state.causal),
+            ) {
+                self.state.moves[m].valid = set;
+            }
+        }
+        let state = &mut self.state;
+        if let Err(why) = valid {
+            state.why.insert(hash, why.to_string());
         }
         for p in k.entry.header.parents() {
             state.heads.remove(&p);
@@ -913,6 +1018,37 @@ impl Log {
         *last = (*last).max((header.seq, hash));
         self.state.tree = self.view_at(None, &self.state.valid, None).tree().clone();
         true
+    }
+
+    /// What each `Moved` act of the entry at `i` takes out of the log, at
+    /// that point: (its place in `state.moves`, the IDs).
+    fn move_sets(
+        &self,
+        state: &State,
+        i: usize,
+        valid: &[bool],
+        causal: Option<&[bool]>,
+    ) -> Vec<(usize, BTreeSet<Id>)> {
+        let mine: Vec<usize> = (0..state.moves.len())
+            .filter(|&m| state.moves[m].at == i)
+            .collect();
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        let view = View {
+            log: self,
+            state,
+            at: Some(i),
+            valid,
+            causal,
+            known_tree: None,
+            tree: std::cell::OnceCell::new(),
+            chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
+        };
+        mine.into_iter()
+            .map(|m| (m, view.moving(state.moves[m].node)))
+            .collect()
     }
 
     fn is_checkpoint(&self, state: &State, i: usize) -> bool {
@@ -940,6 +1076,7 @@ impl Log {
             known_tree: None,
             tree: std::cell::OnceCell::new(),
             chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
         };
         view.check(&k.entry, &k.acts, h == self.id)
     }
@@ -960,6 +1097,7 @@ impl Log {
             known_tree: tree,
             tree: std::cell::OnceCell::new(),
             chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
         }
     }
 
@@ -979,13 +1117,14 @@ impl Log {
         here.into_iter().chain(base).max_by_key(|(h, s)| (*s, *h))
     }
 
-    /// Makes, signs and adds an entry by `author` after every entry here.
-    /// `time` is the time now, in milliseconds since 1970.
+    /// Makes and signs an entry by `author` after every entry here, and
+    /// checks it, but does not add it: so a node can check two entries in
+    /// two logs before it adds either (a move between logs).
     ///
     /// # Errors
     ///
-    /// When `author` may not do these acts now. Nothing is added then.
-    pub fn write(&mut self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
+    /// When `author` may not do these acts now.
+    pub fn prepare(&self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
         let me = author.public();
         let prev = self.last_of(me);
         let deps: Vec<Hash> = self
@@ -1010,6 +1149,17 @@ impl Log {
             author,
         );
         self.now().check(&entry, &acts, false)?;
+        Ok(entry)
+    }
+
+    /// Makes, signs and adds an entry by `author` after every entry here.
+    /// `time` is the time now, in milliseconds since 1970.
+    ///
+    /// # Errors
+    ///
+    /// When `author` may not do these acts now. Nothing is added then.
+    pub fn write(&mut self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
+        let entry = self.prepare(author, time, acts)?;
         self.insert(vec![entry.clone()])?;
         Ok(entry)
     }
@@ -1047,8 +1197,14 @@ impl Log {
             .collect();
         let mut out = Vec::new();
         for h in stale {
-            self.rebased.insert(h);
             let k = &self.known[&h];
+            // A move between logs is not written again as it was: what
+            // it adopted in the other log is from before. The node sees it
+            // in `unsettled`.
+            if has_move(&k.acts) {
+                continue;
+            }
+            self.rebased.insert(h);
             let acts: Vec<Act> = k.acts.iter().filter_map(|a| self.again(a)).collect();
             if !acts.is_empty() {
                 out.push((k.entry.header.time, acts));
@@ -1136,6 +1292,7 @@ impl Log {
         }
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
+        std::mem::swap(&mut compacted.settled, &mut self.settled);
         *self = compacted;
         true
     }
@@ -1177,7 +1334,10 @@ impl Log {
             .known
             .iter()
             .filter(|(h, k)| {
-                k.entry.header.author == author && !fresh.has(**h) && !fresh.base_has(&k.entry)
+                k.entry.header.author == author
+                    && !fresh.has(**h)
+                    && !fresh.base_has(&k.entry)
+                    && !has_move(&k.acts)
             })
             .map(|(_, k)| {
                 let acts = k.acts.iter().filter_map(|a| fresh.again(a)).collect();
@@ -1193,8 +1353,34 @@ impl Log {
     /// `act` made ready to be written again on top: a change comes after the
     /// newest versions now. Checkpoints are not written again.
     fn again(&self, act: &Act) -> Option<Act> {
+        let view = self.now();
+        let gone = |id: &Id| view.kind(*id).is_none() && view.gone_to(*id).is_some();
+        // What is about a file or dir that went to another log goes there
+        // (see `unsettled`), not here.
+        let away = match act {
+            Act::Create { dir, .. } => gone(dir),
+            Act::Change { file, .. } => gone(file),
+            Act::Link {
+                dir,
+                child,
+                log: None,
+                ..
+            }
+            | Act::Unlink { dir, child } => gone(dir) || gone(child),
+            Act::Give {
+                on: Resource::Node(id),
+                ..
+            } => gone(id),
+            _ => false,
+        };
+        if away {
+            return None;
+        }
         match act {
-            Act::Checkpoint { .. } | Act::Genesis { .. } => None,
+            Act::Checkpoint { .. }
+            | Act::Genesis { .. }
+            | Act::Moved { .. }
+            | Act::Adopt { .. } => None,
             Act::Change {
                 file,
                 name,
@@ -1283,15 +1469,21 @@ impl Log {
         let newest = view.latest_epochs();
         let mut parents: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         let mut under: BTreeMap<(Hash, Id), Vec<(Id, &Wrapped)>> = BTreeMap::new();
+        // The keys of dirs that went to another log are followed too, as
+        // in older epochs: what was wrapped under them here still opens.
         for (at, id, w) in &self.state.wraps {
-            if view.counts(*at)
-                && view.kind(*id) == Some(FileKind::Dir)
-                && (!newest.contains(&w.epoch)
-                    || parents
-                        .entry(*id)
-                        .or_insert_with(|| view.key_dirs(*id))
-                        .contains(&w.dir))
-            {
+            let here = view.kind(*id) == Some(FileKind::Dir);
+            let follow = if here {
+                view.wrap_counts(*at, *id, w)
+                    && (!newest.contains(&w.epoch)
+                        || parents
+                            .entry(*id)
+                            .or_insert_with(|| view.key_dirs(*id))
+                            .contains(&w.dir))
+            } else {
+                view.counts(*at) && view.was_dir(*id)
+            };
+            if follow {
                 under.entry((w.epoch, w.dir)).or_default().push((*id, w));
             }
         }
@@ -1323,7 +1515,7 @@ impl Log {
             .iter()
             .filter(move |(at, f, w)| {
                 *f == id
-                    && view.counts(*at)
+                    && view.wrap_counts(*at, *f, w)
                     && (dirs.contains(&w.dir) || !newest.contains(&w.epoch))
             })
             .map(|(_, _, w)| w)
@@ -1365,7 +1557,7 @@ impl Log {
         // with the commitments of those keys.
         let mut have: BTreeMap<Id, BTreeMap<Id, BTreeSet<Hash>>> = BTreeMap::new();
         for (at, id, w) in self.wraps_in(ring, epoch) {
-            if view.counts(at) {
+            if view.wrap_counts(at, id, w) {
                 have.entry(id)
                     .or_default()
                     .entry(w.dir)
@@ -1442,7 +1634,7 @@ impl Log {
         };
         let view = self.now();
         self.wraps_in(ring, epoch)
-            .filter(|(at, f, w)| *f == id && w.dir == dir && view.counts(*at))
+            .filter(|(at, f, w)| *f == id && w.dir == dir && view.wrap_counts(*at, *f, w))
             .map(|(_, _, w)| w.commit)
             .collect()
     }
@@ -1457,14 +1649,14 @@ impl Log {
             .state
             .wraps
             .iter()
-            .filter(|(at, _, w)| w.epoch == epoch && view.counts(*at))
+            .filter(|(at, id, w)| w.epoch == epoch && view.wrap_counts(*at, *id, w))
             .map(|(_, id, w)| (*id, w.dir))
             .collect();
         wraps.extend(
             self.state
                 .versions
                 .iter()
-                .filter(|v| view.counts(v.at))
+                .filter(|v| view.counts(v.at) && view.fresh(v.file, v.at))
                 .filter_map(|v| {
                     let w = v.version.key.as_ref()?;
                     (w.epoch == epoch).then_some((v.file, w.dir))
@@ -1501,6 +1693,7 @@ impl Log {
             for r in &x.refs {
                 if let KeyRef::Dir(e, dir) = r
                     && *e == epoch
+                    && view.fresh(*dir, *at)
                 {
                     devices.entry(x.to).or_default().insert(*dir);
                 }
@@ -1600,7 +1793,7 @@ impl Log {
         self.state
             .wraps
             .iter()
-            .filter(|(at, id, w)| *id == child && w.epoch == epoch && view.counts(*at))
+            .filter(|(at, id, w)| *id == child && w.epoch == epoch && view.wrap_counts(*at, *id, w))
             .find_map(|(_, _, w)| crypto::unwrap(&ring.dir(epoch, w.dir)?, w))
     }
 
@@ -1641,6 +1834,9 @@ impl Log {
         let Some(epoch) = self.epoch() else {
             return Vec::new();
         };
+        if self.moved_to().is_some() {
+            return Vec::new();
+        }
         let view = self.now();
         let mut want: BTreeSet<(PublicKey, KeyRef)> = BTreeSet::new();
         // The owner gets the root key: a key itself, or each device of an
@@ -1688,7 +1884,14 @@ impl Log {
                 x.recipient.as_ref().map(|b| b.0.as_slice())
                     == view.recipient(x.to).as_ref().map(|k| &k[..])
             })
-            .flat_map(|(_, x)| x.refs.iter().map(move |r| (x.to, r)))
+            .flat_map(|(at, x)| {
+                x.refs
+                    .iter()
+                    .filter(|r| match r {
+                        KeyRef::Dir(_, id) | KeyRef::File(id, _) => view.fresh(*id, *at),
+                    })
+                    .map(move |r| (x.to, r))
+            })
             .collect();
         let covers = |have: &KeyRef, want: &KeyRef| match (have, want) {
             (KeyRef::Dir(a, d), KeyRef::Dir(b, x)) => {
@@ -1752,6 +1955,9 @@ impl Log {
     /// to the key its commitment says. So a dir whose only key does not
     /// open (a creator with no key made it up) gets a key in a new epoch.
     pub fn needs_new_epoch_with(&self, now: u64, ring: &Keyring) -> bool {
+        if self.moved_to().is_some() {
+            return false;
+        }
         let Some(epoch) = self.epoch() else {
             return true;
         };
@@ -1767,7 +1973,7 @@ impl Log {
             .iter()
             .filter(|(at, id, w)| {
                 w.epoch == epoch
-                    && view.counts(*at)
+                    && view.wrap_counts(*at, *id, w)
                     && view.key_dirs(*id).contains(&w.dir)
                     && ring
                         .dir(epoch, w.dir)
@@ -1791,9 +1997,16 @@ impl Log {
             .sealed
             .iter()
             .filter(|(at, _)| view.counts(*at))
-            .any(|(_, x)| {
+            .any(|(at, x)| {
                 let who = Principal::Key(x.to);
+                // Keys of what went to another log, or of what came back
+                // after they were given, are of no use here now.
                 x.refs.iter().any(|r| match r {
+                    KeyRef::Dir(_, id) | KeyRef::File(id, _)
+                        if view.kind(*id).is_none() || !view.fresh(*id, *at) =>
+                    {
+                        false
+                    }
                     KeyRef::Dir(e, dir) => {
                         *e == epoch
                             && !view.holds(
@@ -1996,7 +2209,7 @@ impl Log {
             .into_iter()
             .flatten()
             .map(|&i| &self.state.versions[i])
-            .filter(|v| view.counts(v.at))
+            .filter(|v| view.counts(v.at) && view.fresh(id, v.at))
             .map(|v| v.version.clone())
             .collect();
         versions.sort_by_key(|v| (v.time, v.id));
@@ -2116,6 +2329,17 @@ impl Log {
             .collect();
         links.sort();
         links.dedup();
+        // Links to other logs from dirs in the tree, with the log they name.
+        let mut outside: Vec<(bool, Id, Id, Id, Hash)> = self
+            .state
+            .links
+            .iter()
+            .filter(|l| view.in_tree(l.dir) && view.kind(l.child).is_none() && view.live(l))
+            .filter_map(|l| Some((l.place, l.child, l.dir, l.id, view.link_log(l)?)))
+            .collect();
+        outside.sort();
+        outside.dedup();
+        let moved = self.moved_to();
         // Sorted: the grants of a base come in another order than the same
         // grants from entries.
         let mut grants: Vec<(Id, bool)> = self
@@ -2124,7 +2348,7 @@ impl Log {
             .map(|g| (g.given.id, g.in_effect))
             .collect();
         grants.sort();
-        Hash::of_value(&(files, links, grants))
+        Hash::of_value(&(files, links, outside, moved, grants))
     }
 }
 
@@ -2162,8 +2386,21 @@ impl Keyring {
     }
 }
 
+/// Says if `acts` move files or dirs between logs.
+fn has_move(acts: &[Act]) -> bool {
+    acts.iter()
+        .any(|a| matches!(a, Act::Moved { .. } | Act::Adopt { .. }))
+}
+
 /// Puts a link into `state`.
-fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: bool) {
+fn add_link(
+    state: &mut State,
+    at: usize,
+    id: Id,
+    (dir, child): (Id, Id),
+    place: bool,
+    log: Option<Hash>,
+) {
     let i = state.links.len();
     state.links.push(Lnk {
         at,
@@ -2171,6 +2408,7 @@ fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: boo
         dir,
         child,
         place,
+        log,
     });
     state.by_child.entry(child).or_default().push(i);
     state.by_dir.entry(dir).or_default().push(i);
@@ -2179,26 +2417,86 @@ fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: boo
     }
 }
 
+/// The ID of the grant `n` of the `Adopt` act `act`. It is made from the
+/// act, so it proves itself as other IDs do.
+pub(crate) fn adopted_grant_id(act: Id, n: usize) -> Id {
+    Id {
+        entry: Hash::of_value(&("fileOS adopted grant", act, n as u64)),
+        index: 0,
+    }
+}
+
 /// Puts what the entry at place `at` does into `state`: its versions, links,
-/// grants, take-backs, groups, keys and vouches.
-fn record(state: &mut State, at: usize, k: &Known) {
+/// grants, take-backs, groups, keys and vouches. `log` is the top dir and
+/// the owner of the log.
+fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
     let h = state.order[at];
     let first = state.versions.len();
     for (index, act) in k.acts.iter().enumerate() {
-        if let Some(ver) = version_of(&k.entry, index, act, at) {
-            state.versions.push(ver);
-        }
+        state
+            .versions
+            .extend(versions_of(&k.entry, index, act, at));
         let id = Id {
             entry: h,
             index: index as u32,
         };
         match act {
             Act::Genesis { .. } => {
-                state.kinds.insert(id, (at, FileKind::Dir));
+                state.kinds.entry(log.0).or_default().push((at, FileKind::Dir));
+            }
+            Act::Moved { node, to, genesis } => state.moves.push(Mov {
+                at,
+                act: id,
+                node: *node,
+                to: *to,
+                split: genesis.is_some(),
+                causal: BTreeSet::new(),
+                valid: BTreeSet::new(),
+            }),
+            Act::Adopt { nodes, grants, .. } => {
+                for n in nodes {
+                    state.kinds.entry(n.id).or_default().push((at, n.kind));
+                    if let [dir] = n.dirs.as_slice() {
+                        add_link(state, at, id, (*dir, n.id), true, None);
+                    }
+                    for w in &n.keys {
+                        state.wraps.push((at, n.id, w.clone()));
+                        if n.kind == FileKind::Dir {
+                            state
+                                .commits
+                                .entry(n.id)
+                                .or_default()
+                                .push((at, w.epoch, w.commit));
+                        }
+                    }
+                }
+                state.adopts.push((at, id, nodes.iter().map(|n| n.id).collect()));
+                // The grants of a split are given by the owner, who alone
+                // may write it; those of a move by its author, so they
+                // give only what the author has.
+                let split = nodes.first().is_some_and(|n| n.id == log.0);
+                let giver = if split {
+                    log.1
+                } else {
+                    Principal::Key(k.entry.header.author)
+                };
+                for (n, g) in grants.iter().enumerate() {
+                    state.gives.push(Giv {
+                        at,
+                        given: Given {
+                            id: adopted_grant_id(id, n),
+                            giver,
+                            to: g.to,
+                            effect: g.effect,
+                            permissions: g.permissions.clone(),
+                            on: Resource::Node(g.on),
+                        },
+                    });
+                }
             }
             Act::Create { kind, dir, key, .. } => {
-                state.kinds.insert(id, (at, *kind));
-                add_link(state, at, id, *dir, id, true);
+                state.kinds.entry(id).or_default().push((at, *kind));
+                add_link(state, at, id, (*dir, id), true, None);
                 if let Some(w) = key {
                     state.wraps.push((at, id, w.clone()));
                     if *kind == FileKind::Dir {
@@ -2220,9 +2518,9 @@ fn record(state: &mut State, at: usize, k: &Known) {
                 child,
                 key,
                 place,
-                ..
+                log,
             } => {
-                add_link(state, at, id, *dir, *child, *place);
+                add_link(state, at, id, (*dir, *child), *place, *log);
                 if let Some(w) = key {
                     state.wraps.push((at, *child, w.clone()));
                 }
@@ -2302,14 +2600,41 @@ fn record(state: &mut State, at: usize, k: &Known) {
     }
 }
 
-/// The version that `act` makes, if it makes one.
+/// The versions that `act` makes.
+fn versions_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Vec<Ver> {
+    if let Act::Adopt { nodes, .. } = act {
+        return nodes
+            .iter()
+            .flat_map(|n| {
+                n.heads.iter().map(|h| Ver {
+                    at,
+                    file: n.id,
+                    old: false,
+                    version: Version {
+                        id: h.version,
+                        name: h.name.clone(),
+                        content: h.content,
+                        author: h.author,
+                        time: h.time,
+                        parents: Vec::new(),
+                        key: h.key.clone(),
+                    },
+                })
+            })
+            .collect();
+    }
+    version_of(entry, index, act, at).into_iter().collect()
+}
+
+/// The version that `act` makes, if it makes one (an `Adopt` makes many:
+/// see [`versions_of`]).
 fn version_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Option<Ver> {
     let id = Id {
         entry: entry.hash(),
         index: index as u32,
     };
     let (file, name, content, parents, key) = match act {
-        Act::Genesis { .. } => (id, "", Content::empty(), Vec::new(), None),
+        Act::Genesis { dir: None, .. } => (id, "", Content::empty(), Vec::new(), None),
         Act::Create {
             name, content, key, ..
         } => (id, name.as_str(), *content, Vec::new(), key.clone()),

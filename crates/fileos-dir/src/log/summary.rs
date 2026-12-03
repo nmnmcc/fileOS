@@ -19,6 +19,12 @@ pub struct Summary {
     pub links: Vec<(Id, Id, Id)>,
     /// Every live reference: (the act that made it, the dir, the child).
     pub refs: Vec<(Id, Id, Id)>,
+    /// Every live link to a file or dir in another log: (the act that made
+    /// it, the dir, the child, the log of the child, a place).
+    pub outside: Vec<(Id, Id, Id, Hash, bool)>,
+    /// Files and dirs that went to another log, with the log: those that
+    /// links name, and the top dir when this log goes on in another.
+    pub moved: Vec<(Id, Hash)>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

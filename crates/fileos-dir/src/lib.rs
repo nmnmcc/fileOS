@@ -29,11 +29,14 @@ pub mod work;
 
 #[doc(inline)]
 pub use entry::{
-    Act, Content, Effect, Entry, FileKind, Header, Id, KeyRef, NAME_MAX, Permission, Principal,
+    Act, Adopted, AdoptedGrant, Content, Effect, Entry, FileKind, Head, Header, Id, KeyRef, NAME_MAX, Permission, Principal,
     Resource, Retention, Sealed, good_name,
 };
 #[doc(inline)]
-pub use log::{EPOCH_MAX_AGE, File, Given, Grant, Keyring, Log, Snapshot, Summary, Version};
+pub use log::{
+    EPOCH_MAX_AGE, File, Given, Grant, Keyring, Leave, Leaving, Log, Move, Snapshot, Summary,
+    Unsettled, Version,
+};
 #[doc(inline)]
 pub use sync::{Contents, Event, Msg, Node, Sealing, Step};
 
