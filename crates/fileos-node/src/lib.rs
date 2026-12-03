@@ -1898,6 +1898,33 @@ mod tests {
         assert_eq!(unique.len(), names.len(), "{names:?}");
     }
 
+    /// Many links taken back while the node makes checkpoints of its home
+    /// space: every mark is still there and counts.
+    #[test]
+    fn marks_of_links_taken_back_stay_over_checkpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        node.inner().checkpoint_after = 10;
+        let origin = "http://chat.localhost:1";
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        for i in 0..60 {
+            let (url, _) = node
+                .sign_link(&format!("{origin}/{i}"), "GET", now(), 3600)
+                .unwrap();
+            node.revoke_link("chat", origin, &url, now()).unwrap();
+            assert_eq!(node.taken_back_links("chat").len(), i + 1, "after {i}");
+        }
+        let inner = node.inner();
+        let home = inner.node.log(inner.home).unwrap();
+        assert!(home.base().is_some(), "the home space has a checkpoint");
+    }
+
     /// Entries of `author` that make a file named `name` and count.
     fn copies(log: &fileos_dir::Log, author: PublicKey, name: &str) -> usize {
         log.iter()
