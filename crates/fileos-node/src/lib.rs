@@ -221,6 +221,15 @@ struct Inner {
     /// The mounts in memory, with the home space and its heads they come
     /// from. They are read again when the home space changes.
     mounts: RefCell<Option<MountsAt>>,
+    /// After this many entries in a space it owns, the node makes a
+    /// checkpoint ([`CHECKPOINT_AFTER`]).
+    checkpoint_after: usize,
+    /// For each space: its heads after the last checkpoint this node made.
+    /// No new one is made while they are the same.
+    checkpointed: BTreeMap<Hash, Vec<Hash>>,
+    /// True while this node makes a checkpoint, so that it does not make
+    /// another from inside.
+    checkpointing: bool,
 }
 
 /// The mounts, as read from a home space at some heads.
@@ -550,6 +559,9 @@ impl Node {
             rendezvous_tag: 0,
             rendezvous_sent: None,
             mounts: RefCell::new(None),
+            checkpoint_after: CHECKPOINT_AFTER,
+            checkpointed: BTreeMap::new(),
+            checkpointing: false,
             told: BTreeSet::new(),
         };
         // Follow the mounted spaces that are not here yet.
@@ -1371,6 +1383,16 @@ impl Inner {
     }
 
     fn checkpoint(&mut self, space: Hash, changed: &Changed) -> Result<(), Error> {
+        let was = std::mem::replace(&mut self.checkpointing, true);
+        let result = self.checkpoint_inner(space, changed);
+        self.checkpointing = was;
+        if let Some(s) = self.node.space(space) {
+            self.checkpointed.insert(space, s.heads());
+        }
+        result
+    }
+
+    fn checkpoint_inner(&mut self, space: Hash, changed: &Changed) -> Result<(), Error> {
         let step = self
             .node
             .checkpoint(space, (self.clock)(), Retention::default())?;
@@ -1717,7 +1739,13 @@ impl Inner {
         let Some(s) = self.node.space(space) else {
             return;
         };
-        if s.len() < CHECKPOINT_AFTER || s.owner() != Principal::Key(self.key.public()) {
+        // Not from inside a checkpoint, and not again while nothing came
+        // after the last one (as when the log cannot compact to it).
+        if self.checkpointing
+            || s.len() < self.checkpoint_after
+            || s.owner() != Principal::Key(self.key.public())
+            || self.checkpointed.get(&space) == Some(&s.heads())
+        {
             return;
         }
         if let Err(e) = self.checkpoint(space, changed) {
@@ -1852,5 +1880,39 @@ mod tests {
         let names = settle_names(&files);
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
+    }
+
+    /// With a limit of one entry, a log is over the limit again just after
+    /// a checkpoint (it has the checkpoint): the node makes one checkpoint
+    /// for each change, and not one from inside another, with no end.
+    #[test]
+    fn a_checkpoint_does_not_make_another_from_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        node.inner().checkpoint_after = 1;
+        let home = node.status().home;
+        let checkpoints = |node: &Node| {
+            node.inner()
+                .node
+                .space(home)
+                .unwrap()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.open().as_deref(),
+                        Ok([fileos_dir::Act::Checkpoint { .. }])
+                    )
+                })
+                .count()
+        };
+        for i in 0..3u8 {
+            node.put(&format!("/f{i}"), &[i]).unwrap();
+            let s = node.status();
+            let space = s.spaces.iter().find(|x| x.id == home).unwrap();
+            assert!(space.base.is_some(), "it compacted");
+            assert_eq!(checkpoints(&node), 1, "only the checkpoint of the base");
+        }
+        assert_eq!(node.read("/f2").unwrap(), [2]);
     }
 }
