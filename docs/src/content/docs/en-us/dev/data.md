@@ -268,12 +268,21 @@ data is right, it only takes more space for a time. A checkpoint says:
 "the state up to these heads is final".
 
 - **Compaction.** History before an owner-signed checkpoint becomes a
-  snapshot. Other checkpoints keep the log that shows the right to sign.
+  snapshot, on every node, at once when the checkpoint comes in. So on every
+  node the state after a checkpoint is its summary and the entries after
+  it. Other checkpoints keep the log that shows the right to sign.
   Only the entries that the retention policy keeps stay, deletes
   ("tombstones") go, and access control keeps only the members at that point,
   as Kafka does for each key. New nodes can start from the snapshot. Old bodies can be
   deleted first, and the small headers at the next checkpoint. Loro can cut
   history in the same way (shallow snapshots).
+  Entries made at the same time as the checkpoint have no effect: they go
+  too, and only their hashes stay, as long as deleted files do.
+- **Limit for now: two checkpoints at the same time.** When the owner and a
+  holder of `data.checkpoint` make checkpoints at the same time (neither in
+  the past of the other), a node that has both finds the state of one of
+  them wrong. A node that got only that one first took it as its base, and
+  can have another state until a later checkpoint.
 - **Finality.** An entry that comes after a checkpoint but says it is older is
   not taken. Without this, a stolen device could make writes that say they
   are old, and nobody could tell them from a late honest write.

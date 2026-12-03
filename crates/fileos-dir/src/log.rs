@@ -58,6 +58,9 @@ use crate::entry::{
 /// The place of what came from the base, before every entry.
 const BASE: usize = usize::MAX;
 
+/// Why a stale entry has no effect.
+const STALE: &str = "made at the same time as a checkpoint; it is put on top again";
+
 /// An epoch older than this is changed for a new one, so that keys of
 /// deleted data and old secrets stop being of use (a policy, with a
 /// default: 30 days, the time deleted files stay in the bin).
@@ -145,11 +148,14 @@ struct Known {
     acts: Vec<Act>,
 }
 
+mod moves;
 mod past;
 mod summary;
 mod tree;
 mod view;
 
+#[doc(inline)]
+pub use moves::{Leave, Leaving, Move, Unsettled};
 #[doc(inline)]
 pub use summary::Summary;
 
@@ -177,6 +183,24 @@ struct Lnk {
     child: Id,
     /// A place (the parent of `child`), not a reference.
     place: bool,
+    /// The log of `child`, for a link to another log.
+    log: Option<Hash>,
+}
+
+/// A `Moved` act, with the place of its entry in causal order.
+#[derive(Clone, Debug)]
+struct Mov {
+    at: usize,
+    act: Id,
+    node: Id,
+    to: Hash,
+    /// A split: the links to `node` stay, and name `to`.
+    split: bool,
+    /// The files and dirs that move: `node` and everything under it in the
+    /// causal past of the act, as step 1 finds them (`causal`) and as step
+    /// 3 finds them (`valid`). Empty while the act has no effect.
+    causal: BTreeSet<Id>,
+    valid: BTreeSet<Id>,
 }
 
 /// A grant, with the place of its entry in causal order.
@@ -184,6 +208,17 @@ struct Lnk {
 struct Giv {
     at: usize,
     given: Given,
+}
+
+/// A cache of `Summary::made_here` for each checkpoint. It is not part of
+/// what the state is, so it is not shown.
+#[derive(Clone, Default)]
+struct Made(std::cell::RefCell<BTreeMap<usize, std::sync::Arc<BTreeSet<Id>>>>);
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Made")
+    }
 }
 
 /// The state worked out from the base and the entries.
@@ -196,9 +231,24 @@ struct State {
     past: Vec<Past>,
     versions: Vec<Ver>,
     by_file: BTreeMap<Id, Vec<usize>>,
-    /// The kind of each file and dir, with the place of the act that made
-    /// it.
-    kinds: BTreeMap<Id, (usize, FileKind)>,
+    /// The kind of each file and dir, with the place of each act that made
+    /// it or brought it in (a file can leave the log and come back).
+    kinds: BTreeMap<Id, Vec<(usize, FileKind)>>,
+    /// The `Moved` acts.
+    moves: Vec<Mov>,
+    /// The `Adopt` acts: (place of the entry, the act, the IDs it brings).
+    adopts: Vec<(usize, Id, Vec<Id>)>,
+    /// From the base: files and dirs that went to another log, and links
+    /// still name.
+    away: BTreeMap<Id, Hash>,
+    /// From the base: the moves out of this log (see `Summary::moves`).
+    base_moves: Vec<(Id, Hash, Id, Id, u64)>,
+    /// From the base: the `Again` marks (see `Summary::again`).
+    base_again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
+    /// For each checkpoint (by place): the files and dirs made here that
+    /// its summary keeps (see `Summary::made_here`). Worked out when first
+    /// needed; what comes after a checkpoint does not change it.
+    made: Made,
     links: Vec<Lnk>,
     /// Places in `links`, by child.
     by_child: BTreeMap<Id, Vec<usize>>,
@@ -259,6 +309,37 @@ struct Base {
     /// Hashes that entries may come after although they are not here: the
     /// past of the checkpoint, as far as new entries name it.
     gone: BTreeSet<Hash>,
+    /// Stale entries that a compaction dropped, with their authors, numbers
+    /// and times: they had no effect, so only this stays, for as long as the
+    /// checkpoint keeps deleted files. One that comes again is not taken
+    /// (its acts were put on top already), entries after it may come in,
+    /// and it counts as had, so peers do not send it again and again.
+    stale: BTreeMap<Hash, Dropped>,
+}
+
+/// What a node keeps of a log besides its entries and snapshot.
+///
+/// It is of this node only, and not in the signed summary. A node saves it
+/// with the log and gives it back after a restart, so that it never writes
+/// the acts of a stale entry two times.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalState {
+    /// The stale entries that a compaction dropped: (hash, author, number,
+    /// time).
+    pub stale: Vec<(Hash, PublicKey, u64, u64)>,
+    /// The acts of dropped stale entries that were not put on top again
+    /// yet: (author, time, acts).
+    pub dropped: Vec<(PublicKey, u64, Vec<Act>)>,
+    /// The stale entries here whose acts were put on top again.
+    pub rebased: Vec<Hash>,
+}
+
+/// A stale entry that a compaction dropped.
+#[derive(Clone, Copy, Debug)]
+struct Dropped {
+    author: PublicKey,
+    seq: u64,
+    time: u64,
 }
 
 /// One log: its entries and the state that comes from them. A log holds
@@ -275,6 +356,13 @@ pub struct Log {
     waiting: BTreeMap<Hash, Entry>,
     /// Stale entries of this node whose acts were already put on top again.
     rebased: BTreeSet<Hash>,
+    /// The acts of the stale entries that the last compaction dropped
+    /// before they were put on top again, by author, for
+    /// [`take_stale`](Self::take_stale). The next compaction puts new ones
+    /// in their place.
+    dropped: Vec<(PublicKey, u64, Vec<Act>)>,
+    /// The top dir: made by the first entry, or the dir it takes over.
+    top: Id,
     state: State,
 }
 
@@ -303,17 +391,65 @@ impl Log {
         (log, entry)
     }
 
+    /// Makes a new log owned by `owner` that takes over the dir `dir` of
+    /// another log (a split). Its top dir is `dir`, which has no versions
+    /// until an [`Act::Adopt`] brings them. `author` signs the first entry.
+    ///
+    /// # Panics
+    ///
+    /// Never: the first entry it makes is always good.
+    pub fn create_split(
+        owner: Principal,
+        author: &SecretKey,
+        time: u64,
+        nonce: u64,
+        dir: Id,
+    ) -> (Self, Entry) {
+        let entry = Entry::sign(
+            None,
+            0,
+            None,
+            Vec::new(),
+            time,
+            &[Act::Genesis {
+                owner,
+                nonce,
+                dir: Some(dir),
+            }],
+            author,
+        );
+        let log = Self::from_genesis(&entry).expect("a genesis entry that was just made");
+        (log, entry)
+    }
+
     fn owner_of(entry: &Entry) -> Result<Principal, Error> {
+        Self::genesis_of(entry).map(|(owner, _)| owner)
+    }
+
+    /// The owner and the top dir that a first entry says.
+    pub(crate) fn genesis_of(entry: &Entry) -> Result<(Principal, Id), Error> {
         let acts = entry.open()?;
         let h = &entry.header;
         match acts.as_slice() {
-            [Act::Genesis { owner, .. }]
+            [Act::Genesis { owner, dir, .. }]
                 if h.log.is_none() && h.seq == 0 && h.prev.is_none() && h.deps.is_empty() =>
             {
-                Ok(*owner)
+                let top = dir.unwrap_or(Id {
+                    entry: entry.hash(),
+                    index: 0,
+                });
+                Ok((*owner, top))
             }
             _ => Err(Error::invalid("not the first entry of a log".into())),
         }
+    }
+
+    /// The first entry of this log.
+    pub fn genesis(&self) -> Option<&Entry> {
+        self.known
+            .get(&self.id)
+            .map(|k| &k.entry)
+            .or_else(|| self.base().map(|b| &b.genesis))
     }
 
     /// Starts a log from its first entry, as a node that follows it does.
@@ -322,7 +458,7 @@ impl Log {
     ///
     /// When the entry is not a good first entry.
     pub fn from_genesis(entry: &Entry) -> Result<Self, Error> {
-        let owner = Self::owner_of(entry)?;
+        let (owner, top) = Self::genesis_of(entry)?;
         let id = entry.hash();
         let mut space = Self {
             id,
@@ -332,6 +468,8 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            dropped: Vec::new(),
+            top,
             state: State::default(),
         };
         space.known.insert(
@@ -372,6 +510,7 @@ impl Log {
 
     fn with_base(snapshot: Snapshot, owner: Principal) -> Result<Self, Error> {
         let id = snapshot.genesis.hash();
+        let (_, top) = Self::genesis_of(&snapshot.genesis)?;
         let mut space = Self {
             id,
             owner,
@@ -380,6 +519,8 @@ impl Log {
             known: BTreeMap::new(),
             waiting: BTreeMap::new(),
             rebased: BTreeSet::new(),
+            dropped: Vec::new(),
+            top,
             state: State::default(),
         };
         space.set_base(snapshot)?;
@@ -405,7 +546,11 @@ impl Log {
         gone.extend(snapshot.summary.logs.iter().map(|(_, h, _)| *h));
         let hash = checkpoint.hash();
         let entry = checkpoint.clone();
-        self.base = Some(Base { snapshot, gone });
+        self.base = Some(Base {
+            snapshot,
+            gone,
+            stale: BTreeMap::new(),
+        });
         self.known = BTreeMap::from([(hash, Known { entry, acts })]);
         self.work_out();
         if !self.state.valid.first().copied().unwrap_or(false) {
@@ -422,12 +567,10 @@ impl Log {
         self.id
     }
 
-    /// The ID of the top dir: the first act of the log.
+    /// The ID of the top dir: the first act of the log, or the dir it took
+    /// over in a split.
     pub fn top(&self) -> Id {
-        Id {
-            entry: self.id,
-            index: 0,
-        }
+        self.top
     }
 
     pub fn owner(&self) -> Principal {
@@ -458,15 +601,64 @@ impl Log {
         self.state.heads.iter().copied().collect()
     }
 
+    /// What this node keeps of the log besides its entries and snapshot
+    /// (see [`LocalState`]).
+    pub fn local_state(&self) -> LocalState {
+        LocalState {
+            stale: self
+                .base
+                .iter()
+                .flat_map(|b| b.stale.iter())
+                .map(|(h, d)| (*h, d.author, d.seq, d.time))
+                .collect(),
+            dropped: self.dropped.clone(),
+            rebased: self.rebased.iter().copied().collect(),
+        }
+    }
+
+    /// Gives back what [`local_state`](Self::local_state) gave, after a
+    /// restart: before the entries go in again.
+    ///
+    /// # Errors
+    ///
+    /// When it has dropped stale entries and this log has no base: only a
+    /// compaction drops them.
+    pub fn set_local_state(&mut self, state: LocalState) -> Result<(), Error> {
+        let none = state.stale.is_empty();
+        let stale = state
+            .stale
+            .into_iter()
+            .map(|(h, author, seq, time)| (h, Dropped { author, seq, time }));
+        match self.base.as_mut() {
+            Some(base) => base.stale = stale.collect(),
+            None if none => {}
+            None => {
+                return Err(Error::invalid(
+                    "dropped stale entries for a log with no base".into(),
+                ));
+            }
+        }
+        self.dropped = state.dropped;
+        self.rebased = state.rebased.into_iter().collect();
+        Ok(())
+    }
+
     /// For each author, the number of its entries here, with the base.
     pub fn lengths(&self) -> BTreeMap<PublicKey, u64> {
         let mut logs: BTreeMap<PublicKey, u64> = self
             .base()
             .map(|b| b.summary.logs.iter().map(|(k, _, s)| (*k, s + 1)).collect())
             .unwrap_or_default();
-        for k in self.known.values() {
-            let n = logs.entry(k.entry.header.author).or_insert(0);
-            *n = (*n).max(k.entry.header.seq + 1);
+        // A stale entry does not stand for its number: its author's node
+        // writes another entry at that number on top, which peers must
+        // still send.
+        for (i, h) in self.state.order.iter().enumerate() {
+            if self.state.stale[i] {
+                continue;
+            }
+            let header = &self.known[h].entry.header;
+            let n = logs.entry(header.author).or_insert(0);
+            *n = (*n).max(header.seq + 1);
         }
         logs
     }
@@ -479,6 +671,30 @@ impl Log {
     /// in the past of the base here).
     pub fn lengths_with_waiting(&self) -> BTreeMap<PublicKey, u64> {
         let mut logs = self.lengths();
+        // Stale entries, here or dropped, count as had here: asking for them
+        // again gives nothing new.
+        let stale = self
+            .state
+            .order
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.state.stale[*i])
+            .map(|(_, h)| {
+                (
+                    self.known[h].entry.header.author,
+                    self.known[h].entry.header.seq,
+                )
+            })
+            .chain(
+                self.base
+                    .iter()
+                    .flat_map(|b| b.stale.values())
+                    .map(|d| (d.author, d.seq)),
+            );
+        for (author, seq) in stale {
+            let n = logs.entry(author).or_insert(0);
+            *n = (*n).max(seq + 1);
+        }
         let waiting: BTreeSet<(PublicKey, u64)> = self
             .waiting
             .values()
@@ -491,6 +707,11 @@ impl Log {
             }
         }
         logs
+    }
+
+    /// The entries that wait for entries they come after.
+    pub(crate) fn waiting_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.waiting.values()
     }
 
     /// The entries that waiting entries come after and that are not here,
@@ -550,11 +771,38 @@ impl Log {
         error.map_or(Ok(added), Err)
     }
 
+    /// Takes in entries, as [`insert`](Self::insert) does, and compacts at
+    /// once when an owner checkpoint that counts came in with them (see
+    /// [`compact`](Self::compact)). Then every node has the same state after
+    /// the checkpoint: its summary and the entries after it.
     pub(crate) fn insert_batch(&mut self, entries: Vec<Entry>) -> (Vec<Hash>, Option<Error>) {
+        let out = self.take_in(entries);
+        if !out.0.is_empty() {
+            self.compact();
+        }
+        out
+    }
+
+    fn take_in(&mut self, entries: Vec<Entry>) -> (Vec<Hash>, Option<Error>) {
         let mut first_error = None;
         for entry in entries {
             let hash = entry.hash();
-            if self.known.contains_key(&hash) || self.base_has(&entry) {
+            if self.known.contains_key(&hash)
+                || self
+                    .base
+                    .as_ref()
+                    .is_some_and(|b| b.stale.contains_key(&hash))
+            {
+                continue;
+            }
+            if self.base_has(&entry) {
+                // In the past of the checkpoint: entries after it may come
+                // in, as on every node that had it.
+                if self.check_form(&entry).is_ok()
+                    && let Some(base) = self.base.as_mut()
+                {
+                    base.gone.insert(hash);
+                }
                 continue;
             }
             if let Err(e) = self.check_form(&entry) {
@@ -582,10 +830,16 @@ impl Log {
         let mut added = Vec::new();
         while let Some(hash) = ready.pop_first() {
             let entry = self.waiting.remove(&hash).expect("a waiting entry");
-            match self.check_log(&entry) {
-                Ok(acts) => {
+            let taken = if self.drop_after_dropped(&entry) {
+                Ok(())
+            } else {
+                self.check_log(&entry).map(|acts| {
                     self.known.insert(hash, Known { entry, acts });
                     added.push(hash);
+                })
+            };
+            match taken {
+                Ok(()) => {
                     for c in children.remove(&hash).unwrap_or_default() {
                         if self
                             .waiting
@@ -623,8 +877,49 @@ impl Log {
         })
     }
 
+    /// Drops `entry`, as a compaction did, when it comes right after a
+    /// stale entry that a compaction dropped: it is stale too (see
+    /// `work_out`), on every node. Its hash is kept with the dropped ones,
+    /// so the entries after it are dropped too and nothing waits for it.
+    /// Its author's node puts its acts on top again (an honest node only
+    /// writes one before it has the checkpoint). As in step 2, a checkpoint
+    /// is never stale. Gives back true when it dropped it.
+    fn drop_after_dropped(&mut self, entry: &Entry) -> bool {
+        let h = &entry.header;
+        if !self.after_dropped(entry)
+            || self.check_chain(entry).is_err()
+            || !matches!(entry.open().as_deref(), Ok(acts) if !matches!(acts, [Act::Checkpoint { .. }]))
+        {
+            return false;
+        }
+        let Some(base) = self.base.as_mut() else {
+            return false;
+        };
+        base.stale.insert(
+            entry.hash(),
+            Dropped {
+                author: h.author,
+                seq: h.seq,
+                time: h.time,
+            },
+        );
+        true
+    }
+
+    /// Says if `entry` comes right after a stale entry that a compaction
+    /// dropped.
+    fn after_dropped(&self, entry: &Entry) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|b| entry.header.parents().any(|p| b.stale.contains_key(&p)))
+    }
+
     fn is_here(&self, hash: Hash) -> bool {
-        self.known.contains_key(&hash) || self.base.as_ref().is_some_and(|b| b.gone.contains(&hash))
+        self.known.contains_key(&hash)
+            || self
+                .base
+                .as_ref()
+                .is_some_and(|b| b.gone.contains(&hash) || b.stale.contains_key(&hash))
     }
 
     /// The checks that need no other entry.
@@ -652,21 +947,36 @@ impl Log {
 
     /// The checks that need the entries this one comes after.
     fn check_log(&self, entry: &Entry) -> Result<Vec<Act>, Error> {
+        self.check_chain(entry)?;
+        entry.open()
+    }
+
+    /// Checks that `entry` comes right after the entry before it by its
+    /// author.
+    fn check_chain(&self, entry: &Entry) -> Result<(), Error> {
         let h = &entry.header;
         if let Some(prev) = h.prev {
             let (author, seq) = match self.known.get(&prev) {
                 Some(p) => (p.entry.header.author, p.entry.header.seq),
                 None => self
-                    .base()
-                    .and_then(|b| b.summary.logs.iter().find(|(_, x, _)| *x == prev))
-                    .map(|(k, _, s)| (*k, *s))
+                    .base
+                    .as_ref()
+                    .and_then(|b| {
+                        b.snapshot
+                            .summary
+                            .logs
+                            .iter()
+                            .find(|(_, x, _)| *x == prev)
+                            .map(|(k, _, s)| (*k, *s))
+                            .or_else(|| b.stale.get(&prev).map(|d| (d.author, d.seq)))
+                    })
                     .ok_or_else(|| Error::invalid("an entry after one that is gone".into()))?,
             };
             if author != h.author || seq + 1 != h.seq {
                 return Err(Error::invalid("an entry whose log is broken".into()));
             }
         }
-        entry.open()
+        Ok(())
     }
 
     /// Works out the state from the base and all entries again.
@@ -718,7 +1028,7 @@ impl Log {
         // What the base and each entry do.
         if let Some(base) = &self.base {
             for (file, kind, versions) in &base.snapshot.summary.files {
-                state.kinds.insert(*file, (BASE, *kind));
+                state.kinds.insert(*file, vec![(BASE, *kind)]);
                 for version in versions {
                     state.versions.push(Ver {
                         at: BASE,
@@ -738,11 +1048,23 @@ impl Log {
                 }
             }
             for (id, dir, child) in &base.snapshot.summary.links {
-                add_link(&mut state, BASE, *id, *dir, *child, true);
+                add_link(&mut state, BASE, *id, (*dir, *child), true, None);
             }
             for (id, dir, child) in &base.snapshot.summary.refs {
-                add_link(&mut state, BASE, *id, *dir, *child, false);
+                add_link(&mut state, BASE, *id, (*dir, *child), false, None);
             }
+            for (id, dir, child, log, place) in &base.snapshot.summary.outside {
+                add_link(&mut state, BASE, *id, (*dir, *child), *place, Some(*log));
+            }
+            state
+                .away
+                .extend(base.snapshot.summary.moved.iter().copied());
+            state
+                .base_moves
+                .extend(base.snapshot.summary.moves.iter().copied());
+            state
+                .base_again
+                .extend(base.snapshot.summary.again.iter().copied());
             state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
@@ -775,9 +1097,12 @@ impl Log {
             state
                 .sealed
                 .extend(summary.sealed.iter().map(|x| (BASE, x.clone())));
-            state
-                .wraps
-                .extend(summary.wraps.iter().map(|(f, w)| (BASE, *f, w.clone())));
+            state.wraps.extend(
+                summary
+                    .wraps
+                    .iter()
+                    .map(|(f, w)| (BASE, *f, w.in_entry_of(*f))),
+            );
             for (f, e, c) in &summary.commits {
                 state.commits.entry(*f).or_default().push((BASE, *e, *c));
             }
@@ -799,13 +1124,18 @@ impl Log {
         }
         for at in 0..n {
             let h = state.order[at];
-            record(&mut state, at, &self.known[&h]);
+            record(&mut state, at, &self.known[&h], (self.top, self.owner));
         }
         // Step 1.
         state.stale = vec![false; n];
         let mut causal = vec![false; n];
         for i in 0..n {
             causal[i] = self.check_at(&state, i, &causal, None).is_ok();
+            if causal[i] {
+                for (m, set) in self.move_sets(&state, i, &causal, None) {
+                    state.moves[m].causal = set;
+                }
+            }
         }
         // Step 2.
         let checkpoints: Vec<usize> = (0..n)
@@ -817,18 +1147,42 @@ impl Log {
                     .iter()
                     .any(|&c| c != j && !state.past[c].has(j) && !state.past[j].has(c));
         }
+        // An entry after a stale one is stale too: an honest node never
+        // writes one (it writes after the entries that count), and a node
+        // that dropped the stale entry, or never had it, gives it no effect
+        // either. So every node gives it no effect. As in step 2, a
+        // checkpoint is never stale.
+        let mut after_stale = vec![false; n];
+        for j in 0..n {
+            let k = &self.known[&state.order[j]];
+            if self.is_checkpoint(&state, j) {
+                continue;
+            }
+            after_stale[j] = self.after_dropped(&k.entry)
+                || k.entry.header.parents().any(|p| {
+                    state
+                        .place
+                        .get(&p)
+                        .is_some_and(|&i| state.stale[i] || after_stale[i])
+                });
+        }
+        for j in 0..n {
+            state.stale[j] |= after_stale[j];
+        }
         // Step 3.
         let mut valid = vec![false; n];
         for i in 0..n {
             if state.stale[i] {
-                state.why.insert(
-                    state.order[i],
-                    "made at the same time as a checkpoint; it is put on top again".into(),
-                );
+                state.why.insert(state.order[i], STALE.into());
                 continue;
             }
             match self.check_at(&state, i, &valid, Some(&causal)) {
-                Ok(()) => valid[i] = true,
+                Ok(()) => {
+                    valid[i] = true;
+                    for (m, set) in self.move_sets(&state, i, &valid, Some(&causal)) {
+                        state.moves[m].valid = set;
+                    }
+                }
                 Err(why) => {
                     state.why.insert(state.order[i], why.to_string());
                 }
@@ -870,12 +1224,23 @@ impl Log {
         if !past.is_all(n) {
             return false;
         }
+        // Step 2 makes no entry here stale or not stale: every checkpoint
+        // here is in its past, and if it is a checkpoint, every entry here
+        // is in its past. It is stale only when it comes right after a
+        // stale entry (see `work_out`).
+        let after_stale = self.after_dropped(&k.entry)
+            || k.entry.header.parents().any(|p| {
+                self.state
+                    .place
+                    .get(&p)
+                    .is_some_and(|&i| self.state.stale[i])
+            });
         let state = &mut self.state;
         state.place.insert(hash, n);
         state.order.push(hash);
         state.past.push(past);
-        record(state, n, k);
-        // Steps 1 and 3 for the new entry alone; step 2 has nothing to do.
+        record(state, n, k, (self.top, self.owner));
+        // Steps 1 and 3 for the new entry alone.
         state.stale.push(false);
         state.causal.push(false);
         state.valid.push(false);
@@ -893,26 +1258,76 @@ impl Log {
             self.state.stale = stale;
         }
         self.state.causal[n] = causal;
-        let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
-        let state = &mut self.state;
-        match valid {
-            Ok(()) => state.valid[n] = true,
-            Err(why) => {
-                state.why.insert(hash, why.to_string());
+        if causal {
+            for (m, set) in self.move_sets(&self.state, n, &self.state.causal, None) {
+                self.state.moves[m].causal = set;
             }
+        }
+        let valid = if after_stale && !self.is_checkpoint(&self.state, n) {
+            self.state.stale[n] = true;
+            Ok(())
+        } else {
+            self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal))
+        };
+        if valid.is_ok() && !self.state.stale[n] {
+            self.state.valid[n] = true;
+            for (m, set) in
+                self.move_sets(&self.state, n, &self.state.valid, Some(&self.state.causal))
+            {
+                self.state.moves[m].valid = set;
+            }
+        }
+        let state = &mut self.state;
+        if state.stale[n] {
+            state.why.insert(hash, STALE.into());
+        } else if let Err(why) = valid {
+            state.why.insert(hash, why.to_string());
         }
         for p in k.entry.header.parents() {
             state.heads.remove(&p);
         }
         state.heads.insert(hash);
         let header = &k.entry.header;
-        let last = state
-            .last
-            .entry(header.author)
-            .or_insert((header.seq, hash));
-        *last = (*last).max((header.seq, hash));
+        if !state.stale[n] {
+            let last = state
+                .last
+                .entry(header.author)
+                .or_insert((header.seq, hash));
+            *last = (*last).max((header.seq, hash));
+        }
         self.state.tree = self.view_at(None, &self.state.valid, None).tree().clone();
         true
+    }
+
+    /// What each `Moved` act of the entry at `i` takes out of the log, at
+    /// that point: (its place in `state.moves`, the IDs).
+    fn move_sets(
+        &self,
+        state: &State,
+        i: usize,
+        valid: &[bool],
+        causal: Option<&[bool]>,
+    ) -> Vec<(usize, BTreeSet<Id>)> {
+        let mine: Vec<usize> = (0..state.moves.len())
+            .filter(|&m| state.moves[m].at == i)
+            .collect();
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        let view = View {
+            log: self,
+            state,
+            at: Some(i),
+            valid,
+            causal,
+            known_tree: None,
+            tree: std::cell::OnceCell::new(),
+            chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
+        };
+        mine.into_iter()
+            .map(|m| (m, view.moving(state.moves[m].node)))
+            .collect()
     }
 
     fn is_checkpoint(&self, state: &State, i: usize) -> bool {
@@ -940,6 +1355,7 @@ impl Log {
             known_tree: None,
             tree: std::cell::OnceCell::new(),
             chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
         };
         view.check(&k.entry, &k.acts, h == self.id)
     }
@@ -960,6 +1376,7 @@ impl Log {
             known_tree: tree,
             tree: std::cell::OnceCell::new(),
             chain: std::cell::RefCell::new(Vec::new()),
+            away: std::cell::OnceCell::new(),
         }
     }
 
@@ -979,13 +1396,14 @@ impl Log {
         here.into_iter().chain(base).max_by_key(|(h, s)| (*s, *h))
     }
 
-    /// Makes, signs and adds an entry by `author` after every entry here.
-    /// `time` is the time now, in milliseconds since 1970.
+    /// Makes and signs an entry by `author` after every entry here, and
+    /// checks it, but does not add it: so a node can check two entries in
+    /// two logs before it adds either (a move between logs).
     ///
     /// # Errors
     ///
-    /// When `author` may not do these acts now. Nothing is added then.
-    pub fn write(&mut self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
+    /// When `author` may not do these acts now.
+    pub fn prepare(&self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
         let me = author.public();
         let prev = self.last_of(me);
         let deps: Vec<Hash> = self
@@ -1010,6 +1428,17 @@ impl Log {
             author,
         );
         self.now().check(&entry, &acts, false)?;
+        Ok(entry)
+    }
+
+    /// Makes, signs and adds an entry by `author` after every entry here.
+    /// `time` is the time now, in milliseconds since 1970.
+    ///
+    /// # Errors
+    ///
+    /// When `author` may not do these acts now. Nothing is added then.
+    pub fn write(&mut self, author: &SecretKey, time: u64, acts: Vec<Act>) -> Result<Entry, Error> {
+        let entry = self.prepare(author, time, acts)?;
         self.insert(vec![entry.clone()])?;
         Ok(entry)
     }
@@ -1033,6 +1462,25 @@ impl Log {
     /// and so have no effect, made ready to be written again on top, with
     /// the time they were first made. Each stale entry is given back once.
     pub fn take_stale(&mut self, author: PublicKey) -> Vec<(u64, Vec<Act>)> {
+        // Only this node takes stale acts, with its own key: the acts of
+        // other authors are never taken here, so they go now.
+        let mut out: Vec<(u64, Vec<Act>)> = std::mem::take(&mut self.dropped)
+            .into_iter()
+            .filter(|(who, _, _)| *who == author)
+            .map(|(_, time, acts)| (time, acts))
+            .collect();
+        out.extend(
+            self.stale_acts(|who| who == author)
+                .into_iter()
+                .map(|(_, time, acts)| (time, acts)),
+        );
+        out
+    }
+
+    /// The acts of the stale entries of the authors that `of` picks that
+    /// were not put on top again yet, made ready to be written again, with
+    /// their authors and times. Each stale entry is given back once.
+    fn stale_acts(&mut self, of: impl Fn(PublicKey) -> bool) -> Vec<(PublicKey, u64, Vec<Act>)> {
         let stale: Vec<Hash> = self
             .state
             .order
@@ -1040,30 +1488,43 @@ impl Log {
             .enumerate()
             .filter(|(i, h)| {
                 self.state.stale[*i]
-                    && self.known[*h].entry.header.author == author
+                    && of(self.known[*h].entry.header.author)
                     && !self.rebased.contains(*h)
             })
             .map(|(_, h)| *h)
             .collect();
         let mut out = Vec::new();
         for h in stale {
-            self.rebased.insert(h);
             let k = &self.known[&h];
+            // A move between logs is not written again as it was: what
+            // it adopted in the other log is from before. The node sees it
+            // in `unsettled`.
+            if has_move(&k.acts) {
+                continue;
+            }
+            self.rebased.insert(h);
             let acts: Vec<Act> = k.acts.iter().filter_map(|a| self.again(a)).collect();
             if !acts.is_empty() {
-                out.push((k.entry.header.time, acts));
+                out.push((k.entry.header.author, k.entry.header.time, acts));
             }
         }
         out
     }
 
-    /// Drops the entries before the newest valid checkpoint that every entry
-    /// here is ordered with, and keeps the state there as the base. Stale
-    /// entries are dropped too, so take [`take_stale`](Self::take_stale) acts first.
-    /// Older versions are kept as the checkpoint's retention says. Gives back
-    /// false when there is no such checkpoint.
+    /// Drops the entries before the newest valid checkpoint of the owner
+    /// that every entry here is ordered with, and keeps the state there as
+    /// the base. Older versions are kept as the checkpoint's retention says.
+    /// Entries made at the same time as the checkpoint (stale) have no
+    /// effect: they go, and only their hashes stay for a time, so one that
+    /// comes again is not taken. Their acts that were not put on top again
+    /// yet are kept for [`take_stale`](Self::take_stale).
+    ///
+    /// A log does this by itself when such a checkpoint comes in, so this
+    /// changes nothing on a log that is already at its newest one. Gives
+    /// back false when there is nothing to drop.
     pub fn compact(&mut self) -> bool {
         let n = self.state.order.len();
+        let at = self.base().map(|b| b.checkpoint.hash());
         let Some(c) = (0..n).rev().find(|&c| {
             self.state.valid[c]
                 && self.is_checkpoint(&self.state, c)
@@ -1080,6 +1541,9 @@ impl Log {
             return false;
         };
         let hash = self.state.order[c];
+        if Some(hash) == at {
+            return false;
+        }
         let checkpoint = self.known[&hash].entry.clone();
         let [Act::Checkpoint { retention, .. }] = self.known[&hash].acts.as_slice() else {
             return false;
@@ -1118,9 +1582,39 @@ impl Log {
             })
             .collect();
         let after: Vec<Entry> = (0..n)
-            .filter(|&j| self.state.past[j].has(c))
+            .filter(|&j| j != c && self.state.past[j].has(c))
             .map(|j| self.known[&self.state.order[j]].entry.clone())
             .collect();
+        // The stale entries go: only their hashes (with author and number)
+        // stay, as long as deleted files do. Those made at the same time as
+        // the checkpoint, and those in its past, which the summary does not
+        // count: an entry after one of them still comes in. Their acts that
+        // were not put on top again yet are kept for `take_stale`.
+        let time = checkpoint.header.time;
+        let mut stale: BTreeMap<Hash, Dropped> = self
+            .base
+            .as_ref()
+            .map(|b| b.stale.clone())
+            .unwrap_or_default();
+        stale.extend(
+            (0..n)
+                .filter(|&j| {
+                    j != c
+                        && !self.state.past[j].has(c)
+                        && (self.state.stale[j] || !self.state.past[c].has(j))
+                })
+                .map(|j| {
+                    let h = self.state.order[j];
+                    let header = &self.known[&h].entry.header;
+                    let dropped = Dropped {
+                        author: header.author,
+                        seq: header.seq,
+                        time: header.time,
+                    };
+                    (h, dropped)
+                }),
+        );
+        stale.retain(|_, d| retention.keeps_deleted(d.time, time));
         let snapshot = Snapshot {
             genesis: self.genesis.clone(),
             checkpoint,
@@ -1130,13 +1624,32 @@ impl Log {
         let Ok(mut compacted) = Self::from_snapshot(snapshot) else {
             return false;
         };
+        // The entries it drops stay in the past of the checkpoint, as on a
+        // node that starts from the snapshot and gets them (see
+        // `insert_batch`): an entry that comes after one of them, made at
+        // the same time as the checkpoint, gets in on both. Only those of
+        // this compaction are kept.
+        if let Some(base) = compacted.base.as_mut() {
+            base.gone.extend(
+                (0..n)
+                    .filter(|&j| self.state.past[c].has(j))
+                    .map(|j| self.state.order[j]),
+            );
+            base.stale = stale;
+        }
         let count = after.len();
-        if !matches!(compacted.insert(after), Ok(added) if added.len() == count) {
+        if !matches!(compacted.take_in(after), (added, None) if added.len() == count) {
             return false;
         }
+        // Added to the acts not taken yet (from an earlier compaction).
+        compacted.dropped = std::mem::take(&mut self.dropped);
+        let more = self.stale_acts(|_| true);
+        compacted.dropped.extend(more);
         std::mem::swap(&mut compacted.waiting, &mut self.waiting);
         std::mem::swap(&mut compacted.rebased, &mut self.rebased);
         *self = compacted;
+        let known = &self.known;
+        self.rebased.retain(|h| known.contains_key(h));
         true
     }
 
@@ -1156,7 +1669,11 @@ impl Log {
         if snapshot.genesis.hash() != self.id {
             return Err(Error::invalid("a snapshot of another log".into()));
         }
-        if self.has(snapshot.checkpoint.hash()) {
+        if self.has(snapshot.checkpoint.hash())
+            || self
+                .base()
+                .is_some_and(|b| b.checkpoint.hash() == snapshot.checkpoint.hash())
+        {
             return Ok(Vec::new());
         }
         if let Some(base) = self.base() {
@@ -1169,15 +1686,43 @@ impl Log {
             }
         }
         let mut fresh = Self::from_snapshot(snapshot)?;
+        // The stale entries dropped here stay dropped there, and what this
+        // node did about stale acts stays.
+        fresh.dropped = std::mem::take(&mut self.dropped);
+        fresh.rebased = std::mem::take(&mut self.rebased);
+        if let (Some(mine), Some(theirs)) = (self.base.as_ref(), fresh.base.as_mut()) {
+            theirs
+                .stale
+                .extend(mine.stale.iter().map(|(h, d)| (*h, *d)));
+        }
         let ours: Vec<Entry> = self.known.values().map(|k| k.entry.clone()).collect();
+        // Entries here that the checkpoint covers go into its past (see
+        // `insert_batch`): entries that come after them, made at the same
+        // time as the checkpoint, get in, stale, so what they say is not
+        // lost.
         let _ = fresh.insert(ours);
+        // Each of those given back below is put on top once.
+        let given: Vec<Hash> = self
+            .known
+            .keys()
+            .filter(|h| !fresh.has(**h))
+            .copied()
+            .collect();
         // Our own entries that did not get in, or got in stale, were made at
         // the same time as the checkpoint: their acts go on top again.
         let mut out: Vec<(u64, Vec<Act>)> = self
             .known
             .iter()
             .filter(|(h, k)| {
-                k.entry.header.author == author && !fresh.has(**h) && !fresh.base_has(&k.entry)
+                k.entry.header.author == author
+                    && !fresh.has(**h)
+                    && !fresh.base_has(&k.entry)
+                    && !fresh.rebased.contains(*h)
+                    && !fresh
+                        .base
+                        .as_ref()
+                        .is_some_and(|b| b.stale.contains_key(*h))
+                    && !has_move(&k.acts)
             })
             .map(|(_, k)| {
                 let acts = k.acts.iter().filter_map(|a| fresh.again(a)).collect();
@@ -1186,6 +1731,7 @@ impl Log {
             .filter(|(_, acts): &(u64, Vec<Act>)| !acts.is_empty())
             .collect();
         out.extend(fresh.take_stale(author));
+        fresh.rebased.extend(given);
         *self = fresh;
         Ok(out)
     }
@@ -1193,8 +1739,35 @@ impl Log {
     /// `act` made ready to be written again on top: a change comes after the
     /// newest versions now. Checkpoints are not written again.
     fn again(&self, act: &Act) -> Option<Act> {
+        let view = self.now();
+        let gone = |id: &Id| view.kind(*id).is_none() && view.gone_to(*id).is_some();
+        // What is about a file or dir that went to another log goes there
+        // (see `unsettled`), not here.
+        let away = match act {
+            Act::Create { dir, .. } => gone(dir),
+            Act::Change { file, .. } => gone(file),
+            Act::Link {
+                dir,
+                child,
+                log: None,
+                ..
+            }
+            | Act::Unlink { dir, child } => gone(dir) || gone(child),
+            Act::Give {
+                on: Resource::Node(id),
+                ..
+            } => gone(id),
+            _ => false,
+        };
+        if away {
+            return None;
+        }
         match act {
-            Act::Checkpoint { .. } | Act::Genesis { .. } => None,
+            Act::Checkpoint { .. }
+            | Act::Genesis { .. }
+            | Act::Moved { .. }
+            | Act::Adopt { .. }
+            | Act::Again { .. } => None,
             Act::Change {
                 file,
                 name,
@@ -1283,15 +1856,21 @@ impl Log {
         let newest = view.latest_epochs();
         let mut parents: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
         let mut under: BTreeMap<(Hash, Id), Vec<(Id, &Wrapped)>> = BTreeMap::new();
+        // The keys of dirs that went to another log are followed too, as
+        // in older epochs: what was wrapped under them here still opens.
         for (at, id, w) in &self.state.wraps {
-            if view.counts(*at)
-                && view.kind(*id) == Some(FileKind::Dir)
-                && (!newest.contains(&w.epoch)
-                    || parents
-                        .entry(*id)
-                        .or_insert_with(|| view.key_dirs(*id))
-                        .contains(&w.dir))
-            {
+            let here = view.kind(*id) == Some(FileKind::Dir);
+            let follow = if here {
+                view.wrap_counts(*at, *id, w)
+                    && (!newest.contains(&w.epoch)
+                        || parents
+                            .entry(*id)
+                            .or_insert_with(|| view.key_dirs(*id))
+                            .contains(&w.dir))
+            } else {
+                view.counts(*at) && view.was_dir(*id)
+            };
+            if follow {
                 under.entry((w.epoch, w.dir)).or_default().push((*id, w));
             }
         }
@@ -1323,7 +1902,7 @@ impl Log {
             .iter()
             .filter(move |(at, f, w)| {
                 *f == id
-                    && view.counts(*at)
+                    && view.wrap_counts(*at, *f, w)
                     && (dirs.contains(&w.dir) || !newest.contains(&w.epoch))
             })
             .map(|(_, _, w)| w)
@@ -1365,7 +1944,7 @@ impl Log {
         // with the commitments of those keys.
         let mut have: BTreeMap<Id, BTreeMap<Id, BTreeSet<Hash>>> = BTreeMap::new();
         for (at, id, w) in self.wraps_in(ring, epoch) {
-            if view.counts(at) {
+            if view.wrap_counts(at, id, w) {
                 have.entry(id)
                     .or_default()
                     .entry(w.dir)
@@ -1442,7 +2021,7 @@ impl Log {
         };
         let view = self.now();
         self.wraps_in(ring, epoch)
-            .filter(|(at, f, w)| *f == id && w.dir == dir && view.counts(*at))
+            .filter(|(at, f, w)| *f == id && w.dir == dir && view.wrap_counts(*at, *f, w))
             .map(|(_, _, w)| w.commit)
             .collect()
     }
@@ -1457,14 +2036,14 @@ impl Log {
             .state
             .wraps
             .iter()
-            .filter(|(at, _, w)| w.epoch == epoch && view.counts(*at))
+            .filter(|(at, id, w)| w.epoch == epoch && view.wrap_counts(*at, *id, w))
             .map(|(_, id, w)| (*id, w.dir))
             .collect();
         wraps.extend(
             self.state
                 .versions
                 .iter()
-                .filter(|v| view.counts(v.at))
+                .filter(|v| view.counts(v.at) && view.fresh(v.file, v.at))
                 .filter_map(|v| {
                     let w = v.version.key.as_ref()?;
                     (w.epoch == epoch).then_some((v.file, w.dir))
@@ -1501,6 +2080,7 @@ impl Log {
             for r in &x.refs {
                 if let KeyRef::Dir(e, dir) = r
                     && *e == epoch
+                    && view.fresh(*dir, *at)
                 {
                     devices.entry(x.to).or_default().insert(*dir);
                 }
@@ -1557,6 +2137,20 @@ impl Log {
         keys
     }
 
+    /// The data key of the version `version` of `file`, with `ring`, also
+    /// when the file is no longer here: from its wrap where it was written,
+    /// when the key has the commitment `commit`.
+    pub fn version_key(&self, ring: &Keyring, file: Id, version: Id, commit: Hash) -> Option<Key> {
+        self.state
+            .versions
+            .iter()
+            .filter(|v| v.file == file && v.version.id == version)
+            .filter_map(|v| v.version.key.as_ref())
+            .chain(self.wraps_of(file))
+            .filter(|w| w.commit == commit)
+            .find_map(|w| crypto::unwrap(&ring.dir(w.epoch, w.dir)?, w))
+    }
+
     /// The data key of `file` in `epoch`, with `ring`: from that key given
     /// on its own, or from a wrap of the file under that epoch (the wrap of
     /// its newest version first).
@@ -1600,7 +2194,7 @@ impl Log {
         self.state
             .wraps
             .iter()
-            .filter(|(at, id, w)| *id == child && w.epoch == epoch && view.counts(*at))
+            .filter(|(at, id, w)| *id == child && w.epoch == epoch && view.wrap_counts(*at, *id, w))
             .find_map(|(_, _, w)| crypto::unwrap(&ring.dir(epoch, w.dir)?, w))
     }
 
@@ -1641,6 +2235,9 @@ impl Log {
         let Some(epoch) = self.epoch() else {
             return Vec::new();
         };
+        if self.moved_to().is_some() {
+            return Vec::new();
+        }
         let view = self.now();
         let mut want: BTreeSet<(PublicKey, KeyRef)> = BTreeSet::new();
         // The owner gets the root key: a key itself, or each device of an
@@ -1688,7 +2285,14 @@ impl Log {
                 x.recipient.as_ref().map(|b| b.0.as_slice())
                     == view.recipient(x.to).as_ref().map(|k| &k[..])
             })
-            .flat_map(|(_, x)| x.refs.iter().map(move |r| (x.to, r)))
+            .flat_map(|(at, x)| {
+                x.refs
+                    .iter()
+                    .filter(|r| match r {
+                        KeyRef::Dir(_, id) | KeyRef::File(id, _) => view.fresh(*id, *at),
+                    })
+                    .map(move |r| (x.to, r))
+            })
             .collect();
         let covers = |have: &KeyRef, want: &KeyRef| match (have, want) {
             (KeyRef::Dir(a, d), KeyRef::Dir(b, x)) => {
@@ -1752,6 +2356,9 @@ impl Log {
     /// to the key its commitment says. So a dir whose only key does not
     /// open (a creator with no key made it up) gets a key in a new epoch.
     pub fn needs_new_epoch_with(&self, now: u64, ring: &Keyring) -> bool {
+        if self.moved_to().is_some() {
+            return false;
+        }
         let Some(epoch) = self.epoch() else {
             return true;
         };
@@ -1767,7 +2374,7 @@ impl Log {
             .iter()
             .filter(|(at, id, w)| {
                 w.epoch == epoch
-                    && view.counts(*at)
+                    && view.wrap_counts(*at, *id, w)
                     && view.key_dirs(*id).contains(&w.dir)
                     && ring
                         .dir(epoch, w.dir)
@@ -1791,9 +2398,16 @@ impl Log {
             .sealed
             .iter()
             .filter(|(at, _)| view.counts(*at))
-            .any(|(_, x)| {
+            .any(|(at, x)| {
                 let who = Principal::Key(x.to);
+                // Keys of what went to another log, or of what came back
+                // after they were given, are of no use here now.
                 x.refs.iter().any(|r| match r {
+                    KeyRef::Dir(_, id) | KeyRef::File(id, _)
+                        if view.kind(*id).is_none() || !view.fresh(*id, *at) =>
+                    {
+                        false
+                    }
                     KeyRef::Dir(e, dir) => {
                         *e == epoch
                             && !view.holds(
@@ -1996,7 +2610,7 @@ impl Log {
             .into_iter()
             .flatten()
             .map(|&i| &self.state.versions[i])
-            .filter(|v| view.counts(v.at))
+            .filter(|v| view.counts(v.at) && view.fresh(id, v.at))
             .map(|v| v.version.clone())
             .collect();
         versions.sort_by_key(|v| (v.time, v.id));
@@ -2116,6 +2730,17 @@ impl Log {
             .collect();
         links.sort();
         links.dedup();
+        // Links to other logs from dirs in the tree, with the log they name.
+        let mut outside: Vec<(bool, Id, Id, Id, Hash)> = self
+            .state
+            .links
+            .iter()
+            .filter(|l| view.in_tree(l.dir) && view.kind(l.child).is_none() && view.live(l))
+            .filter_map(|l| Some((l.place, l.child, l.dir, l.id, view.link_log(l)?)))
+            .collect();
+        outside.sort();
+        outside.dedup();
+        let moved = self.moved_to();
         // Sorted: the grants of a base come in another order than the same
         // grants from entries.
         let mut grants: Vec<(Id, bool)> = self
@@ -2124,7 +2749,7 @@ impl Log {
             .map(|g| (g.given.id, g.in_effect))
             .collect();
         grants.sort();
-        Hash::of_value(&(files, links, grants))
+        Hash::of_value(&(files, links, outside, moved, grants))
     }
 }
 
@@ -2162,8 +2787,21 @@ impl Keyring {
     }
 }
 
+/// Says if `acts` move files or dirs between logs.
+fn has_move(acts: &[Act]) -> bool {
+    acts.iter()
+        .any(|a| matches!(a, Act::Moved { .. } | Act::Adopt { .. }))
+}
+
 /// Puts a link into `state`.
-fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: bool) {
+fn add_link(
+    state: &mut State,
+    at: usize,
+    id: Id,
+    (dir, child): (Id, Id),
+    place: bool,
+    log: Option<Hash>,
+) {
     let i = state.links.len();
     state.links.push(Lnk {
         at,
@@ -2171,6 +2809,7 @@ fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: boo
         dir,
         child,
         place,
+        log,
     });
     state.by_child.entry(child).or_default().push(i);
     state.by_dir.entry(dir).or_default().push(i);
@@ -2179,28 +2818,103 @@ fn add_link(state: &mut State, at: usize, id: Id, dir: Id, child: Id, place: boo
     }
 }
 
+/// The ID of the grant `n` of the `Adopt` act `act`. It is made from the
+/// act, so it proves itself as other IDs do.
+pub(crate) fn adopted_grant_id(act: Id, n: usize) -> Id {
+    Id {
+        entry: Hash::of_value(&("fileOS adopted grant", act, n as u64)),
+        index: 0,
+    }
+}
+
 /// Puts what the entry at place `at` does into `state`: its versions, links,
-/// grants, take-backs, groups, keys and vouches.
-fn record(state: &mut State, at: usize, k: &Known) {
+/// grants, take-backs, groups, keys and vouches. `log` is the top dir and
+/// the owner of the log.
+fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
     let h = state.order[at];
     let first = state.versions.len();
     for (index, act) in k.acts.iter().enumerate() {
-        if let Some(ver) = version_of(&k.entry, index, act, at) {
-            state.versions.push(ver);
-        }
+        state
+            .versions
+            .extend(versions_of(&k.entry, index, act, (at, log.0)));
         let id = Id {
             entry: h,
             index: index as u32,
         };
         match act {
             Act::Genesis { .. } => {
-                state.kinds.insert(id, (at, FileKind::Dir));
+                state
+                    .kinds
+                    .entry(log.0)
+                    .or_default()
+                    .push((at, FileKind::Dir));
+            }
+            Act::Moved { node, to, genesis } => state.moves.push(Mov {
+                at,
+                act: id,
+                node: *node,
+                to: *to,
+                split: genesis.is_some(),
+                causal: BTreeSet::new(),
+                valid: BTreeSet::new(),
+            }),
+            Act::Adopt {
+                nodes,
+                grants,
+                groups,
+                ..
+            } => {
+                for g in groups {
+                    state.groups.push((at, g.id, g.owner));
+                }
+                for n in nodes {
+                    state.kinds.entry(n.id).or_default().push((at, n.kind));
+                    if let [dir] = n.dirs.as_slice() {
+                        add_link(state, at, id, (*dir, n.id), true, None);
+                    }
+                    for w in &n.keys {
+                        state.wraps.push((at, n.id, w.clone()));
+                        if n.kind == FileKind::Dir {
+                            state
+                                .commits
+                                .entry(n.id)
+                                .or_default()
+                                .push((at, w.epoch, w.commit));
+                        }
+                    }
+                }
+                state
+                    .adopts
+                    .push((at, id, nodes.iter().map(|n| n.id).collect()));
+                // The grants of a split have the givers they had: the owner,
+                // who alone may write it, vouches for them. Those of a move
+                // are given by its author, so they give only what the
+                // author has.
+                let split = nodes.first().is_some_and(|n| n.id == log.0);
+                for (n, g) in grants.iter().enumerate() {
+                    let giver = if split {
+                        g.giver
+                    } else {
+                        Principal::Key(k.entry.header.author)
+                    };
+                    state.gives.push(Giv {
+                        at,
+                        given: Given {
+                            id: adopted_grant_id(id, n),
+                            giver,
+                            to: g.to,
+                            effect: g.effect,
+                            permissions: g.permissions.clone(),
+                            on: g.on.clone(),
+                        },
+                    });
+                }
             }
             Act::Create { kind, dir, key, .. } => {
-                state.kinds.insert(id, (at, *kind));
-                add_link(state, at, id, *dir, id, true);
+                state.kinds.entry(id).or_default().push((at, *kind));
+                add_link(state, at, id, (dir.in_entry(h), id), true, None);
                 if let Some(w) = key {
-                    state.wraps.push((at, id, w.clone()));
+                    state.wraps.push((at, id, w.in_entry_of(id)));
                     if *kind == FileKind::Dir {
                         state
                             .commits
@@ -2220,9 +2934,9 @@ fn record(state: &mut State, at: usize, k: &Known) {
                 child,
                 key,
                 place,
-                ..
+                log,
             } => {
-                add_link(state, at, id, *dir, *child, *place);
+                add_link(state, at, id, (*dir, *child), *place, *log);
                 if let Some(w) = key {
                     state.wraps.push((at, *child, w.clone()));
                 }
@@ -2294,7 +3008,7 @@ fn record(state: &mut State, at: usize, k: &Known) {
                     .wraps
                     .extend(rewrap.iter().map(|(f, w)| (at, *f, w.clone())));
             }
-            Act::Checkpoint { .. } => {}
+            Act::Checkpoint { .. } | Act::Again { .. } => {}
         }
     }
     for (index, version) in state.versions.iter().enumerate().skip(first) {
@@ -2302,17 +3016,55 @@ fn record(state: &mut State, at: usize, k: &Known) {
     }
 }
 
-/// The version that `act` makes, if it makes one.
+/// The versions that `act` makes.
+/// In the `Adopt` of a move, every version counts as written by the
+/// author of the entry, at its time: this log cannot check the old one, so
+/// the author and time that the act says are only a note in it. In the
+/// `Adopt` of a split (into the top dir `top`), the owner vouches for them.
+fn versions_of(entry: &Entry, index: usize, act: &Act, (at, top): (usize, Id)) -> Vec<Ver> {
+    if let Act::Adopt { nodes, .. } = act {
+        let split = nodes.first().is_some_and(|n| n.id == top);
+        return nodes
+            .iter()
+            .flat_map(|n| {
+                n.heads.iter().map(|h| Ver {
+                    at,
+                    file: n.id,
+                    old: false,
+                    version: Version {
+                        id: h.version,
+                        name: h.name.clone(),
+                        content: h.content,
+                        author: if split { h.author } else { entry.header.author },
+                        time: if split { h.time } else { entry.header.time },
+                        parents: Vec::new(),
+                        key: h.key.clone(),
+                    },
+                })
+            })
+            .collect();
+    }
+    version_of(entry, index, act, at).into_iter().collect()
+}
+
+/// The version that `act` makes, if it makes one (an `Adopt` makes many:
+/// see [`versions_of`]).
 fn version_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Option<Ver> {
     let id = Id {
         entry: entry.hash(),
         index: index as u32,
     };
     let (file, name, content, parents, key) = match act {
-        Act::Genesis { .. } => (id, "", Content::empty(), Vec::new(), None),
+        Act::Genesis { dir: None, .. } => (id, "", Content::empty(), Vec::new(), None),
         Act::Create {
             name, content, key, ..
-        } => (id, name.as_str(), *content, Vec::new(), key.clone()),
+        } => (
+            id,
+            name.as_str(),
+            *content,
+            Vec::new(),
+            key.as_ref().map(|w| w.in_entry_of(id)),
+        ),
         Act::Change {
             file,
             parents,

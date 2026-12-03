@@ -227,21 +227,32 @@ async fn an_app_the_identity_has_already_does_not_move() {
     let logs = join(&laptop, &vps).await;
     until_logged(&vps, logs, "the identity has the app photos already").await;
     // The VPS uses the app of the identity, with the view the laptop gave
-    // it, and not the one it had.
+    // it, and not the one it had. The node finds that the identity has the
+    // app from the mount files in the home space alone: the content of the
+    // view file, and the logs of the app and of its data, can come after
+    // that (under load, some hundred ms after), so wait for them.
     let view = |node: &Node| -> Vec<String> {
         node.app_view("photos")
             .into_iter()
             .map(|v| v.name)
             .collect()
     };
+    until("the VPS has the view of the identity", || {
+        view(&vps) == ["photos"]
+    })
+    .await;
     assert_eq!(view(&vps), view(&laptop));
-    assert_eq!(view(&vps), ["photos"]);
-    let apps: Vec<String> = vps
-        .status()
-        .spaces
-        .iter()
-        .flat_map(|s| s.mounted_at.clone())
-        .filter(|at| at.starts_with("/apps/"))
-        .collect();
-    assert_eq!(apps, ["/apps/Photos.app"]);
+    let apps = |node: &Node| -> Vec<String> {
+        node.status()
+            .spaces
+            .iter()
+            .flat_map(|s| s.mounted_at.clone())
+            .filter(|at| at.starts_with("/apps/"))
+            .collect()
+    };
+    until("the VPS has the app log of the identity", || {
+        !apps(&vps).is_empty()
+    })
+    .await;
+    assert_eq!(apps(&vps), ["/apps/Photos.app"]);
 }

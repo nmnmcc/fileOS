@@ -46,6 +46,9 @@ pub struct World {
     /// second; [`World::wait`] moves it on more.
     pub time: u64,
     links: BTreeSet<(usize, usize)>,
+    /// How many times a node was started again, so each start has its own
+    /// nonce.
+    restarts: u32,
     queue: VecDeque<(usize, PublicKey, Msg)>,
 }
 
@@ -109,6 +112,52 @@ impl World {
         self.apply(a, step);
         let step = self.nodes[b].node.connected(ka);
         self.apply(b, step);
+        self.run();
+    }
+
+    /// Stops a node and starts it again from what it keeps on disk: its
+    /// key, its recipient keys and its logs (made again from their entries
+    /// and base). Everything else it had in memory is gone. It is offline
+    /// after.
+    ///
+    /// # Panics
+    ///
+    /// When a log of the node cannot be made again from what it keeps,
+    /// which is a bug.
+    pub fn restart(&mut self, node: usize) {
+        let peers: Vec<usize> = (0..self.nodes.len())
+            .filter(|&other| other != node && self.linked(node, other))
+            .collect();
+        for other in peers {
+            self.disconnect(node, other);
+        }
+        let old = &self.nodes[node].node;
+        let logs: Vec<Log> = old
+            .logs()
+            .map(|s| {
+                let mut log = if let Some(base) = s.base() {
+                    Log::from_snapshot(base.clone()).expect("a good base")
+                } else {
+                    Log::from_genesis(s.genesis().expect("the genesis")).expect("a good genesis")
+                };
+                // What the node saves of the log besides its entries.
+                log.set_local_state(s.local_state()).expect("its own state");
+                log.insert(s.entries()).expect("good entries");
+                log
+            })
+            .collect();
+        let recipients = old.recipients();
+        self.restarts += 1;
+        let key = self.nodes[node].key.clone();
+        let mut fresh = Node::new(key, (u64::from(self.restarts) << 40) | node as u64);
+        fresh.set_recipients(recipients);
+        for log in logs {
+            fresh.insert(log);
+        }
+        self.nodes[node].node = fresh;
+        let time = self.tick();
+        let step = self.nodes[node].node.resume(time);
+        self.apply(node, step);
         self.run();
     }
 
@@ -217,6 +266,73 @@ impl World {
         )
     }
 
+    /// Makes a log owned by `owner`, such as an identity; the node signs
+    /// its first entry.
+    pub fn create_owned(&mut self, node: usize, owner: Principal) -> Hash {
+        let time = self.tick();
+        let (id, step) = self.nodes[node].node.create_owned(owner, time);
+        self.apply(node, step);
+        self.run();
+        id
+    }
+
+    /// Gives `to` permissions on `on`, as a node does when a person shares
+    /// it: a dir that `to` could not keep the log of gets a log of its own
+    /// first. Gives back the log of the grant and its ID.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn share(
+        &mut self,
+        node: usize,
+        log: Hash,
+        on: Id,
+        to: Principal,
+        permissions: &[Permission],
+    ) -> Result<(Hash, Id), Error> {
+        let time = self.tick();
+        let (log, id, step) = self.nodes[node]
+            .node
+            .share(log, on, to, permissions, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok((log, id))
+    }
+
+    /// Gives a dir a log of its own. Gives back the new log.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn split(&mut self, node: usize, log: Hash, dir: Id) -> Result<Hash, Error> {
+        let time = self.tick();
+        let (new, step) = self.nodes[node].node.split(log, dir, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok(new)
+    }
+
+    /// Moves `child` of the log `from` into the dir `dir` of the log `to`.
+    ///
+    /// # Errors
+    ///
+    /// When the node may not.
+    pub fn move_to(
+        &mut self,
+        node: usize,
+        from: Hash,
+        child: Id,
+        to: Hash,
+        dir: Id,
+    ) -> Result<(), Error> {
+        let time = self.tick();
+        let step = self.nodes[node].node.move_to(from, child, to, dir, time)?;
+        self.apply(node, step);
+        self.run();
+        Ok(())
+    }
+
     /// Makes a space owned by the node's key.
     pub fn create(&mut self, node: usize) -> Hash {
         let time = self.tick();
@@ -257,7 +373,7 @@ impl World {
     pub fn put(&mut self, node: usize, space: Hash, path: &str, bytes: &[u8]) -> Result<Id, Error> {
         let (dir, name) = match path.rsplit_once('/') {
             Some((dir, name)) => (self.mkdir(node, space, dir)?, name),
-            None => (Self::top(space), path),
+            None => (self.top_of(node, space), path),
         };
         self.put_in(node, space, dir, name, bytes)
     }
@@ -289,7 +405,13 @@ impl World {
         )
     }
 
-    /// The top dir of a log.
+    /// The top dir of a log as a node has it: also the dir that a log
+    /// took over in a split.
+    pub fn top_of(&self, node: usize, log: Hash) -> Id {
+        self.log(node, log).map_or_else(|| Self::top(log), Log::top)
+    }
+
+    /// The top dir of a log that was not split from another.
     pub fn top(space: Hash) -> Id {
         Id {
             entry: space,
@@ -303,7 +425,7 @@ impl World {
     ///
     /// When the node may not make it.
     pub fn mkdir(&mut self, node: usize, space: Hash, path: &str) -> Result<Id, Error> {
-        let mut dir = Self::top(space);
+        let mut dir = self.top_of(node, space);
         let mut at = String::new();
         for part in path.split('/').filter(|p| !p.is_empty()) {
             if !at.is_empty() {
@@ -585,8 +707,17 @@ impl World {
     }
 
     /// Delivers messages until there are none.
+    ///
+    /// # Panics
+    ///
+    /// When the messages do not stop (a million of them).
     pub fn run(&mut self) {
+        // Nodes that ask for and send the same entries again and again
+        // never stop: a test fails then, and does not hang.
+        let mut count = 0usize;
         while let Some((from, to, msg)) = self.queue.pop_front() {
+            count += 1;
+            assert!(count < 1_000_000, "the messages do not stop");
             let to = self.index(to);
             if !self.linked(from, to) {
                 continue;
@@ -612,3 +743,6 @@ mod state_tests;
 
 #[cfg(test)]
 mod dir_tests;
+
+#[cfg(test)]
+mod split_tests;

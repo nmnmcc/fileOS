@@ -127,8 +127,9 @@ Details: [The model](../access/).
 The owner of a space, or a principal with `data.checkpoint`, signs a
 **checkpoint**: the hash of the state in its past. Then:
 
-- at an owner-signed checkpoint, a node can **compact**. It keeps the state
-  at that point as a base and drops the entries before it;
+- at an owner-signed checkpoint, every node **compacts** at once when the
+  checkpoint comes in. It keeps the state at that point as a base and drops
+  the entries before it;
 - a new node can start from an owner-signed **snapshot**. It needs the log
   to check the right to sign a checkpoint made with a grant;
 - old versions get **thinner with age**, as the retention in the checkpoint
@@ -343,8 +344,11 @@ Dependencies go down only. Apps depend only on `fileos-app`.
    A stale entry can also become valid again: a checkpoint that was not made
    by the owner can stop being valid through strong removal, after the node
    wrote the acts of the stale entry again on top and after other nodes
-   compacted it away. Then nodes can have different states. Entries that wait
-   for entries that never come are kept, with no limit yet.
+   compacted it away. Then nodes can have different states. The state named
+   in a checkpoint is checked in step 3 only, as it is the state after strong
+   removal: so a checkpoint with a wrong state still makes the entries made
+   at the same time as it stale, and their authors write them again. Entries
+   that wait for entries that never come are kept, with no limit yet.
 6. Speed of WASM and of the kernel on home hardware is not measured yet.
 
 ## Next steps

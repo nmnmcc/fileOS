@@ -18,12 +18,14 @@ impl Inner {
             .iter()
             .filter_map(|f| {
                 let name = &f.versions.iter().max_by_key(|v| v.time)?.name;
-                name.starts_with(prefix).then(|| name.clone())
+                name.starts_with(prefix).then(|| (name.clone(), f))
             })
-            .map(|name| {
-                // A mark that cannot be read ends at once.
+            .map(|(name, f)| {
+                // A mark that cannot be read ends at once. It is read from
+                // the file at hand, not found again by name: that would go
+                // over every file for each mark.
                 let exp = self
-                    .read_name(self.home, &name)
+                    .bytes(self.home, f)
                     .and_then(|b| String::from_utf8(b).ok())
                     .and_then(|t| t.trim().parse().ok())
                     .unwrap_or(0);

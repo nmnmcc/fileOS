@@ -86,8 +86,28 @@ pub enum Event {
     /// Content came. The caller keeps it.
     Content { from: PublicKey, data: Vec<u8> },
     /// Acts of this node made at the same time as a checkpoint had no
-    /// effect, and were written again on top. The person is told.
+    /// effect, and were written again on top: in the same log, or in the
+    /// log that what they were about went to at the same time. The person
+    /// is told.
     Again { log: Hash, entries: usize },
+    /// A move of `node` between logs, or a split, by this node did not
+    /// go as asked, in the log `log`:
+    ///
+    /// - its `Moved` had no effect (a move of the same files at the same
+    ///   time came first): what it brought into the other log was taken
+    ///   out again when this node could;
+    /// - its `Adopt` had no effect while its `Moved` did (an adopt of the
+    ///   same IDs came first): what it brought is now a copy with new IDs,
+    ///   in the dir it was to go to, or back in the dir it came from;
+    /// - a split lost to a move into a log of another owner: the log of
+    ///   the split stays a log of its own, with the copy it has.
+    ///
+    /// The person is told once, and can do it again.
+    MoveLost { log: Hash, node: Id },
+    /// Acts of this node in the log `log` had no effect because `node`
+    /// went to a log of another owner at the same time, so they were not
+    /// written there. The person is told, and can do them again there.
+    NotCarried { log: Hash, node: Id },
     /// A newer address record of another node of this node's identity
     /// came, and that node is not connected.
     Addresses { node: PublicKey, addrs: Vec<String> },
@@ -184,12 +204,20 @@ pub struct Node {
     /// Keys that other nodes hold too, such as app keys.
     shared: Vec<SecretKey>,
     random: Random,
-    /// The opened keys of each log, with the heads they were opened at.
+    /// The opened keys of each log, with the heads (and base) they were opened at.
     rings: RefCell<BTreeMap<Hash, (Vec<Hash>, Keyring)>>,
     /// The recipient keys of this node, with the time each was made, the
     /// newest last. Keys are sealed to the newest; the one before is kept
     /// until keys sealed to it are sealed again to the newest.
     recipients: Vec<(u64, Recipient)>,
+    /// True while the node settles what moves between logs left, so the
+    /// entries it writes then do not start it again. What is left to do is
+    /// worked out from the logs each time; nothing else is kept.
+    settling: bool,
+    /// The lost `Adopt` acts that the person was told of while no way to
+    /// keep their data worked yet, so they are told once while this runs.
+    /// Only what is said is kept here; what to do comes from the logs.
+    told: BTreeSet<Id>,
 }
 
 impl Node {
@@ -205,6 +233,8 @@ impl Node {
             shared: Vec::new(),
             random,
             rings: RefCell::new(BTreeMap::new()),
+            settling: false,
+            told: BTreeSet::new(),
             recipients: Vec::new(),
             key,
             logs: BTreeMap::new(),
@@ -281,7 +311,9 @@ impl Node {
         let Some(s) = self.logs.get(&log) else {
             return Keyring::default();
         };
-        let heads = s.heads();
+        // By heads and base: a compaction drops keys but may keep the heads.
+        let mut heads = s.heads();
+        heads.extend(s.base().map(|b| b.checkpoint.hash()));
         if let Some((at, ring)) = self.rings.borrow().get(&log)
             && *at == heads
         {
@@ -527,8 +559,14 @@ impl Node {
     }
 
     /// [`upkeep`](Self::upkeep), when the time now is `now` (or the newest
-    /// time in the log, if later).
+    /// time in the log, if later). Then settles what moves between logs
+    /// left (see [`moves`](crate::sync)).
     fn upkeep_at(&mut self, log: Hash, now: u64, step: &mut Step) {
+        self.keep_keys(log, now, step);
+        self.settle(now, step);
+    }
+
+    fn keep_keys(&mut self, log: Hash, now: u64, step: &mut Step) {
         let Some(s) = self.logs.get(&log) else {
             return;
         };
@@ -817,6 +855,15 @@ impl Node {
         self.logs.values()
     }
 
+    /// Does what was left to do when the node stopped, after its logs
+    /// are back in place: what moves between logs left. It is worked out
+    /// from the logs, so nothing else needs to be kept. `time` is now.
+    pub fn resume(&mut self, time: u64) -> Step {
+        let mut step = Step::default();
+        self.settle(time, &mut step);
+        step
+    }
+
     /// Puts a log that was kept on disk back in place.
     pub fn insert(&mut self, log: Log) {
         self.wanted.remove(&log.id());
@@ -831,9 +878,7 @@ impl Node {
     }
 
     fn may_keep(log: &Log, peer: PublicKey) -> bool {
-        let whole = Resource::Node(log.top());
-        let who = Principal::Key(peer);
-        log.may(who, Permission::DataKeep, &whole) || log.may(who, Permission::FilesRead, &whole)
+        log.keeps(Principal::Key(peer))
     }
 
     /// Makes a log owned by this node's key. `time` is now, in
@@ -1276,7 +1321,7 @@ impl Node {
         }
     }
 
-    fn last_time(&self) -> u64 {
+    pub(crate) fn last_time(&self) -> u64 {
         self.time
     }
 
@@ -1428,8 +1473,9 @@ impl Node {
     }
 
     /// Drops the entries of a log before its newest checkpoint that every
-    /// entry here is ordered with. When to do it is the caller's policy.
-    /// Gives back false when there is nothing to drop.
+    /// entry here is ordered with. A log does this by itself when such a
+    /// checkpoint comes in, so this is for logs saved before that. Gives
+    /// back false when there is nothing to drop.
     pub fn compact(&mut self, log: Hash) -> (bool, Step) {
         let mut step = Step::default();
         let Some(s) = self.logs.get_mut(&log) else {
@@ -1854,6 +1900,14 @@ impl Node {
             step.out.push((from, self.have_for(from)));
         }
         let s = self.logs.get_mut(&log).expect("the log is here");
+        // The entries that can come in, by hash: these, and those that
+        // waited for them. A checkpoint among them compacts the log at once,
+        // and then it and its past are no longer in it.
+        let mut given: BTreeMap<Hash, Entry> = entries
+            .iter()
+            .chain(s.waiting_entries())
+            .map(|e| (e.hash(), e.clone()))
+            .collect();
         let (added, _) = s.insert_batch(entries);
         // Entries that wait for entries that numbers do not bring (from a
         // log with two entries with one number): ask the peer for them by
@@ -1876,7 +1930,7 @@ impl Node {
         step.events.push(Event::Changed(log));
         let new: Vec<Entry> = added
             .into_iter()
-            .filter_map(|hash| s.entry(hash).cloned())
+            .filter_map(|hash| given.remove(&hash))
             .collect();
         if let Some(t) = new.iter().map(|e| e.header.time).max() {
             self.time = self.time.max(t);
@@ -1935,3 +1989,5 @@ fn request_content(
         step.out.push((from, Msg::WantContent(hash)));
     }
 }
+
+mod moves;

@@ -67,14 +67,16 @@ async fn signed_urls_work_with_no_token() {
     tokio::task::spawn_blocking(move || {
         let access = sign_in(port, &token, &app, &browser);
 
-        // The app asks for a signed URL for its page, for a minute.
+        // The app asks for a signed URL for its page, for an hour: longer
+        // than the test, as its mark must not end before the count of marks
+        // at the end.
         let a = ask(
             port,
             &app,
             &access,
             &browser,
             "l1",
-            "path=/%3Froom%3Da&expires_in=60",
+            "path=/%3Froom%3Da&expires_in=3600",
         );
         assert_eq!(a.status, 200, "{}", a.body);
         assert!(
@@ -87,7 +89,7 @@ async fn signed_urls_work_with_no_token() {
             url.starts_with(&format!("{app}/?room=a&URISigningPackage=")),
             "{url}"
         );
-        assert!(link["expires_at"].as_u64().unwrap() <= now() + 60);
+        assert!(link["expires_at"].as_u64().unwrap() <= now() + 3600);
         let path = path_of(&url);
 
         // With no token, as in an <img>, the app gets the person.
@@ -225,7 +227,7 @@ async fn signed_urls_work_with_no_token() {
         assert_eq!(node.taken_back_links(&chat).len(), 2);
         std::thread::sleep(std::time::Duration::from_millis(2100));
         let (next, _) = node
-            .sign_link(&format!("{app}/n"), "GET", now(), 60)
+            .sign_link(&format!("{app}/n"), "GET", now(), 3600)
             .unwrap();
         assert_eq!(revoke(&next, "l10").status, 200);
         assert_eq!(node.taken_back_links(&chat).len(), 2);
@@ -234,12 +236,12 @@ async fn signed_urls_work_with_no_token() {
         // ended.
         for i in 2..fileos_node::MAX_TAKEN_BACK {
             let (u, _) = node
-                .sign_link(&format!("{app}/{i}"), "GET", now(), 60)
+                .sign_link(&format!("{app}/{i}"), "GET", now(), 3600)
                 .unwrap();
             node.revoke_link(&chat, &app, &u, now()).unwrap();
         }
         let (u, _) = node
-            .sign_link(&format!("{app}/last"), "GET", now(), 60)
+            .sign_link(&format!("{app}/last"), "GET", now(), 3600)
             .unwrap();
         let a = revoke(&u, "l11");
         assert_eq!(a.status, 400);

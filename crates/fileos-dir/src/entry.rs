@@ -25,6 +25,103 @@ pub struct Id {
     pub index: u32,
 }
 
+impl Id {
+    /// In a `Create`, and in the wrap of its key: the act `index` of the
+    /// same entry, whose hash is not known before it is signed. Only a dir
+    /// that an earlier `Create` of the entry makes may be named so.
+    pub const fn this_entry(index: u32) -> Self {
+        Self {
+            entry: Hash([0; 32]),
+            index,
+        }
+    }
+
+    /// Says if this names an act of the same entry (see
+    /// [`this_entry`](Self::this_entry)).
+    pub fn is_this_entry(&self) -> bool {
+        self.entry == Hash([0; 32])
+    }
+
+    /// This ID, with an act of the same entry named as an act of `entry`.
+    #[must_use]
+    pub fn in_entry(self, entry: Hash) -> Self {
+        if self.is_this_entry() {
+            Self {
+                entry,
+                index: self.index,
+            }
+        } else {
+            self
+        }
+    }
+}
+
+impl Act {
+    /// Says if this act names an act of its own entry (see
+    /// [`Id::this_entry`]) anywhere but in the dir of a `Create` and the
+    /// wrap of its key: that is never allowed.
+    pub fn names_this_entry(&self) -> bool {
+        let id = |i: &Id| i.is_this_entry();
+        let wrap =
+            |w: &Wrapped| id(&w.dir) || matches!(w.to, crate::crypto::For::Node(i) if id(&i));
+        let who = |p: &Principal| matches!(p, Principal::Group(i) if id(i));
+        let on = |r: &Resource| match r {
+            Resource::Node(i) | Resource::Group(i) => id(i),
+        };
+        match self {
+            Self::Genesis { owner, dir, .. } => who(owner) || dir.as_ref().is_some_and(id),
+            Self::Create { key, .. } => key
+                .as_ref()
+                .is_some_and(|w| matches!(w.to, crate::crypto::For::Node(i) if id(&i))),
+            Self::Change {
+                file, parents, key, ..
+            } => id(file) || parents.iter().any(id) || key.as_ref().is_some_and(wrap),
+            Self::Link {
+                dir, child, key, ..
+            } => id(dir) || id(child) || key.as_ref().is_some_and(wrap),
+            Self::Unlink { dir, child } => id(dir) || id(child),
+            Self::Moved { node, .. } => id(node),
+            Self::Adopt {
+                moved,
+                nodes,
+                grants,
+                groups,
+                ..
+            } => {
+                id(moved)
+                    || nodes.iter().any(|n| {
+                        id(&n.id)
+                            || n.dirs.iter().any(id)
+                            || n.keys.iter().any(wrap)
+                            || n.heads
+                                .iter()
+                                .any(|h| id(&h.version) || h.key.as_ref().is_some_and(wrap))
+                    })
+                    || grants
+                        .iter()
+                        .any(|g| id(&g.was) || who(&g.giver) || who(&g.to) || on(&g.on))
+                    || groups.iter().any(|g| id(&g.id) || who(&g.owner))
+            }
+            Self::Again { of, .. } => of.iter().any(id),
+            Self::Give { to, on: r, .. } => who(to) || on(r),
+            Self::Take { grant } => id(grant),
+            Self::Group { owner } => who(owner),
+            Self::Keys { sealed, rewrap, .. } => {
+                rewrap.iter().any(|(i, w)| id(i) || wrap(w))
+                    || sealed.iter().any(|x| {
+                        x.refs.iter().any(|r| match r {
+                            KeyRef::Dir(_, i) | KeyRef::File(i, _) => id(i),
+                        })
+                    })
+            }
+            Self::Vouch { .. }
+            | Self::Unvouch { .. }
+            | Self::Recipient { .. }
+            | Self::Checkpoint { .. } => false,
+        }
+    }
+}
+
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.entry, self.index)
@@ -266,8 +363,10 @@ pub enum Act {
         owner: Principal,
         /// So that two logs made at the same time are different.
         nonce: u64,
-        /// For a log that takes over a dir of another log (a split). Only
-        /// `None` is valid for now.
+        /// `None`: a new top dir, with the ID `Id { entry: <this entry>,
+        /// index: 0 }`. `Some(x)`: this log takes over the dir `x` of
+        /// another log (a split): `x` is its top dir, and an
+        /// [`Act::Adopt`] brings what is under it.
         dir: Option<Id>,
     },
     /// Makes a file or a dir in the dir `dir` of this log, with a name of
@@ -308,8 +407,9 @@ pub enum Act {
     Link {
         dir: Id,
         child: Id,
-        /// The log that holds `child`, when it is not this log. Only `None`
-        /// is valid for now.
+        /// The log that holds `child`, when it is not this log. A link to
+        /// another log is not part of the tree of this log, gives no
+        /// rights here, and has no key.
         log: Option<Hash>,
         /// A place, not a reference.
         place: bool,
@@ -326,6 +426,49 @@ pub enum Act {
     /// has effect takes it out of every place it has, in the same entry.
     /// One entry takes one child out of one dir once.
     Unlink { dir: Id, child: Id },
+    /// Takes `node` and everything under it out of this log: they go to
+    /// the log `to`, which adopts them (see [`Act::Adopt`]). IDs do not
+    /// change.
+    ///
+    /// With `genesis`, this is a **split**: the first entry of `to`, which
+    /// is owned by the owner of this log and takes over `node`. The links
+    /// to `node` stay, and now name `to`. With no `genesis`, this is a
+    /// **move** to another log: the same entry takes `node` out of every
+    /// place it has. A `Moved` of the top dir means "this log goes on in
+    /// `to`".
+    Moved {
+        node: Id,
+        to: Hash,
+        genesis: Option<Box<Entry>>,
+    },
+    /// Brings the files and dirs that the act `moved` took out of the log
+    /// `from` into this log, as they were in the causal past of that act.
+    /// The first of `nodes` is the node that moved: for a split it is the
+    /// top dir of this log; for a move, a place `Link` of it in the same
+    /// entry puts it into a dir here. Every ID must be new here.
+    Adopt {
+        from: Hash,
+        moved: Id,
+        nodes: Vec<Adopted>,
+        /// The grants on them in the old log, given again here.
+        grants: Vec<AdoptedGrant>,
+        /// For a split: the groups that the grants name, with the grants
+        /// that make their members, so the members keep their access.
+        /// Their IDs do not change. Empty for a move: the groups that its
+        /// grants name must be in this log already.
+        groups: Vec<AdoptedGroup>,
+    },
+    /// Says that acts of the author that had no effect, because of a move
+    /// between logs at the same time, were written again, so that no node
+    /// writes them again a second time (also after it starts again). It
+    /// changes nothing else, and anyone may write it.
+    ///
+    /// - With other acts in the entry, it comes last: the other acts write
+    ///   again the acts `of` of the log `log`, one for one (`of[i]` for act
+    ///   `i`; a take-back of a grant that came in twice is written twice).
+    /// - Alone in its entry: the acts `of` of this log were written again in
+    ///   the log `log`, or could not be.
+    Again { log: Hash, of: Vec<Id> },
     /// Gives a grant. Its ID is the place of this act.
     Give {
         to: Principal,
@@ -365,6 +508,73 @@ pub enum Act {
     /// (see `log::Summary`). Made by the owner, or by a principal with
     /// `data.checkpoint` on the top dir. It is alone in its entry.
     Checkpoint { state: Hash, retention: Retention },
+}
+
+/// A file or dir that an [`Act::Adopt`] brings into a log.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Adopted {
+    pub id: Id,
+    pub kind: FileKind,
+    /// Its newest versions. They have no parents here: the history stays
+    /// in the old log.
+    pub heads: Vec<Head>,
+    /// The dir among the adopted nodes that it is placed in: one dir, or
+    /// none for the first node (the node that moved). The place counts as
+    /// made by the `Adopt` act.
+    pub dirs: Vec<Id>,
+    /// For a dir: its new key, wrapped under the key of the dir it is
+    /// placed in (for the first node of a move: the dir of the `Link`), in
+    /// a newest epoch of this log. This act says what the key is. Empty for
+    /// a file (its data keys are in `heads`), and for the top dir of a
+    /// split (its key is the root key of the epoch).
+    pub keys: Vec<Wrapped>,
+}
+
+/// One newest version of an adopted file or dir.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Head {
+    /// The ID of the version in the old log.
+    pub version: Id,
+    pub name: String,
+    pub content: Content,
+    /// Who wrote it, and when, as the old log says. Only a split (which
+    /// the owner writes) keeps them: in a move, the new log cannot check
+    /// them, so the version counts as written by the author of the
+    /// `Adopt`, at its time, and these are only a note.
+    pub author: PublicKey,
+    pub time: u64,
+    /// For a file with encrypted content: its data key, wrapped under the
+    /// key of the dir it is placed in, in a newest epoch of this log.
+    pub key: Option<Wrapped>,
+}
+
+/// A grant that an [`Act::Adopt`] gives again in the new log.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AdoptedGrant {
+    /// The ID of the grant in the old log, so that a take-back made there
+    /// at the same time can be made here too.
+    pub was: Id,
+    /// Who gave it in the old log. For a split, it is the giver here too:
+    /// the owner, who writes the `Adopt`, vouches for it. So a grant gives
+    /// only what its giver still has here, and taking back the grant of a
+    /// giver takes back what it gave on, as in the old log. For a move, it
+    /// must be the author of the `Adopt`: no one else is known to vouch.
+    pub giver: Principal,
+    pub to: Principal,
+    pub effect: Effect,
+    pub permissions: Vec<Permission>,
+    /// What it is on: an adopted node (the node it was on, or the first
+    /// node when it was on a dir above it), or an adopted group (a grant
+    /// that makes a member).
+    pub on: Resource,
+}
+
+/// A group that an [`Act::Adopt`] of a split brings, with the ID it has in
+/// the old log.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct AdoptedGroup {
+    pub id: Id,
+    pub owner: Principal,
 }
 
 const HOUR: u64 = 60 * 60 * 1000;

@@ -460,14 +460,14 @@ fn the_place_of_a_file_and_its_rights_are_the_same_after_compaction() {
         acts.push(place(c, child));
         full.write(&ming, 3, acts).unwrap();
     }
+    // One node makes the checkpoint, the other gets it: both compact.
     let mut compacted = full.clone();
-    compacted
+    let checkpoint = compacted
         .checkpoint(&ming, 4, Retention::default())
         .unwrap();
-    full.insert(vec![compacted.entries().pop().unwrap()])
-        .unwrap();
-    assert!(compacted.compact());
-    assert!(compacted.base().is_some() && full.base().is_none());
+    full.insert(vec![checkpoint]).unwrap();
+    assert!(!compacted.compact() && !full.compact());
+    assert!(compacted.base().is_some() && full.base().is_some());
     for child in [f, x] {
         assert_eq!(compacted.parent(child), full.parent(child));
         assert_eq!(full.parent(child), Some(c));
@@ -511,13 +511,13 @@ fn a_dir_in_the_trash_stays_while_a_file_has_a_place_in_it() {
     )
     .unwrap();
     let later = 3 + 31 * 24 * 60 * 60 * 1000;
+    // One node makes the checkpoint, the other gets it: both compact.
     let mut compacted = full.clone();
-    compacted
+    let checkpoint = compacted
         .checkpoint(&ming, later, Retention::default())
         .unwrap();
-    full.insert(vec![compacted.entries().pop().unwrap()])
-        .unwrap();
-    assert!(compacted.compact());
+    full.insert(vec![checkpoint]).unwrap();
+    assert!(!compacted.compact() && !full.compact());
     // The dir stays, as X still has a place in it.
     assert_eq!(full.linked_in(x), compacted.linked_in(x));
     assert_eq!(full.linked_in(x).len(), 2);
@@ -611,12 +611,12 @@ fn a_dir_in_the_trash_takes_what_is_in_it_and_it_goes_at_a_checkpoint() {
     assert_eq!(log.trash().len(), 3);
     // Before the time to keep the trash is over, it stays.
     log.checkpoint(&ming, 2000, Retention::default()).unwrap();
-    assert!(log.compact());
+    assert!(log.base().is_some() && !log.compact());
     assert_eq!(log.trash().len(), 3);
     let digest = log.digest();
     let later = 1000 + 31 * 24 * 60 * 60 * 1000;
     log.checkpoint(&ming, later, Retention::default()).unwrap();
-    assert!(log.compact());
+    assert!(!log.compact());
     assert_eq!(log.trash().len(), 0);
     assert_eq!(log.file(a), None);
     assert_eq!(log.digest(), digest, "the tree is the same");
@@ -1253,7 +1253,7 @@ fn a_grant_to_a_person_is_for_every_node_of_that_person() {
 
     // It all stays after compaction.
     space.checkpoint(&mom, 1, Retention::default()).unwrap();
-    assert!(space.compact());
+    assert!(space.base().is_some());
     assert!(space.may(who(&laptop), Permission::FilesRead, &all));
     assert!(!space.may(who(&phone), Permission::FilesRead, &all));
     let fresh = Log::from_snapshot(space.base().unwrap().clone()).unwrap();
@@ -1391,7 +1391,7 @@ fn one_device_is_taken_back_and_the_others_keep_access() {
     assert!(!space.may(who(&phone), Permission::FilesRead, &all));
 
     space.checkpoint(&mom, 1, Retention::default()).unwrap();
-    assert!(space.compact());
+    assert!(space.base().is_some());
     let fresh = Log::from_snapshot(space.base().unwrap().clone()).unwrap();
     let mut fresh2 = fresh.clone();
     fresh2.write(&mom, 2, vec![ming.vouch(&phone)]).unwrap();
@@ -1646,4 +1646,307 @@ fn heads_go_with_have_only_at_numbers_the_peer_has() {
     }
     assert!(space.heads().len() > sync::HEADS_MAX);
     assert!(sent_for_have(&space, space.lengths()).len() <= sync::HEADS_MAX);
+}
+
+/// Ana writes `s` offline while the owner makes a checkpoint, so `s` is
+/// stale. She takes the checkpoint and writes its acts again (`r`). The
+/// owner gets both and makes more checkpoints: each becomes the base, on
+/// every node, and `s` is not kept.
+#[test]
+fn a_stale_entry_does_not_stop_later_compactions() {
+    let (owner, ana) = (key(1), key(2));
+    let (mut log, genesis) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    let mut every = vec![
+        genesis.clone(),
+        log.write(&owner, 1, vec![give(&ana, &WRITE, node(top))])
+            .unwrap(),
+    ];
+    let mut anas = log.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    every.push(s.clone());
+    let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+    every.push(c1.clone());
+    anas.insert(vec![c1]).unwrap();
+    let stale = anas.take_stale(ana.public());
+    assert_eq!(stale.len(), 1);
+    let (time, acts) = stale.into_iter().next().unwrap();
+    let r = anas.write(&ana, time, acts).unwrap();
+    every.push(r.clone());
+    // A node of the owner that gets `s` first makes a checkpoint (`s`,
+    // stale, goes), and gets `r` only then: `r` comes in, made at the same
+    // time as that checkpoint, so stale too. It stands for its number only
+    // when asking: peers still send entries at that number.
+    let mut other = log.clone();
+    other.insert(vec![s.clone()]).unwrap();
+    other.checkpoint(&owner, 4, Retention::default()).unwrap();
+    assert!(!other.has(s.hash()));
+    other.insert(vec![r.clone()]).unwrap();
+    assert!(other.has(r.hash()));
+    assert!(other.rejected().contains_key(&r.hash()));
+    assert_eq!(other.lengths().get(&ana.public()), None);
+    assert_eq!(
+        other.lengths_with_waiting().get(&ana.public()),
+        Some(&(r.header.seq + 1))
+    );
+    log.insert(vec![s.clone(), r.clone()]).unwrap();
+    assert!(log.matches_full_work_out());
+    // `s` sent back does not make Ana write its acts again.
+    anas.insert(vec![s.clone()]).unwrap();
+    assert_eq!(anas.take_stale(ana.public()), Vec::<(u64, Vec<Act>)>::new());
+    let c2 = log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    every.push(c2.clone());
+    assert_eq!(
+        log.base().unwrap().checkpoint.hash(),
+        c2.hash(),
+        "c2 is the base"
+    );
+    assert!(!log.has(s.hash()), "s is not kept");
+    let more = log.write(&owner, 5, vec![create(top, "t", b"t")]).unwrap();
+    every.push(more);
+    let c3 = log.checkpoint(&owner, 6, Retention::default()).unwrap();
+    every.push(c3.clone());
+    assert_eq!(
+        log.base().unwrap().checkpoint.hash(),
+        c3.hash(),
+        "c3 is the base"
+    );
+    // Every kind of node: Ana's, one batch, one by one, from the snapshot.
+    anas.insert(log.entries()).unwrap();
+    let _ = anas.insert(every[4..].to_vec());
+    let mut batch = Log::from_genesis(&genesis).unwrap();
+    batch.insert(every[1..].to_vec()).unwrap();
+    let mut one_by_one = Log::from_genesis(&genesis).unwrap();
+    for e in &every[1..] {
+        one_by_one.insert(vec![e.clone()]).unwrap();
+    }
+    let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+    fresh.insert(every[1..].to_vec()).unwrap();
+    for (name, n) in [
+        ("ana", &anas),
+        ("batch", &batch),
+        ("one by one", &one_by_one),
+        ("fresh", &fresh),
+    ] {
+        assert_eq!(
+            n.base().map(|b| b.checkpoint.hash()),
+            Some(c3.hash()),
+            "{name}: c3 is the base"
+        );
+        assert_eq!(n.digest(), log.digest(), "{name}");
+        assert_eq!(n.rejected(), &BTreeMap::new(), "{name}");
+    }
+}
+
+/// An entry that waited for another comes in with it: the node sends both
+/// on, and takes the time of both.
+#[test]
+fn entries_that_waited_are_sent_on_when_they_come_in() {
+    let owner = key(7);
+    let (mut space, _) = Log::create(who(&owner), &owner, 1, 2);
+    let mut node = Node::new(key(8), 4);
+    node.insert(space.clone());
+    let one = space
+        .write(&owner, 2, vec![create(space.top(), "a", b"a")])
+        .unwrap();
+    let two = space
+        .write(&owner, 3_000, vec![create(space.top(), "b", b"b")])
+        .unwrap();
+    let from = key(9).public();
+    node.connected(owner.public());
+    node.connected(from);
+    let entries = |log: Hash, entries: Vec<Entry>| Msg::Entries { log, entries };
+    let step = node.receive(from, entries(space.id(), vec![two.clone()]), &NoContents);
+    assert!(
+        !step
+            .out
+            .iter()
+            .any(|(_, m)| matches!(m, Msg::Entries { .. }))
+    );
+    let step = node.receive(from, entries(space.id(), vec![one.clone()]), &NoContents);
+    let sent: Vec<Hash> = step
+        .out
+        .into_iter()
+        .filter(|(to, _)| *to == owner.public())
+        .filter_map(|(_, m)| match m {
+            Msg::Entries { entries, .. } => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| e.hash())
+        .collect();
+    assert!(
+        sent.contains(&one.hash()) && sent.contains(&two.hash()),
+        "{sent:?}"
+    );
+    assert!(node.last_time() >= 3_000);
+}
+
+/// Ana writes `s` offline while the owner makes a checkpoint `c1`, and
+/// takes `c1`. Gives (owner, Ana, the owner's log with `s` stale in it,
+/// Ana's log with `s` dropped and its acts put on top again as `r`, `s`,
+/// `r`).
+fn stale_s() -> (SecretKey, SecretKey, Log, Log, Entry, Entry) {
+    let (owner, ana) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(&owner, 1, vec![give(&ana, &WRITE, node(top))])
+        .unwrap();
+    let mut anas = log.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+    anas.insert(vec![c1]).unwrap();
+    let (time, acts) = anas.take_stale(ana.public()).remove(0);
+    let r = anas.write(&ana, time, acts).unwrap();
+    log.insert(vec![s.clone()]).unwrap();
+    assert!(log.rejected().contains_key(&s.hash()), "s is stale");
+    (owner, ana, log, anas, s, r)
+}
+
+/// An entry after a stale entry (which no honest node writes) has no
+/// effect on any node: one that has the stale entry, one that dropped it,
+/// and one that started from the snapshot and never had it.
+#[test]
+fn an_entry_after_a_stale_one_has_no_effect_on_any_node() {
+    let (_, ana, log, anas, s, _) = stale_s();
+    let top = log.top();
+    let forged = Entry::sign(
+        Some(log.id()),
+        s.header.seq + 1,
+        Some(s.hash()),
+        vec![log.base().unwrap().checkpoint.hash()],
+        5,
+        &[create(top, "f", b"f")],
+        &ana,
+    );
+    let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+    let mut nodes = [log, anas, fresh.clone()];
+    for n in &mut nodes {
+        let _ = n.insert(vec![forged.clone()]);
+        assert!(n.matches_full_work_out());
+        assert!(
+            n.files().iter().all(|f| f.versions[0].name != "f"),
+            "f has no effect"
+        );
+        assert!(!n.has(forged.hash()) || n.rejected().contains_key(&forged.hash()));
+    }
+    let _ = fresh.insert(vec![forged]);
+    assert_eq!(nodes[0].digest(), nodes[2].digest());
+}
+
+/// A stale entry does not stand for its number: a node that has `s`, and
+/// gets nothing more from Ana, still gets `r`, which Ana wrote at the same
+/// number on top.
+#[test]
+fn an_entry_at_the_number_of_a_stale_one_still_comes() {
+    let (_, ana, mut log, anas, _, r) = stale_s();
+    let missing = anas.missing(&log.lengths());
+    assert!(missing.iter().any(|e| e.hash() == r.hash()), "r is sent");
+    log.insert(missing).unwrap();
+    assert!(log.has(r.hash()));
+    assert!(!log.rejected().contains_key(&r.hash()));
+    assert_eq!(log.digest(), anas.digest());
+    let _ = ana;
+}
+
+/// Ana writes `s` and then `t` before she has the checkpoint. A node that
+/// dropped `s` drops `t` too when it comes (it is stale as well), and then
+/// asks for neither again: nodes do not send them back and forth.
+#[test]
+fn an_entry_after_a_dropped_stale_one_is_dropped_too() {
+    let (owner, ana) = (key(1), key(2));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(&owner, 1, vec![give(&ana, &WRITE, node(top))])
+        .unwrap();
+    let mut anas = log.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let t = anas.write(&ana, 3, vec![create(top, "t", b"t")]).unwrap();
+    let mut other = log.clone();
+    let c1 = log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    other.insert(vec![s.clone()]).unwrap();
+    other.insert(vec![c1]).unwrap();
+    assert!(!other.has(s.hash()), "s is dropped");
+    let mut log = other;
+    log.insert(vec![t.clone()]).unwrap();
+    assert!(!log.has(t.hash()), "t is dropped");
+    assert_eq!(log.lacking(), std::collections::BTreeSet::new());
+    assert_eq!(
+        log.lengths_with_waiting().get(&ana.public()),
+        Some(&(t.header.seq + 1)),
+        "had: no need to ask for it again"
+    );
+    assert!(log.local_state().stale.iter().any(|d| d.0 == t.hash()));
+}
+
+/// Ana writes `s` while the owner makes `c1`. Bob, without `c1`, writes
+/// `w`; Ana gets `w` and writes `t` (after `s` and `w`) and then `u`. All
+/// are stale. A node that has every entry, a node that dropped `s` before
+/// the rest came (in both orders of `w` and `t`), and a node from the
+/// snapshot agree, and none of them waits for an entry.
+#[test]
+fn entries_after_stale_ones_resolve_on_every_node_in_every_order() {
+    let (owner, ana, bob) = (key(1), key(2), key(3));
+    let (mut log, _) = Log::create(who(&owner), &owner, 0, 1);
+    let top = log.top();
+    log.write(
+        &owner,
+        1,
+        vec![give(&ana, &WRITE, node(top)), give(&bob, &WRITE, node(top))],
+    )
+    .unwrap();
+    let before = log.clone();
+    let mut anas = before.clone();
+    let s = anas.write(&ana, 2, vec![create(top, "s", b"s")]).unwrap();
+    let mut bobs = before.clone();
+    let w = bobs.write(&bob, 3, vec![create(top, "w", b"w")]).unwrap();
+    let c1 = log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    anas.insert(vec![w.clone()]).unwrap();
+    let t = anas.write(&ana, 5, vec![create(top, "t", b"t")]).unwrap();
+    assert!(t.header.parents().any(|p| p == w.hash()), "t is after w");
+    let u = anas.write(&ana, 6, vec![create(top, "u", b"u")]).unwrap();
+    let rest = [
+        vec![w.clone(), t.clone(), u.clone()],
+        vec![t.clone(), w.clone(), u.clone()],
+    ];
+    let quiet = |l: &Log, what: &str| {
+        assert!(l.matches_full_work_out(), "{what}");
+        assert_eq!(l.lacking(), std::collections::BTreeSet::new(), "{what}");
+        assert_eq!(l.waiting_entries().count(), 0, "{what}");
+        for e in [&s, &w, &t, &u] {
+            assert!(
+                !l.has(e.hash()) || l.rejected().contains_key(&e.hash()),
+                "{what}: no effect"
+            );
+        }
+    };
+    for rest in rest {
+        // The owner had `c1` first; the rest comes after it, one by one.
+        let mut owners = log.clone();
+        for e in std::iter::once(s.clone()).chain(rest.clone()) {
+            let _ = owners.insert(vec![e]);
+        }
+        quiet(&owners, "the owner");
+        // A node with every entry before `c1`, which comes last.
+        let mut full = before.clone();
+        let _ = full.insert(vec![s.clone()]);
+        let _ = full.insert(rest.clone());
+        let _ = full.insert(vec![c1.clone()]);
+        quiet(&full, "a full node");
+        // F: `s`, then `c1` (`s` is dropped), then the rest one by one.
+        let mut f = before.clone();
+        f.insert(vec![s.clone()]).unwrap();
+        f.insert(vec![c1.clone()]).unwrap();
+        for e in rest.clone() {
+            let _ = f.insert(vec![e]);
+        }
+        quiet(&f, "F");
+        // A node from the snapshot, which gets what the owner has.
+        let mut fresh = Log::from_snapshot(log.base().unwrap().clone()).unwrap();
+        let _ = fresh.insert(owners.entries());
+        quiet(&fresh, "a node from the snapshot");
+        for other in [&full, &f, &fresh] {
+            assert_eq!(other.digest(), owners.digest());
+        }
+    }
 }

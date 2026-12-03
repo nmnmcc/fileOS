@@ -19,6 +19,26 @@ pub struct Summary {
     pub links: Vec<(Id, Id, Id)>,
     /// Every live reference: (the act that made it, the dir, the child).
     pub refs: Vec<(Id, Id, Id)>,
+    /// Every live link to a file or dir in another log: (the act that made
+    /// it, the dir, the child, the log of the child, a place).
+    pub outside: Vec<(Id, Id, Id, Hash, bool)>,
+    /// Files and dirs that went to another log, with the log: those that
+    /// links name, and the top dir when this log goes on in another.
+    pub moved: Vec<(Id, Hash)>,
+    /// The moves out of this log, kept as long as deleted files are, so
+    /// acts made at the same time as one still go where the files went
+    /// after a checkpoint: (a file or dir that went, the log it went to,
+    /// the `Moved` act, the node that moved, the time of the move).
+    pub moves: Vec<(Id, Hash, Id, Id, u64)>,
+    /// The `Again` marks of entries that took effect, kept as long as the
+    /// moves are, so a node does not do again what they say is done after
+    /// a checkpoint: (the author, an act it names, the act that writes it
+    /// again, when there is one, the log of the mark, the time).
+    pub again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
+    /// The files and dirs in `files` that a `Create` of this log made
+    /// (not brought by an `Adopt`), and that every checkpoint since kept.
+    /// An adopt of an ID from the same entry as one of them has no effect.
+    pub made_here: Vec<Id>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

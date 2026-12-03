@@ -189,6 +189,9 @@ struct Inner {
     /// For each space: the entries kept on disk, and the checkpoint of the
     /// base that is on disk.
     saved: BTreeMap<Hash, (BTreeSet<Hash>, Option<Hash>)>,
+    /// For each space: what this node knows of it besides its entries, as
+    /// it is on disk.
+    saved_local: BTreeMap<Hash, fileos_dir::LocalState>,
     /// For each space: the newest versions of each name, as apps last heard.
     seen: BTreeMap<Hash, BTreeMap<String, Vec<Id>>>,
     /// Node paths that wait for content before apps hear about them.
@@ -221,6 +224,15 @@ struct Inner {
     /// The mounts in memory, with the home space and its heads they come
     /// from. They are read again when the home space changes.
     mounts: RefCell<Option<MountsAt>>,
+    /// After this many entries in a space it owns, the node makes a
+    /// checkpoint ([`CHECKPOINT_AFTER`]).
+    checkpoint_after: usize,
+    /// For each space: its heads after the last checkpoint this node made.
+    /// No new one is made while they are the same.
+    checkpointed: BTreeMap<Hash, Vec<Hash>>,
+    /// True while this node makes a checkpoint, so that it does not make
+    /// another from inside.
+    checkpointing: bool,
 }
 
 /// The mounts, as read from a home space at some heads.
@@ -518,10 +530,12 @@ impl Node {
         }
         node.set_recipients(store.recipients()?);
         let mut saved = BTreeMap::new();
+        let mut saved_local = BTreeMap::new();
         for space in store.load_spaces()? {
             let hashes = space.iter().map(fileos_dir::Entry::hash).collect();
             let base = space.base().map(|b| b.checkpoint.hash());
             saved.insert(space.id(), (hashes, base));
+            saved_local.insert(space.id(), space.local_state());
             node.insert(space);
         }
         let mut inner = Inner {
@@ -536,6 +550,7 @@ impl Node {
             net_dirty: false,
             listening: Vec::new(),
             saved,
+            saved_local,
             seen: BTreeMap::new(),
             waiting: BTreeMap::new(),
             logs: VecDeque::new(),
@@ -550,6 +565,9 @@ impl Node {
             rendezvous_tag: 0,
             rendezvous_sent: None,
             mounts: RefCell::new(None),
+            checkpoint_after: CHECKPOINT_AFTER,
+            checkpointed: BTreeMap::new(),
+            checkpointing: false,
             told: BTreeSet::new(),
         };
         // Follow the mounted spaces that are not here yet.
@@ -1371,12 +1389,21 @@ impl Inner {
     }
 
     fn checkpoint(&mut self, space: Hash, changed: &Changed) -> Result<(), Error> {
+        let was = std::mem::replace(&mut self.checkpointing, true);
+        let result = self.checkpoint_inner(space, changed);
+        self.checkpointing = was;
+        if let Some(s) = self.node.space(space) {
+            self.checkpointed.insert(space, s.heads());
+        }
+        result
+    }
+
+    fn checkpoint_inner(&mut self, space: Hash, changed: &Changed) -> Result<(), Error> {
         let step = self
             .node
             .checkpoint(space, (self.clock)(), Retention::default())?;
+        // The log compacts to the checkpoint at once.
         self.process(step, changed)?;
-        let (_, step) = self.node.compact(space);
-        self.apply(step, changed)?;
         self.save(space)
     }
 
@@ -1498,11 +1525,21 @@ impl Inner {
         let Some(s) = self.node.space(space) else {
             return Ok(());
         };
+        // What the node knows besides the entries (such as the stale entries
+        // a compaction dropped, and the stale acts it put on top) goes in
+        // one write with the base and the entries, so that after a crash it
+        // never loses those acts or writes them two times.
+        let local = s.local_state();
         let base = s.base().map(|b| b.checkpoint.hash());
+        let local_same = self
+            .saved_local
+            .get(&space)
+            .map_or(local == fileos_dir::LocalState::default(), |l| *l == local);
         let saved = self.saved.entry(space).or_default();
-        if saved.1 != base {
+        if saved.1 != base || !local_same {
             self.store.save_space(&s)?;
             *saved = (s.iter().map(fileos_dir::Entry::hash).collect(), base);
+            self.saved_local.insert(space, local);
             return Ok(());
         }
         let new: Vec<fileos_dir::Entry> = s
@@ -1640,6 +1677,19 @@ impl Inner {
                          {space} were written again on top"
                     ));
                 }
+                Event::NotCarried { log: space, node } => {
+                    tracing::info!(name: "node.space.not_carried", %space, %node, "acts were not written again in a space of another owner");
+                    self.log(format!(
+                        "what you did in {node} in space {space} at the same time as it moved to a \
+                         space of another owner had no effect; do it again there"
+                    ));
+                }
+                Event::MoveLost { log: space, node } => {
+                    tracing::info!(name: "node.space.move_lost", %space, %node, "a move to another space had no effect");
+                    self.log(format!(
+                        "a move of {node} out of space {space} had no effect; move it again"
+                    ));
+                }
             }
         }
         if proof_changed {
@@ -1699,24 +1749,23 @@ impl Inner {
     }
 
     /// The default policy: a node makes a checkpoint of a space it owns when
-    /// the space has many entries, and every node compacts when it can.
+    /// the space has many entries. Every node compacts to it when it comes
+    /// in (in `fileos-dir`), so there is nothing to do for the others.
     fn maybe_checkpoint(&mut self, space: Hash, changed: &Changed) {
         let Some(s) = self.node.space(space) else {
             return;
         };
-        if s.len() < CHECKPOINT_AFTER {
+        // Not from inside a checkpoint, and not again while nothing came
+        // after the last one (as when the log cannot compact to it).
+        if self.checkpointing
+            || s.len() < self.checkpoint_after
+            || s.owner() != Principal::Key(self.key.public())
+            || self.checkpointed.get(&space) == Some(&s.heads())
+        {
             return;
         }
-        let mine = s.owner() == Principal::Key(self.key.public());
-        let result = if mine {
-            self.checkpoint(space, changed)
-        } else {
-            let (compacted, step) = self.node.compact(space);
-            self.apply(step, changed)
-                .and_then(|_| if compacted { self.save(space) } else { Ok(()) })
-        };
-        if let Err(e) = result {
-            tracing::warn!(name: "node.space.checkpoint.failed", %space, error = %e, "space could not be compacted");
+        if let Err(e) = self.checkpoint(space, changed) {
+            tracing::warn!(name: "node.space.checkpoint.failed", %space, error = %e, "a checkpoint could not be made");
         }
     }
 
@@ -1847,5 +1896,144 @@ mod tests {
         let names = settle_names(&files);
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
+    }
+
+    /// Many links taken back while the node makes checkpoints of its home
+    /// space: every mark is still there and counts.
+    #[test]
+    fn marks_of_links_taken_back_stay_over_checkpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        node.inner().checkpoint_after = 10;
+        let origin = "http://chat.localhost:1";
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        for i in 0..60 {
+            let (url, _) = node
+                .sign_link(&format!("{origin}/{i}"), "GET", now(), 3600)
+                .unwrap();
+            node.revoke_link("chat", origin, &url, now()).unwrap();
+            assert_eq!(node.taken_back_links("chat").len(), i + 1, "after {i}");
+        }
+        let inner = node.inner();
+        let home = inner.node.log(inner.home).unwrap();
+        assert!(home.base().is_some(), "the home space has a checkpoint");
+    }
+
+    /// Entries of `author` that make a file named `name` and count.
+    fn copies(log: &fileos_dir::Log, author: PublicKey, name: &str) -> usize {
+        log.iter()
+            .filter(|e| e.header.author == author && !log.rejected().contains_key(&e.hash()))
+            .filter(|e| {
+                matches!(
+                    e.open().as_deref(),
+                    Ok([fileos_dir::Act::Create { name: n, .. }]) if n == name
+                )
+            })
+            .count()
+    }
+
+    /// The node writes `s` in a log of another owner while the owner makes
+    /// a checkpoint. It takes the checkpoint: `s` goes, and its acts are put
+    /// on top again. It starts again, and the owner sends `s` again: the
+    /// acts of `s` still count once.
+    #[test]
+    fn a_stale_write_is_not_written_again_after_the_node_starts_again() {
+        use fileos_dir::{Act, Effect, Msg, Resource};
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        let me = node.key();
+        let owner = SecretKey::from_seed(&[5; 32]);
+        let (mut log, _) = fileos_dir::Log::create(Principal::Key(owner.public()), &owner, 0, 1);
+        let top = log.top();
+        let give = Act::Give {
+            to: Principal::Key(me),
+            effect: Effect::Allow,
+            permissions: vec![
+                Permission::DataKeep,
+                Permission::FilesRead,
+                Permission::FilesCreate,
+            ],
+            on: Resource::Node(top),
+        };
+        log.write(&owner, 1, vec![give]).unwrap();
+        let id = log.id();
+        let mut inner = node.inner();
+        inner.node.insert(log.clone());
+        inner.save(id).unwrap();
+        drop(inner);
+        let create = Act::Create {
+            kind: fileos_dir::FileKind::File,
+            dir: top,
+            name: "s".into(),
+            content: fileos_dir::Content::of(b"s"),
+            key: None,
+        };
+        let s = {
+            let mut inner = node.inner();
+            let (entry, step) = inner.node.write(id, 2, vec![create]).unwrap();
+            inner.process(step, &node.shared.changed).unwrap();
+            entry
+        };
+        let c1 = log.checkpoint(&owner, 3, Retention::default()).unwrap();
+        let receive = |node: &Node, entries: Vec<fileos_dir::Entry>| {
+            let mut inner = node.inner();
+            let Inner { node: n, store, .. } = &mut *inner;
+            let step = n.receive(owner.public(), Msg::Entries { log: id, entries }, store);
+            inner.process(step, &node.shared.changed).unwrap();
+        };
+        receive(&node, vec![c1.clone()]);
+        let inner = node.inner();
+        let l = inner.node.log(id).unwrap();
+        assert!(l.base().is_some() && !l.has(s.hash()), "s went");
+        assert_eq!(copies(l, me, "s"), 1, "put on top once");
+        drop(inner);
+        drop(node);
+        let node = Node::open(dir.path()).unwrap();
+        receive(&node, vec![s.clone(), c1]);
+        let inner = node.inner();
+        let l = inner.node.log(id).unwrap();
+        assert!(!l.has(s.hash()));
+        assert_eq!(copies(l, me, "s"), 1, "still once");
+    }
+
+    /// With a limit of one entry, a log is over the limit again just after
+    /// a checkpoint (it has the checkpoint): the node makes one checkpoint
+    /// for each change, and not one from inside another, with no end.
+    #[test]
+    fn a_checkpoint_does_not_make_another_from_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        Node::init(dir.path()).unwrap();
+        let node = Node::open(dir.path()).unwrap();
+        node.inner().checkpoint_after = 1;
+        let home = node.status().home;
+        let checkpoints = |node: &Node| {
+            node.inner()
+                .node
+                .space(home)
+                .unwrap()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.open().as_deref(),
+                        Ok([fileos_dir::Act::Checkpoint { .. }])
+                    )
+                })
+                .count()
+        };
+        for i in 0..3u8 {
+            node.put(&format!("/f{i}"), &[i]).unwrap();
+            let s = node.status();
+            let space = s.spaces.iter().find(|x| x.id == home).unwrap();
+            assert!(space.base.is_some(), "it compacted");
+            assert_eq!(checkpoints(&node), 1, "only the checkpoint of the base");
+        }
+        assert_eq!(node.read("/f2").unwrap(), [2]);
     }
 }
