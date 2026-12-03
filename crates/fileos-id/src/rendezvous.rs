@@ -35,6 +35,32 @@
 //! Everything here is sans-IO: the records, the checks, the store with its
 //! limits, and the steps of a look. The host sends and gets the messages of
 //! the protocol `/fileos/rendezvous/1`.
+//!
+//! # Signaling
+//!
+//! A rendezvous node also does signaling for WebRTC: it helps two ends
+//! swap what they need to punch a hole through NAT (SDP offers and
+//! answers, and ICE candidates). The types are here; the store does not do
+//! signaling yet, and answers these requests with
+//! [`Refusal::NoSignaling`].
+//!
+//! 1. A node that waits for signaling (the authority at home, for example)
+//!    gets a [`Response::Challenge`] from the rendezvous node, and sends
+//!    [`Request::Listen`], signed over the challenge and the key of the
+//!    rendezvous node (see [`listen_message`]). It is then attached, while
+//!    its connection is open.
+//! 2. Someone who wants to connect (a browser has no node key) sends
+//!    [`Request::Signal`] to the node key, with a nonce of its own. The
+//!    rendezvous node gives it to the node as [`Response::Signal`], with
+//!    `from`, a number for the connection it came on; or answers
+//!    [`Response::Gone`] when the node is not attached now.
+//! 3. The node answers with [`Request::Reply`] to that number and nonce.
+//!    It may only answer a signal that came in the last [`SIGNAL_TIMEOUT`].
+//!
+//! The payload is the bytes of a [`SignalPayload`]; the rendezvous node does
+//! not read it. Its limits are a policy: signals per source per minute, at
+//! most [`MAX_SIGNAL_BYTES`] for each one, signals that wait for an answer
+//! end after [`SIGNAL_TIMEOUT`], and signals go only to nodes attached now.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -45,6 +71,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::NodeCert;
 use crate::address::AddressRecord;
+use crate::fingerprint::{FingerprintProof, bytes32};
 
 /// The libp2p protocol of rendezvous.
 pub const PROTOCOL: &str = "/fileos/rendezvous/1";
@@ -335,6 +362,8 @@ pub enum Refusal {
     NotHelped,
     /// A record with the same or a bigger number is there.
     Old,
+    /// This rendezvous node does not do signaling.
+    NoSignaling,
 }
 
 impl std::fmt::Display for Refusal {
@@ -348,6 +377,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Full => "this rendezvous node is full",
             Refusal::NotHelped => "this rendezvous node does not keep records for this node",
             Refusal::Old => "a newer record is there",
+            Refusal::NoSignaling => "this rendezvous node does not do signaling",
         })
     }
 }
@@ -359,14 +389,170 @@ pub enum Request {
     Publish(Record),
     /// Give me the records under this name.
     Find(Hash),
+    /// Attach me as `node`, to get signals for it: `sig` is the signature
+    /// of `node` over [`listen_message`].
+    Listen { node: PublicKey, sig: Signature },
+    /// Give this signal to the node `to`. `nonce` is picked by the sender,
+    /// and is the same in all signals of one try to connect. `payload` is
+    /// the bytes of a [`SignalPayload`], at most [`MAX_SIGNAL_BYTES`].
+    Signal {
+        to: PublicKey,
+        nonce: u64,
+        payload: Bytes,
+    },
+    /// From an attached node: answer the signal that came `from` the
+    /// connection with this number, with this `nonce`.
+    Reply { to: u64, nonce: u64, payload: Bytes },
 }
 
-/// An answer of the protocol `/fileos/rendezvous/1`.
+/// An answer of the protocol `/fileos/rendezvous/1`, or a message a
+/// rendezvous node sends by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Response {
     Ok,
     Refused(Refusal),
     Found(Vec<Record>),
+    /// Sign this to attach (see [`Request::Listen`]).
+    Challenge(#[serde(with = "bytes32")] [u8; 32]),
+    /// A signal for an attached node, or an answer to the one who sent a
+    /// signal. `from` is the number of the connection it came on: the
+    /// attached node uses it in [`Request::Reply`].
+    Signal {
+        from: u64,
+        nonce: u64,
+        payload: Bytes,
+    },
+    /// The other end is not attached here now, or has gone.
+    Gone,
+}
+
+/// The most bytes of the payload of one signal.
+pub const MAX_SIGNAL_BYTES: usize = 8 * 1024;
+
+/// How long a signal waits for an answer, in milliseconds: 10 seconds.
+pub const SIGNAL_TIMEOUT: u64 = 10_000;
+
+/// What a node signs to attach to the rendezvous node `rendezvous`, which
+/// sent `challenge`. The key of the rendezvous node is in it, so another
+/// rendezvous node cannot use the signature to attach as the node.
+pub fn listen_message(rendezvous: PublicKey, challenge: &[u8; 32]) -> Vec<u8> {
+    encode(&(
+        "fileOS rendezvous listen v1",
+        rendezvous,
+        Bytes(challenge.to_vec()),
+    ))
+}
+
+impl Request {
+    /// The request of the node with the key `key` to attach to the
+    /// rendezvous node `rendezvous`, which sent `challenge`.
+    pub fn listen(key: &SecretKey, rendezvous: PublicKey, challenge: &[u8; 32]) -> Self {
+        Request::Listen {
+            node: key.public(),
+            sig: key.sign(&listen_message(rendezvous, challenge)),
+        }
+    }
+
+    /// For a rendezvous node with the key `rendezvous` that sent
+    /// `challenge`: the node this request attaches, when it is a
+    /// [`Request::Listen`] whose signature checks.
+    pub fn listener(&self, rendezvous: PublicKey, challenge: &[u8; 32]) -> Option<PublicKey> {
+        match self {
+            Request::Listen { node, sig }
+                if node.verify(&listen_message(rendezvous, challenge), sig) =>
+            {
+                Some(*node)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A TURN server that one end of a signal gives the other to use, as in
+/// `RTCIceServer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnCreds {
+    /// `turn:` and `turns:` URLs (RFC 7065).
+    pub urls: Vec<String>,
+    pub username: String,
+    pub credential: String,
+}
+
+/// What two ends swap through signaling. It goes, as bytes, in the payload
+/// of [`Request::Signal`], [`Request::Reply`] and [`Response::Signal`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignalPayload {
+    /// An SDP offer. A node puts in the proof of its fingerprint; a
+    /// browser has no node key, and puts in none.
+    Offer {
+        sdp: String,
+        proof: Option<FingerprintProof>,
+    },
+    /// An SDP answer, with the proof of the fingerprint of the node that
+    /// answers, bound to the ICE user name of the answer.
+    Answer {
+        sdp: String,
+        proof: FingerprintProof,
+    },
+    /// One more ICE candidate: an SDP `candidate:` line, as
+    /// `RTCIceCandidate.candidate` gives it. An empty one says there are no
+    /// more.
+    Candidate(String),
+    /// STUN and TURN servers to use for this try (`stun:` URLs, RFC 7064).
+    Ice {
+        stun: Vec<String>,
+        turn: Vec<TurnCreds>,
+    },
+}
+
+impl SignalPayload {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// # Errors
+    ///
+    /// When the bytes are more than [`MAX_SIGNAL_BYTES`], or are not a
+    /// payload.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_SIGNAL_BYTES {
+            return Err(Error::invalid(format!(
+                "a signal has at most {MAX_SIGNAL_BYTES} bytes"
+            )));
+        }
+        decode(bytes)
+    }
+
+    /// Checks the proof in an offer or an answer at the time `now`: it is
+    /// signed by its node, is good now, and goes with the SDP (see
+    /// [`FingerprintProof::check_sdp`]). An answer must have a proof bound
+    /// to its ICE user name. Gives the node the payload proves: compare it
+    /// with the node you wanted. `None` for an offer with no proof, and for
+    /// candidates and servers, which prove nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the proof does not check.
+    pub fn check(&self, now: u64) -> Result<Option<PublicKey>, Error> {
+        let (sdp, proof) = match self {
+            SignalPayload::Offer {
+                sdp,
+                proof: Some(proof),
+            } => (sdp, proof),
+            SignalPayload::Answer { sdp, proof } => {
+                if proof.ufrag.is_none() {
+                    return Err(Error::invalid(
+                        "an answer with a proof for every session".into(),
+                    ));
+                }
+                (sdp, proof)
+            }
+            _ => return Ok(None),
+        };
+        proof.check(&proof.node, now)?;
+        proof.check_sdp(sdp)?;
+        Ok(Some(proof.node))
+    }
 }
 
 /// Where records come from, for the limits: an IP address (for IPv6, the
@@ -562,6 +748,9 @@ impl Store {
                 Ok(()) => Response::Ok,
                 Err(refusal) => Response::Refused(refusal),
             },
+            Request::Listen { .. } | Request::Signal { .. } | Request::Reply { .. } => {
+                Response::Refused(Refusal::NoSignaling)
+            }
         }
     }
 }
@@ -772,5 +961,162 @@ mod tests {
         // A minute later, the old ones are forgotten.
         store.publish(record, [0xff; 16], now + 60_000).unwrap();
         assert_eq!(store.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_store_refuses_signaling_for_now() {
+        let node = SecretKey::from_seed(&[3; 32]);
+        let mut store = Store::default();
+        for request in [
+            Request::listen(&node, node.public(), &[1; 32]),
+            Request::Signal {
+                to: node.public(),
+                nonce: 1,
+                payload: Bytes(Vec::new()),
+            },
+            Request::Reply {
+                to: 1,
+                nonce: 1,
+                payload: Bytes(Vec::new()),
+            },
+        ] {
+            assert_eq!(
+                store.answer(request, true, [0; 16], 0),
+                Response::Refused(Refusal::NoSignaling)
+            );
+        }
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_listen_is_bound_to_its_challenge_and_rendezvous_node() {
+        let node = SecretKey::from_seed(&[3; 32]);
+        let rv = SecretKey::from_seed(&[4; 32]).public();
+        let other_rv = SecretKey::from_seed(&[5; 32]).public();
+        let request = Request::listen(&node, rv, &[1; 32]);
+        assert_eq!(request.listener(rv, &[1; 32]), Some(node.public()));
+        assert_eq!(request.listener(rv, &[2; 32]), None);
+        assert_eq!(request.listener(other_rv, &[1; 32]), None);
+        let Request::Listen { sig, .. } = request else {
+            unreachable!()
+        };
+        let claimed = Request::Listen {
+            node: other_rv,
+            sig,
+        };
+        assert_eq!(claimed.listener(rv, &[1; 32]), None);
+        assert_eq!(Request::Find(Hash::of(b"x")).listener(rv, &[1; 32]), None);
+    }
+
+    #[test]
+    fn signaling_messages_round_trip() {
+        let node = SecretKey::from_seed(&[3; 32]);
+        let requests = [
+            Request::listen(&node, node.public(), &[1; 32]),
+            Request::Signal {
+                to: node.public(),
+                nonce: 7,
+                payload: Bytes(vec![1, 2, 3]),
+            },
+            Request::Reply {
+                to: 9,
+                nonce: 7,
+                payload: Bytes(vec![4]),
+            },
+            Request::Find(Hash::of(b"x")),
+        ];
+        for request in requests {
+            assert_eq!(decode::<Request>(&encode(&request)).unwrap(), request);
+        }
+        let responses = [
+            Response::Challenge([5; 32]),
+            Response::Signal {
+                from: 9,
+                nonce: 7,
+                payload: Bytes(vec![1, 2, 3]),
+            },
+            Response::Gone,
+            Response::Refused(Refusal::NoSignaling),
+            Response::Ok,
+        ];
+        for response in responses {
+            assert_eq!(decode::<Response>(&encode(&response)).unwrap(), response);
+        }
+        // The challenge is a byte string, not a list of numbers.
+        assert!(encode(&Response::Challenge([0xff; 32])).len() < 48);
+        let payloads = [
+            SignalPayload::Offer {
+                sdp: "v=0".into(),
+                proof: None,
+            },
+            SignalPayload::Candidate(String::new()),
+            SignalPayload::Ice {
+                stun: vec!["stun:stun.example.org:3478".into()],
+                turn: vec![TurnCreds {
+                    urls: vec!["turn:turn.example.org:3478?transport=udp".into()],
+                    username: "1733300000:me".into(),
+                    credential: "secret".into(),
+                }],
+            },
+        ];
+        for payload in payloads {
+            assert_eq!(
+                SignalPayload::from_bytes(&payload.to_bytes()).unwrap(),
+                payload
+            );
+            assert_eq!(payload.check(0).unwrap(), None);
+        }
+        let big = SignalPayload::Candidate("x".repeat(MAX_SIGNAL_BYTES));
+        SignalPayload::from_bytes(&big.to_bytes()).unwrap_err();
+    }
+
+    #[test]
+    fn signal_payloads_prove_their_node() {
+        let key = SecretKey::from_seed(&[3; 32]);
+        let fp = [6; 32];
+        let now = 1_000;
+        let sdp = |ufrag: &str, fp: &[u8; 32]| {
+            format!(
+                "v=0\r\na=ice-ufrag:{ufrag}\r\na=fingerprint:{}\r\n",
+                crate::fingerprint::to_sdp(fp)
+            )
+        };
+        let proof = FingerprintProof::sign(&key, fp, Some("abcd".into()), now + 5_000).unwrap();
+        let answer = SignalPayload::Answer {
+            sdp: sdp("abcd", &fp),
+            proof: proof.clone(),
+        };
+        assert_eq!(answer.check(now).unwrap(), Some(key.public()));
+        // Another fingerprint or user name in the SDP, or an old proof.
+        for bad in [
+            SignalPayload::Answer {
+                sdp: sdp("abcd", &[7; 32]),
+                proof: proof.clone(),
+            },
+            SignalPayload::Answer {
+                sdp: sdp("wxyz", &fp),
+                proof: proof.clone(),
+            },
+            SignalPayload::Offer {
+                sdp: sdp("wxyz", &fp),
+                proof: Some(proof.clone()),
+            },
+        ] {
+            bad.check(now).unwrap_err();
+        }
+        answer.check(now + 5_000).unwrap_err();
+        // An answer must be bound to its session; an offer need not be.
+        let any = FingerprintProof::sign(&key, fp, None, now + 5_000).unwrap();
+        SignalPayload::Answer {
+            sdp: sdp("abcd", &fp),
+            proof: any.clone(),
+        }
+        .check(now)
+        .unwrap_err();
+        let offer = SignalPayload::Offer {
+            sdp: sdp("abcd", &fp),
+            proof: Some(any),
+        };
+        assert_eq!(offer.check(now).unwrap(), Some(key.public()));
     }
 }
