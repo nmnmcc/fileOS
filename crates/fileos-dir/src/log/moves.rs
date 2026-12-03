@@ -324,6 +324,22 @@ impl Log {
         })
     }
 
+    /// The first entry of the log that `node` went to in a split that
+    /// counts here: a log of the same owner that took over `node`.
+    pub fn split_genesis(&self, node: Id) -> Option<crate::Entry> {
+        let view = self.now();
+        self.state
+            .moves
+            .iter()
+            .filter(|m| m.split && m.node == node && view.counts(m.at))
+            .find_map(|m| match self.known[&m.act.entry].acts.get(m.act.index as usize) {
+                Some(Act::Moved {
+                    genesis: Some(g), ..
+                }) => Some((**g).clone()),
+                _ => None,
+            })
+    }
+
     /// Says if this log has anything that moves between logs can leave
     /// unsettled: a `Moved` or an `Adopt` act.
     pub fn has_moves(&self) -> bool {

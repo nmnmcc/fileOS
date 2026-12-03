@@ -568,30 +568,39 @@ impl Node {
         };
         if split {
             // The log that lost goes on where the dir is now. Once it says
-            // so, there is nothing more to do.
-            if t.moved_to().is_some() {
+            // so, or once this node has said it cannot, there is nothing
+            // more to do.
+            if t.moved_to().is_some() || s.written_again(key.public()).contains_key(&moved) {
                 return false;
             }
-            let winner = match went {
-                Some(w) => Some(w),
-                None if still => self.split(from, node, time).ok().map(|(w, more)| {
+            let genesis = match went {
+                Some(_) => s.split_genesis(node),
+                None if still => self.split(from, node, time).ok().and_then(|(w, more)| {
                     step.out.extend(more.out);
                     step.events.extend(more.events);
-                    w
+                    self.logs.get(&w).and_then(Log::genesis).cloned()
                 }),
                 None => None,
             };
-            let Some(winner) = winner else {
-                return false;
-            };
-            // The log that won is one of the same owner that took over the
-            // same dir; its first entry shows it.
-            let Some(genesis) = self.logs.get(&winner).and_then(|w| w.genesis()).cloned() else {
+            let Some(genesis) = genesis else {
+                // The dir went elsewhere (a move into a log of another
+                // owner), or is gone: the log that lost stays a log of its
+                // own, with what it has. The old log says this node knows,
+                // and the person is told once.
+                let note = Act::Again {
+                    log: to,
+                    of: vec![moved],
+                };
+                if let Ok((_, more)) = self.write_entry(from, key, time, vec![note]) {
+                    step.out.extend(more.out);
+                    step.events.push(Event::MoveLost { log: from, node });
+                    return true;
+                }
                 return false;
             };
             let act = Act::Moved {
                 node: self.logs[&to].top(),
-                to: winner,
+                to: genesis.hash(),
                 genesis: Some(Box::new(genesis)),
             };
             let Ok(more) = self.write_inner(to, key, time, vec![act]) else {

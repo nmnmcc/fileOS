@@ -1111,3 +1111,52 @@ fn a_write_at_the_same_time_as_a_log_goes_on_in_another_is_found_after_compactio
         "{items:?}"
     );
 }
+
+#[test]
+fn a_split_that_loses_to_a_move_into_a_log_of_another_owner_stays_a_log_of_its_own() {
+    // Try times until Eve's move has the lower act ID.
+    for wait in 0..40 {
+        let mut world = World::default();
+        let (ming, eve, mom) = (world.add(1), world.add(5), world.add(3));
+        let home = world.create(ming);
+        let d = world.mkdir(ming, home, "Photos").unwrap();
+        world.put(ming, home, "Photos/cat.jpg", b"cat").unwrap();
+        let all = Resource::Node(top(&world, ming, home));
+        world.give(ming, home, eve, &MANAGE, all).unwrap();
+        let hers = world.create(eve);
+        world.connect(ming, eve);
+        world.follow(eve, home);
+        world.disconnect(ming, eve);
+        let eves_top = top(&world, eve, hers);
+        world.wait(wait * 1000);
+        world.move_to(eve, home, d, hers, eves_top).unwrap();
+        let (log, _) = world.share(ming, home, d, world.who(mom), &READ).unwrap();
+        world.connect(ming, eve);
+        if world.log(ming, home).unwrap().moved(d) != Some(hers) {
+            continue;
+        }
+        // Ming's split lost. The log stays his, with the copy it has, and
+        // he is told once.
+        let lost = |w: &World| {
+            w.events(ming)
+                .iter()
+                .filter(|e| matches!(e, Event::MoveLost { node, .. } if *node == d))
+                .count()
+        };
+        assert_eq!(lost(&world), 1);
+        let l = world.log(ming, log).unwrap();
+        assert_eq!(l.moved_to(), None);
+        assert_eq!(world.read(ming, log, "cat.jpg"), [b"cat".to_vec()]);
+        // Nothing more after more changes and a restart.
+        let notes = |w: &World| count(w, ming, home, |a| matches!(a, Act::Again { .. }));
+        let before = notes(&world);
+        world.put(ming, home, "more", b"more").unwrap();
+        world.restart(ming);
+        world.connect(ming, eve);
+        assert_eq!(notes(&world), before);
+        assert_eq!(lost(&world), 1);
+        agree(&world, &[ming, eve], home);
+        return;
+    }
+    panic!("Eve's move never came first");
+}
