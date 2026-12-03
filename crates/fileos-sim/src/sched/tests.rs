@@ -172,32 +172,74 @@ fn instant_moves_with_virtual_time() {
     assert_eq!(Sched::<()>::new(5).instant(), start);
 }
 
+/// The bytes the first draws from `seed` give, cut at `cuts`.
+fn want(seed: u64, cuts: &[usize]) -> [u8; 32] {
+    let mut want = [0; 32];
+    let mut r = Random::new(seed);
+    let mut from = 0;
+    for &to in cuts.iter().chain([&32]) {
+        r.fill(&mut want[from..to]);
+        from = to;
+    }
+    want
+}
+
 #[test]
 fn two_threads_with_different_seeds_do_not_share_randomness() {
-    fn draw(seed: u64) -> [u8; 32] {
-        seed_thread(seed);
-        let mut a = [0; 32];
-        thread_fill(&mut a[..7]);
-        thread_fill(&mut a[7..]);
-        a
-    }
-    let one = std::thread::spawn(|| draw(1));
-    let two = std::thread::spawn(|| draw(2));
-    let again = std::thread::spawn(|| draw(1));
-    let (one, two, again) = (
+    use std::sync::{Arc, Barrier};
+
+    // Both threads are given their seeds before either one draws, and then
+    // they draw in turn. With one fill for the whole process, the second
+    // seed would take the place of the first, and the draws of one thread
+    // would move the other on.
+    const CUTS: [usize; 3] = [7, 8, 20];
+    let barrier = Arc::new(Barrier::new(2));
+    let thread = |seed: u64, turn: usize| {
+        let barrier = Arc::clone(&barrier);
+        std::thread::spawn(move || {
+            seed_thread(seed);
+            barrier.wait();
+            let mut got = [0; 32];
+            let mut from = 0;
+            for to in CUTS.iter().copied().chain([32]) {
+                for t in 0..2 {
+                    if t == turn {
+                        thread_fill(&mut got[from..to]);
+                    }
+                    barrier.wait();
+                }
+                from = to;
+            }
+            got
+        })
+    };
+    let one = thread(1, 0);
+    let two = thread(2, 1);
+    let (one, two) = (
         one.join().expect("thread one"),
         two.join().expect("thread two"),
-        again.join().expect("thread again"),
     );
+    assert_eq!(one, want(1, &CUTS), "thread one gets the bytes of seed 1");
+    assert_eq!(two, want(2, &CUTS), "thread two gets the bytes of seed 2");
     assert_ne!(one, two);
-    assert_eq!(one, again, "draws on one thread do not change another");
 
-    // The bytes are the ones a `Random` with the seed gives.
-    let mut want = [0; 32];
-    let mut r = Random::new(1);
-    r.fill(&mut want[..7]);
-    r.fill(&mut want[7..]);
-    assert_eq!(one, want);
+    // A seed and draws on another thread do not change the place of this
+    // thread in its own bytes.
+    seed_thread(3);
+    let mut first = [0; 7];
+    thread_fill(&mut first);
+    std::thread::spawn(|| {
+        seed_thread(4);
+        let mut b = [0; 32];
+        thread_fill(&mut b);
+        assert_eq!(b, want(4, &[]));
+    })
+    .join()
+    .expect("other thread");
+    let mut got = [0; 32];
+    got[..7].copy_from_slice(&first);
+    thread_fill(&mut got[7..]);
+    assert_eq!(got, want(3, &[7]), "this thread goes on from its own seed");
 
     // A seed again starts again.
     seed_thread(4);
