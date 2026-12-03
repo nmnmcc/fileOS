@@ -214,6 +214,10 @@ pub struct Node {
     /// entries it writes then do not start it again. What is left to do is
     /// worked out from the logs each time; nothing else is kept.
     settling: bool,
+    /// The lost `Adopt` acts that the person was told of while no way to
+    /// keep their data worked yet, so they are told once while this runs.
+    /// Only what is said is kept here; what to do comes from the logs.
+    told: BTreeSet<Id>,
 }
 
 impl Node {
@@ -230,6 +234,7 @@ impl Node {
             random,
             rings: RefCell::new(BTreeMap::new()),
             settling: false,
+            told: BTreeSet::new(),
             recipients: Vec::new(),
             key,
             logs: BTreeMap::new(),

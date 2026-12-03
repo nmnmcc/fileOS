@@ -1527,3 +1527,60 @@ fn a_split_brings_a_revoked_node_of_an_identity_its_grants_name() {
     assert!(l.is_node_of(world.key(mom), did));
     assert!(!l.is_node_of(world.key(aunt), did));
 }
+
+#[test]
+fn a_copy_that_loses_is_tried_again_another_way() {
+    // Try times until Eve's adopt has the lower act ID.
+    for wait in 0..40 {
+        let mut world = World::default();
+        let (ming, ana, eve) = (world.add(1), world.add(2), world.add(5));
+        let home = world.create(ming);
+        let all = Resource::Node(top(&world, ming, home));
+        let private = world.mkdir(ming, home, "Private").unwrap();
+        world
+            .give(ming, home, ana, &WRITE, Resource::Node(private))
+            .unwrap();
+        world.give(ming, home, ana, &[DataKeep], all.clone()).unwrap();
+        world.give(ming, home, eve, &READ, all).unwrap();
+        let shared = world.mkdir(ming, home, "Shared").unwrap();
+        let log = world.split(ming, home, shared).unwrap();
+        let anas = world
+            .give(ming, log, ana, &WRITE, Resource::Node(shared))
+            .unwrap();
+        world
+            .give(ming, log, eve, &WRITE, Resource::Node(shared))
+            .unwrap();
+        let f = world.put(ming, home, "Private/f", b"real").unwrap();
+        for n in [ana, eve] {
+            world.connect(ming, n);
+            world.follow(n, home);
+            world.follow(n, log);
+            world.disconnect(ming, n);
+        }
+        // Eve's false f wins over Ana's move; Ana's node writes a copy in
+        // the shared dir, while Ming takes Ana's access there.
+        world.wait(wait * 1000);
+        world.write(eve, log, false_adopt(&world, home, f, shared, ming)).unwrap();
+        world.move_to(ana, home, f, log, shared).unwrap();
+        world.connect(ana, eve);
+        let l = world.log(ana, log).unwrap();
+        if l.file(f).is_none_or(|x| x.versions[0].content != Content::of(b"false")) {
+            continue;
+        }
+        assert_eq!(world.read(ana, log, "f").len(), 1, "a copy in the shared dir");
+        world.write(ming, log, vec![Act::Take { grant: anas }]).unwrap();
+        world.connect(ming, ana);
+        world.connect(ming, eve);
+        // The copy had no effect: the data goes back where it was.
+        assert_eq!(world.read(ana, log, "f"), Vec::<Vec<u8>>::new());
+        assert_eq!(world.read(ana, home, "Private/f"), [b"real".to_vec()]);
+        world.restart(ana);
+        world.connect(ming, ana);
+        assert_eq!(world.read(ming, home, "Private/f"), [b"real".to_vec()]);
+        assert_eq!(world.log(ming, home).unwrap().lookup("Private/f").len(), 1);
+        agree(&world, &[ming, ana, eve], home);
+        agree(&world, &[ming, ana, eve], log);
+        return;
+    }
+    panic!("Eve's adopt never came first");
+}

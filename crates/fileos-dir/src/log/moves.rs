@@ -347,6 +347,19 @@ impl Log {
         out
     }
 
+    /// Says if an entry of `author` that takes effect here ends with an
+    /// `Again` act that writes the act `old` again (not an `Again` alone).
+    pub fn again_in_effect(&self, author: PublicKey, old: Id) -> bool {
+        let view = self.now();
+        self.state.order.iter().enumerate().any(|(i, h)| {
+            let k = &self.known[h];
+            k.entry.header.author == author
+                && k.acts.len() > 1
+                && matches!(k.acts.last(), Some(Act::Again { of, .. }) if of.contains(&old))
+                && view.counts(i)
+        })
+    }
+
     /// The acts of an entry here, when it is here.
     pub fn acts_of(&self, entry: Hash) -> Option<&[Act]> {
         self.known.get(&entry).map(|k| k.acts.as_slice())

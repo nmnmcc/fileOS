@@ -696,7 +696,10 @@ impl Node {
             })
             .collect();
         let me = key.public();
-        let done = |l: Option<&Log>| l.is_some_and(|l| l.written_again(me).contains_key(&of[0]));
+        // Done only when an entry that wrote it again, or a copy of it,
+        // takes effect: one that lost to something at the same time does
+        // not count, and the next way is tried.
+        let done = |l: Option<&Log>| l.is_some_and(|l| l.again_in_effect(me, of[0]));
         if done(Some(s)) || done(self.logs.get(&from)) {
             return false;
         }
@@ -723,7 +726,14 @@ impl Node {
         }
         // A copy with new IDs: first where it was to go, then back where
         // it came from.
-        let rename: BTreeMap<Id, Id> = nodes.iter().map(|n| (n.id, copy_id(of[0], n.id))).collect();
+        // New IDs that no one can know before the entry is out, so no one
+        // can take them first.
+        let mut seed = [0; 32];
+        self.random.fill(&mut seed);
+        let rename: BTreeMap<Id, Id> = nodes
+            .iter()
+            .map(|n| (n.id, copy_id(Hash(seed), n.id)))
+            .collect();
         let link = acts.iter().find_map(|a| match a {
             Act::Link {
                 dir,
@@ -788,6 +798,10 @@ impl Node {
                 step.events.push(Event::MoveLost { log, node: root });
                 return true;
             }
+        }
+        // No way works now: it is tried again on later changes.
+        if self.told.insert(of[0]) {
+            step.events.push(Event::MoveLost { log, node: root });
         }
         false
     }
@@ -1181,11 +1195,11 @@ impl Node {
     }
 }
 
-/// The ID of the copy of `id` that a node makes when the `Adopt` act `act`
-/// could not bring `id` with its own ID.
-fn copy_id(act: Id, id: Id) -> Id {
+/// The ID of the copy of `id` that a node makes when an `Adopt` could not
+/// bring `id` with its own ID. `seed` is random, new for each copy.
+fn copy_id(seed: Hash, id: Id) -> Id {
     Id {
-        entry: Hash::of_value(&("fileOS copy", act, id)),
+        entry: Hash::of_value(&("fileOS copy", seed, id)),
         index: 0,
     }
 }
