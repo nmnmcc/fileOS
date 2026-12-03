@@ -103,6 +103,7 @@ crates/
   fileos-dir        文件和目录：签名日志、目录树、授权、密钥、检查点与同步（sans-IO，可移植）
   fileos-auth       登录：通行密钥、令牌与 DPoP
   fileos-id         身份：did:fileos、节点证书、身份链接（可移植）
+  fileos-wire       WebRTC 数据通道上的帧：通道、HTTP 交换、额度、hello（可移植；尚未使用）
   fileos-core       格式：CBOR、ed25519、BLAKE3（依赖图最底层，可移植）
   fileos-sim        用于测试的确定性多节点模拟
 apps/               应用 crate，由 `apps` 编译成 wasm32-wasip2

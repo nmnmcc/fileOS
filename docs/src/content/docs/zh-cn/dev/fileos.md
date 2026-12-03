@@ -202,6 +202,7 @@ crates/
   fileos-store      磁盘：节点密钥、空间的日志和基础、内容
   fileos-dir        日志（空间）：文件和目录、授权、密钥、检查点、同步（sans-IO，可移植）
   fileos-id         身份：did:fileos、节点证书、链接（可移植）
+  fileos-wire       WebRTC 数据通道上的帧（可移植；尚未使用）
   fileos-core       哈希、密钥、签名、CBOR（可移植）
   fileos-sim        多节点模拟，用于测试
 apps/

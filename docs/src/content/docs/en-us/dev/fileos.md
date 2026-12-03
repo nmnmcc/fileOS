@@ -284,6 +284,7 @@ crates/
   fileos-store      disk: the node key, logs and bases of spaces, content
   fileos-dir        logs (spaces): files and dirs, grants, keys, checkpoints, sync (sans-IO, portable)
   fileos-id         identities: did:fileos, node certificates, links (portable)
+  fileos-wire       frames on WebRTC data channels (portable; not used yet)
   fileos-core       hashes, keys, signatures, CBOR (portable)
   fileos-sim        a simulation of many nodes, for tests
 apps/
