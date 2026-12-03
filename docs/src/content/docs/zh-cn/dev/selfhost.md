@@ -91,7 +91,7 @@ fileos.app 是项目的一个静态网页（PWA）。里面是在浏览器中运
 浏览器里的隔离靠 origin，所以每个 App，包括每个外部服务，都在单独的 origin 上：`<app>--<家庭>.<App 域名>`。只用一级子域名，是因为一张 `*.<App 域名>` 的通配符证书就能覆盖所有家庭；证书机构不签发 `*.*.<域名>` 这样两级的通配符证书。
 
 - **App 的 origin 在另一个域名下，不在 fileos.app 下。** 登录和 passkey 留在 fileos.app 上（passkey 的 RP ID 是 fileos.app）。分开有两个原因：一是 App 的页面永远不能以 fileos.app 的名义请求 passkey，这不依赖任何名单；二是外部服务里是用户自己的内容，如果它被 Safe Browsing、企业网关或 DNS 污染封掉，被封的是 App 域名，所有人的登录入口 fileos.app 不受影响。权威还会检查每次 passkey 签名中的 origin，只接受 fileos.app 自己的。
-- **安全不依赖 Public Suffix List。** 把 App 域名登记进 Public Suffix List（像 github.io 那样）后，浏览器会把每个家庭、每个 App 当作独立的站点。但这份名单只收服务几千人以上的项目，从登记到进入各浏览器还要几个月，所以开始时没有它。在那之前，各 App 在浏览器眼里属于同一个站点，由我们自己的两端补上：Service Worker 只接受来自本 origin 的写请求（检查 `Origin` 和 `Sec-Fetch-Site`）；外部服务的 Cookie 放在权威上；Service Worker 删掉别的 origin 写到整个域名上的 Cookie；每个回应带 `Origin-Agent-Cluster: ?1`。还剩一个缺口：按站点分进程的保护（防 Spectre）要等登记生效。
+- **所有 App 在浏览器眼里属于同一个站点**（同一个 App 域名），由我们自己的两端隔开它们：Service Worker 只接受来自本 origin 的写请求（检查 `Origin` 和 `Sec-Fetch-Site`）；外部服务的 Cookie 放在权威上；Service Worker 删掉别的 origin 写到整个域名上的 Cookie；每个回应带 `Origin-Agent-Cluster: ?1`。浏览器按站点分进程的保护（防 Spectre）在 App 之间没有。
 - App 的页面由它 origin 上的 Service Worker 提供：它把请求经 WebRTC 数据通道送到家里的权威，再把回应交给浏览器。
 
 ### fileos.app 承载一切

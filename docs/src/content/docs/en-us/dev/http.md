@@ -12,7 +12,7 @@ yet.
 :::caution[The plan is changing]
 The new direction in
 [Self-hosting: the authority, access and accounts](../selfhost/)
-will change these parts of this page: where the browser and the kernel are (a node on the device, the shared domain, the node in the browser), and one issuer for every node.
+will change these parts of this page: where the browser and the kernel are (a node on the device, the shared domain, the node in the browser), and one issuer for every node. The new direction does not use the Public Suffix List.
 :::
 
 ## The goal
