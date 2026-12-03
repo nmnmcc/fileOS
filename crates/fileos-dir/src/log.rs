@@ -2710,7 +2710,13 @@ fn version_of(entry: &Entry, index: usize, act: &Act, at: usize) -> Option<Ver> 
         Act::Genesis { dir: None, .. } => (id, "", Content::empty(), Vec::new(), None),
         Act::Create {
             name, content, key, ..
-        } => (id, name.as_str(), *content, Vec::new(), key.clone()),
+        } => (
+            id,
+            name.as_str(),
+            *content,
+            Vec::new(),
+            key.as_ref().map(|w| w.in_entry_of(id)),
+        ),
         Act::Change {
             file,
             parents,

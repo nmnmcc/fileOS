@@ -1625,6 +1625,11 @@ impl View<'_> {
                 )
         };
         for (index, act) in acts.iter().enumerate() {
+            if act.names_this_entry() {
+                return Err(Error::invalid(
+                    "an act that names an act of its own entry where it may not".into(),
+                ));
+            }
             match act {
                 Act::Genesis { .. } => {
                     if !genesis || acts.len() != 1 {
@@ -1698,7 +1703,13 @@ impl View<'_> {
                             _ => break,
                         }
                     }
-                    if !made_before(*dir, index) && !self.is_dir(*dir) {
+                    if dir.is_this_entry() {
+                        if !made_before(*dir, index) {
+                            return Err(Error::invalid(format!(
+                                "{dir} is not a dir that an earlier act of this entry makes"
+                            )));
+                        }
+                    } else if !self.is_dir(*dir) {
                         return Err(Error::invalid(format!("{dir} is not a dir of this log")));
                     }
                     if *kind == FileKind::Dir && *content != Content::empty() {

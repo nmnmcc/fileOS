@@ -56,6 +56,71 @@ impl Id {
     }
 }
 
+impl Act {
+    /// Says if this act names an act of its own entry (see
+    /// [`Id::this_entry`]) anywhere but in the dir of a `Create` and the
+    /// wrap of its key: that is never allowed.
+    pub fn names_this_entry(&self) -> bool {
+        let id = |i: &Id| i.is_this_entry();
+        let wrap = |w: &Wrapped| id(&w.dir) || matches!(w.to, crate::crypto::For::Node(i) if id(&i));
+        let who = |p: &Principal| matches!(p, Principal::Group(i) if id(i));
+        let on = |r: &Resource| match r {
+            Resource::Node(i) | Resource::Group(i) => id(i),
+        };
+        match self {
+            Self::Genesis { owner, dir, .. } => who(owner) || dir.as_ref().is_some_and(id),
+            Self::Create { key, .. } => {
+                key.as_ref().is_some_and(|w| matches!(w.to, crate::crypto::For::Node(i) if id(&i)))
+            }
+            Self::Change {
+                file, parents, key, ..
+            } => id(file) || parents.iter().any(id) || key.as_ref().is_some_and(wrap),
+            Self::Link {
+                dir, child, key, ..
+            } => id(dir) || id(child) || key.as_ref().is_some_and(wrap),
+            Self::Unlink { dir, child } => id(dir) || id(child),
+            Self::Moved { node, .. } => id(node),
+            Self::Adopt {
+                moved,
+                nodes,
+                grants,
+                groups,
+                ..
+            } => {
+                id(moved)
+                    || nodes.iter().any(|n| {
+                        id(&n.id)
+                            || n.dirs.iter().any(id)
+                            || n.keys.iter().any(wrap)
+                            || n.heads
+                                .iter()
+                                .any(|h| id(&h.version) || h.key.as_ref().is_some_and(wrap))
+                    })
+                    || grants
+                        .iter()
+                        .any(|g| id(&g.was) || who(&g.giver) || who(&g.to) || on(&g.on))
+                    || groups.iter().any(|g| id(&g.id) || who(&g.owner))
+            }
+            Self::Again { of, .. } => of.iter().any(id),
+            Self::Give { to, on: r, .. } => who(to) || on(r),
+            Self::Take { grant } => id(grant),
+            Self::Group { owner } => who(owner),
+            Self::Keys { sealed, rewrap, .. } => {
+                rewrap.iter().any(|(i, w)| id(i) || wrap(w))
+                    || sealed.iter().any(|x| {
+                        x.refs.iter().any(|r| match r {
+                            KeyRef::Dir(_, i) | KeyRef::File(i, _) => id(i),
+                        })
+                    })
+            }
+            Self::Vouch { .. }
+            | Self::Unvouch { .. }
+            | Self::Recipient { .. }
+            | Self::Checkpoint { .. } => false,
+        }
+    }
+}
+
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.entry, self.index)

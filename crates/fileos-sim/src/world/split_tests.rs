@@ -2015,3 +2015,61 @@ fn a_create_may_name_a_dir_made_before_it_in_the_same_entry() {
     );
     assert!(log.matches_full_work_out());
 }
+
+#[test]
+fn an_act_of_its_own_entry_may_be_named_only_as_the_dir_of_a_create() {
+    let (owner, ming) = person(1);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    let p = Id::this_entry(0);
+    let mut adopt = false_adopt_of(Id::this_entry(1), top);
+    if let Act::Adopt { nodes, from, .. } = &mut adopt[0] {
+        *from = Hash::of(b"another log");
+        nodes[0].kind = FileKind::Dir;
+        nodes[0].heads[0].content = Content::empty();
+    }
+    // An adopt of a dir named as an act of its entry, and a file in it.
+    let mut squat = adopt.clone();
+    squat.push(create_in(Id::this_entry(1), "x"));
+    for acts in [
+        adopt,
+        squat,
+        vec![create_in(top, "a"), Act::Link {
+            dir: top,
+            child: p,
+            log: None,
+            place: false,
+            key: None,
+        }],
+        vec![create_in(top, "a"), Act::Unlink { dir: top, child: p }],
+        vec![create_in(top, "a"), Act::Change {
+            file: p,
+            parents: vec![p],
+            name: "b".into(),
+            content: Content::of(b"b"),
+            key: None,
+        }],
+        vec![create_in(top, "a"), Act::Moved {
+            node: p,
+            to: Hash::of(b"another log"),
+            genesis: None,
+        }],
+        vec![Act::Group { owner: ming }, Act::Give {
+            to: Principal::Group(p),
+            effect: Effect::Allow,
+            permissions: READ.to_vec(),
+            on: Resource::Node(top),
+        }],
+        vec![create_in(top, "a"), Act::Give {
+            to: ming,
+            effect: Effect::Allow,
+            permissions: READ.to_vec(),
+            on: Resource::Node(p),
+        }],
+        vec![Act::Group { owner: ming }, Act::Take { grant: p }],
+        vec![Act::Group { owner: Principal::Group(p) }],
+    ] {
+        log.write(&owner, 2, acts.clone()).expect_err(&format!("{acts:?}"));
+    }
+    assert!(log.matches_full_work_out());
+}
