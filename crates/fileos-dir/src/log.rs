@@ -993,12 +993,9 @@ impl Log {
         let valid = self.check_at(&self.state, n, &self.state.valid, Some(&self.state.causal));
         if valid.is_ok() {
             self.state.valid[n] = true;
-            for (m, set) in self.move_sets(
-                &self.state,
-                n,
-                &self.state.valid,
-                Some(&self.state.causal),
-            ) {
+            for (m, set) in
+                self.move_sets(&self.state, n, &self.state.valid, Some(&self.state.causal))
+            {
                 self.state.moves[m].valid = set;
             }
         }
@@ -2433,16 +2430,18 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
     let h = state.order[at];
     let first = state.versions.len();
     for (index, act) in k.acts.iter().enumerate() {
-        state
-            .versions
-            .extend(versions_of(&k.entry, index, act, at));
+        state.versions.extend(versions_of(&k.entry, index, act, at));
         let id = Id {
             entry: h,
             index: index as u32,
         };
         match act {
             Act::Genesis { .. } => {
-                state.kinds.entry(log.0).or_default().push((at, FileKind::Dir));
+                state
+                    .kinds
+                    .entry(log.0)
+                    .or_default()
+                    .push((at, FileKind::Dir));
             }
             Act::Moved { node, to, genesis } => state.moves.push(Mov {
                 at,
@@ -2470,7 +2469,9 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
                         }
                     }
                 }
-                state.adopts.push((at, id, nodes.iter().map(|n| n.id).collect()));
+                state
+                    .adopts
+                    .push((at, id, nodes.iter().map(|n| n.id).collect()));
                 // The grants of a split are given by the owner, who alone
                 // may write it; those of a move by its author, so they
                 // give only what the author has.

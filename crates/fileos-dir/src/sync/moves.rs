@@ -17,7 +17,9 @@ use fileos_core::{Error, Hash, SecretKey};
 
 use super::{Event, Node, Step};
 use crate::crypto::{self, For, Key};
-use crate::entry::{Act, Adopted, Effect, Entry, FileKind, Head, Id, Permission, Principal, Resource};
+use crate::entry::{
+    Act, Adopted, Effect, Entry, FileKind, Head, Id, Permission, Principal, Resource,
+};
 use crate::log::{Leave, Log, Unsettled};
 
 /// The most times a node follows a log that went on in another log, so a
@@ -183,9 +185,9 @@ impl Node {
             .logs
             .get(&from)
             .ok_or_else(|| Error::unavailable(format!("log {from} is not here")))?;
-        let leave = s
-            .leave(node, false)
-            .ok_or_else(|| Error::invalid(format!("{node} is not a file or dir under the top dir")))?;
+        let leave = s.leave(node, false).ok_or_else(|| {
+            Error::invalid(format!("{node} is not a file or dir under the top dir"))
+        })?;
         let mut acts = vec![Act::Moved {
             node,
             to,
@@ -265,7 +267,11 @@ impl Node {
         let top = s.top();
         let epoch = s.epoch();
         let ring = self.keyring(log);
-        let root = leave.nodes.first().map(|n| n.id).ok_or_else(|| Error::invalid("nothing moves".into()))?;
+        let root = leave
+            .nodes
+            .first()
+            .map(|n| n.id)
+            .ok_or_else(|| Error::invalid("nothing moves".into()))?;
         let no_key = || Error::unavailable("this node has no key for the dir yet".into());
         // The key of each dir that comes in, and of the dir it goes into.
         let mut keys: BTreeMap<Id, Key> = BTreeMap::new();
@@ -291,7 +297,14 @@ impl Node {
                 let (Some(epoch), Some(place)) = (epoch, place) else {
                     return Err(Error::unavailable("the log has no keys yet".into()));
                 };
-                Ok(crypto::wrap(&keys[&place], epoch, place, For::Node(n.id), key, random))
+                Ok(crypto::wrap(
+                    &keys[&place],
+                    epoch,
+                    place,
+                    For::Node(n.id),
+                    key,
+                    random,
+                ))
             };
             let mut heads = Vec::new();
             for v in &n.heads {
@@ -537,7 +550,14 @@ impl Node {
     /// same time as a checkpoint). When the move it is for took effect in
     /// the old log and what it brings is not here, it is written again on
     /// top, with its keys wrapped again in the newest epoch.
-    fn adopt_again(&mut self, log: Hash, key: &SecretKey, time: u64, acts: &[Act], step: &mut Step) {
+    fn adopt_again(
+        &mut self,
+        log: Hash,
+        key: &SecretKey,
+        time: u64,
+        acts: &[Act],
+        step: &mut Step,
+    ) {
         let Some(Act::Adopt {
             from,
             moved: _,
@@ -584,7 +604,9 @@ impl Node {
         let top = s.top();
         let ring = self.keyring(log);
         let link = acts.iter().find_map(|a| match a {
-            Act::Link { dir, place: true, .. } => Some(*dir),
+            Act::Link {
+                dir, place: true, ..
+            } => Some(*dir),
             _ => None,
         });
         let mut out = Vec::new();
@@ -622,7 +644,14 @@ impl Node {
                     let key = self.random.key();
                     new.insert(n.id, key);
                     let place = place?;
-                    n.keys = vec![crypto::wrap(&new[&place], epoch, place, For::Node(n.id), &key, &mut self.random)];
+                    n.keys = vec![crypto::wrap(
+                        &new[&place],
+                        epoch,
+                        place,
+                        For::Node(n.id),
+                        &key,
+                        &mut self.random,
+                    )];
                 }
                 for h in &mut n.heads {
                     let Some(w) = &h.key else {
@@ -632,7 +661,14 @@ impl Node {
                         .get(&(w.epoch, w.dir))
                         .and_then(|kek| crypto::unwrap(kek, w))?;
                     let place = place?;
-                    h.key = Some(crypto::wrap(&new[&place], epoch, place, For::Node(n.id), &data, &mut self.random));
+                    h.key = Some(crypto::wrap(
+                        &new[&place],
+                        epoch,
+                        place,
+                        For::Node(n.id),
+                        &data,
+                        &mut self.random,
+                    ));
                 }
             }
             out.push(Act::Adopt {
@@ -693,7 +729,13 @@ impl Node {
                 written += 1;
                 step.out.extend(more.out);
                 for (i, old) in &made {
-                    ids.insert(*old, Id { entry: entry.hash(), index: *i as u32 });
+                    ids.insert(
+                        *old,
+                        Id {
+                            entry: entry.hash(),
+                            index: *i as u32,
+                        },
+                    );
                 }
             }
             Err(_) => {
@@ -702,7 +744,13 @@ impl Node {
                         written += 1;
                         step.out.extend(more.out);
                         if let Some((_, old)) = made.iter().find(|(j, _)| *j == i) {
-                            ids.insert(*old, Id { entry: entry.hash(), index: 0 });
+                            ids.insert(
+                                *old,
+                                Id {
+                                    entry: entry.hash(),
+                                    index: 0,
+                                },
+                            );
                         }
                     }
                 }
@@ -713,7 +761,10 @@ impl Node {
         }
         if written > 0 {
             step.events.push(Event::Changed(to));
-            step.events.push(Event::Again { log: to, entries: written });
+            step.events.push(Event::Again {
+                log: to,
+                entries: written,
+            });
         }
         true
     }
@@ -854,7 +905,10 @@ impl Node {
                 Some(if adopted.is_empty() {
                     vec![Act::Take { grant: map(*grant) }]
                 } else {
-                    adopted.into_iter().map(|grant| Act::Take { grant }).collect()
+                    adopted
+                        .into_iter()
+                        .map(|grant| Act::Take { grant })
+                        .collect()
                 })
             }
             _ => Some(Vec::new()),

@@ -547,7 +547,7 @@ this order, and adds the entries of both logs only when both are good:
    owner is the owner of the old log `O`. The top dir of `N` is `x`, with the
    same ID; there is no new top dir.
 2. **Moved** in `O`: `Moved { node: x, to: N, genesis: Some(<the genesis of
-   N>) }`, alone in its entry. From this act on, `x` and everything under it
+N>) }`, alone in its entry. From this act on, `x` and everything under it
    are **out of the state of `O`**: their versions, their links, their keys,
    and the grants on them. Every link in `O` to a node under `x` (the link of
    `x` in its parent too) now names the log `N`, as a `Link` with

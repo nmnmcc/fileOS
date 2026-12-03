@@ -350,7 +350,11 @@ fn compacted_is_full(
             }
         }
         for dir in full.files().into_iter().map(|f| f.id) {
-            assert_eq!(s.outside(dir), full.outside(dir), "seed {seed}: node {n}, {dir}");
+            assert_eq!(
+                s.outside(dir),
+                full.outside(dir),
+                "seed {seed}: node {n}, {dir}"
+            );
         }
     }
 }
@@ -466,7 +470,10 @@ fn an_entry_after_a_stale_take_back_gets_the_same_state_both_ways() {
 /// at it does.
 #[test]
 fn a_checkpoint_after_strong_removal_makes_entries_stale_on_a_full_node_too() {
-    let (owner, ana) = (SecretKey::from_seed(&[1; 32]), SecretKey::from_seed(&[2; 32]));
+    let (owner, ana) = (
+        SecretKey::from_seed(&[1; 32]),
+        SecretKey::from_seed(&[2; 32]),
+    );
     let key = |k: &SecretKey| Principal::Key(k.public());
     let (mut log, _) = Log::create(key(&owner), &owner, 1, 7);
     let top = log.top();

@@ -55,18 +55,20 @@ fn a_dir_shared_with_someone_gets_a_log_of_its_own_and_paths_stay() {
     let home = world.create(ming);
     let photos = world.mkdir(ming, home, "Photos").unwrap();
     let x = world.mkdir(ming, home, "Photos/2026").unwrap();
-    let cat = world.put(ming, home, "Photos/2026/cat.jpg", b"cat").unwrap();
+    let cat = world
+        .put(ming, home, "Photos/2026/cat.jpg", b"cat")
+        .unwrap();
     world.put(ming, home, "Photos/2026/old/a", b"a").unwrap();
     world.put(ming, home, "Notes/n", b"not for Mom").unwrap();
     // Dad may read all of Photos, and the cat on its own.
     world
         .give(ming, home, dad, &[FilesRead], Resource::Node(photos))
         .unwrap();
-    world.change(ming, home, cat, "cat.jpg", Some(b"cat 2")).unwrap();
-
-    let (log, grant) = world
-        .share(ming, home, x, world.who(mom), &READ)
+    world
+        .change(ming, home, cat, "cat.jpg", Some(b"cat 2"))
         .unwrap();
+
+    let (log, grant) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
     assert_ne!(log, home, "a new log");
     let s = world.log(ming, home).unwrap();
     assert!(s.matches_full_work_out());
@@ -111,16 +113,18 @@ fn a_grant_to_whom_can_keep_the_log_already_does_not_split() {
     let home = world.create(ming);
     let x = world.mkdir(ming, home, "x").unwrap();
     world
-        .give(ming, home, ana, &READ, Resource::Node(top(&world, ming, home)))
+        .give(
+            ming,
+            home,
+            ana,
+            &READ,
+            Resource::Node(top(&world, ming, home)),
+        )
         .unwrap();
-    let (log, _) = world
-        .share(ming, home, x, world.who(ana), &WRITE)
-        .unwrap();
+    let (log, _) = world.share(ming, home, x, world.who(ana), &WRITE).unwrap();
     assert_eq!(log, home);
     // The owner too.
-    let (log, _) = world
-        .share(ming, home, x, world.who(ming), &WRITE)
-        .unwrap();
+    let (log, _) = world.share(ming, home, x, world.who(ming), &WRITE).unwrap();
     assert_eq!(log, home);
 }
 
@@ -137,7 +141,9 @@ fn a_move_between_logs_keeps_the_id_and_the_grants_on_what_moves() {
     let f = world.put(ming, home, "Private/d/f", b"f").unwrap();
     let d = world.log(ming, home).unwrap().parent(f).unwrap();
     // Dad may read f itself.
-    world.give(ming, home, dad, &[FilesRead], Resource::Node(f)).unwrap();
+    world
+        .give(ming, home, dad, &[FilesRead], Resource::Node(f))
+        .unwrap();
     world.connect(ming, mom);
     world.follow(mom, log);
 
@@ -183,8 +189,12 @@ fn a_write_in_the_old_log_at_the_same_time_as_the_split_is_written_again_in_the_
     // Ming shares Photos with Mom while Ana, offline, writes in it.
     let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
     world.put(ana, home, "Photos/dog.jpg", b"dog").unwrap();
-    world.change(ana, home, cat, "cat.jpg", Some(b"cat by Ana")).unwrap();
-    world.put(ana, home, "Notes/n", b"not about Photos").unwrap();
+    world
+        .change(ana, home, cat, "cat.jpg", Some(b"cat by Ana"))
+        .unwrap();
+    world
+        .put(ana, home, "Notes/n", b"not about Photos")
+        .unwrap();
     world.connect(ming, ana);
 
     // In the old log, what Ana did in Photos has no effect; her other
@@ -218,7 +228,9 @@ fn a_take_back_at_the_same_time_as_a_move_between_logs_reaches_the_new_log() {
     let all = Resource::Node(top(&world, ming, home));
     world.give(ming, home, ana, &MANAGE, all).unwrap();
     let shared = world.mkdir(ming, home, "Shared").unwrap();
-    let (log, _) = world.share(ming, home, shared, world.who(mom), &READ).unwrap();
+    let (log, _) = world
+        .share(ming, home, shared, world.who(mom), &READ)
+        .unwrap();
     let f = world.put(ming, home, "Private/f", b"f").unwrap();
     let grant = world
         .give(ming, home, dad, &[DataKeep, FilesRead], Resource::Node(f))
@@ -244,7 +256,10 @@ fn a_take_back_at_the_same_time_as_a_move_between_logs_reaches_the_new_log() {
     agree(&world, &[ming, ana, mom], log);
     for n in [ming, ana, mom] {
         let s = world.log(n, log).unwrap();
-        assert!(!s.may_read(world.who(dad), f), "node {n}: Dad's access went");
+        assert!(
+            !s.may_read(world.who(dad), f),
+            "node {n}: Dad's access went"
+        );
         assert!(s.may_read(world.who(mom), f));
     }
 }
@@ -280,7 +295,12 @@ fn of_two_splits_of_one_dir_at_the_same_time_one_wins_and_the_other_log_goes_on_
     world.put(laptop, home, "Photos/cat.jpg", b"cat").unwrap();
     world.connect(laptop, phone);
     world.follow(phone, home);
-    assert!(world.log(phone, home).unwrap().acts_for_owner(world.who(phone)));
+    assert!(
+        world
+            .log(phone, home)
+            .unwrap()
+            .acts_for_owner(world.who(phone))
+    );
     world.disconnect(laptop, phone);
 
     // Both devices share Photos while offline: two new logs.
@@ -355,7 +375,11 @@ fn only_the_owner_splits_and_only_into_a_log_of_the_same_owner_that_takes_over_t
         to: genesis.hash(),
         genesis: Some(Box::new(genesis)),
     };
-    assert!(world.write(eve, home, vec![moved(genesis.clone())]).is_err());
+    assert!(
+        world
+            .write(eve, home, vec![moved(genesis.clone())])
+            .is_err()
+    );
     // Not even Ming may split into a log of another owner, of another dir,
     // or name a log that is not the one of the first entry.
     let ming_key = SecretKey::from_seed(&[1; 32]);
@@ -386,7 +410,10 @@ fn a_move_to_another_log_needs_read_and_change_on_what_moves_and_takes_every_pla
                 to: elsewhere,
                 genesis: None,
             },
-            Act::Unlink { dir: x, child: node },
+            Act::Unlink {
+                dir: x,
+                child: node,
+            },
         ]
     };
     let err = world.write(eve, home, mv(cat)).unwrap_err();
@@ -449,8 +476,16 @@ fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
     let (mut world, ming, eve, home, x, cat) = home_with_eve(&[FilesCreate]);
     let (_, eve_who) = person(5);
     // Not an ID that is here.
-    assert!(world.write(eve, home, adopt_file(cat, x, Vec::new())).is_err());
-    assert!(world.write(eve, home, adopt_file(x, x, Vec::new())).is_err());
+    assert!(
+        world
+            .write(eve, home, adopt_file(cat, x, Vec::new()))
+            .is_err()
+    );
+    assert!(
+        world
+            .write(eve, home, adopt_file(x, x, Vec::new()))
+            .is_err()
+    );
     // Not with no place.
     let fake = Id {
         entry: Hash::of(b"fake"),
@@ -468,7 +503,9 @@ fn an_adopt_brings_only_new_ids_and_its_grants_give_only_what_its_author_has() {
         permissions: vec![AccessGive, FilesChange, FilesDelete],
         on: fake,
     };
-    world.write(eve, home, adopt_file(fake, x, vec![grant])).unwrap();
+    world
+        .write(eve, home, adopt_file(fake, x, vec![grant]))
+        .unwrap();
     let s = world.log(ming, home).unwrap();
     assert_eq!(s.parent(fake), Some(x));
     for p in [AccessGive, FilesChange, FilesDelete] {
@@ -502,7 +539,10 @@ fn an_adopt_into_a_split_is_the_owners_and_its_keys_are_of_the_newest_epoch() {
     let mut again = adopt_file(x, x, Vec::new());
     again.pop();
     assert!(world.write(mom, log, again.clone()).is_err());
-    assert!(world.write(ming, log, again).is_err(), "the top dir came in already");
+    assert!(
+        world.write(ming, log, again).is_err(),
+        "the top dir came in already"
+    );
     let fake = Id {
         entry: Hash::of(b"fake"),
         index: 0,
@@ -520,7 +560,10 @@ fn an_adopt_into_a_split_is_the_owners_and_its_keys_are_of_the_newest_epoch() {
         w.dir = x;
         nodes[0].heads[0].key = Some(w);
     }
-    assert!(world.write(mom, log, stale).is_err(), "a key of another epoch");
+    assert!(
+        world.write(mom, log, stale).is_err(),
+        "a key of another epoch"
+    );
 }
 
 #[test]
@@ -556,7 +599,9 @@ fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
     world.follow(ana, home);
     let photos = world.mkdir(ming, home, "Photos").unwrap();
     let x = world.mkdir(ming, home, "Photos/2026").unwrap();
-    world.put(ming, home, "Photos/2026/cat.jpg", b"cat").unwrap();
+    world
+        .put(ming, home, "Photos/2026/cat.jpg", b"cat")
+        .unwrap();
     let f = world.put(ming, home, "Notes/f", b"f").unwrap();
     world.link(ming, home, f, x).unwrap();
     let (log, _) = world.share(ming, home, x, world.who(mom), &READ).unwrap();
@@ -586,10 +631,19 @@ fn a_split_and_a_move_are_the_same_on_a_compacted_node_and_a_full_one() {
     // A new node starts from the snapshot.
     let late = world.add(4);
     world
-        .give(ming, home, late, &READ, Resource::Node(top(&world, ming, home)))
+        .give(
+            ming,
+            home,
+            late,
+            &READ,
+            Resource::Node(top(&world, ming, home)),
+        )
         .unwrap();
     world.connect(ming, late);
     world.follow(late, home);
-    assert_eq!(world.log(late, home).unwrap().outside(photos), [(x, log, true)]);
+    assert_eq!(
+        world.log(late, home).unwrap().outside(photos),
+        [(x, log, true)]
+    );
     agree(&world, &[ming, ana, late], home);
 }

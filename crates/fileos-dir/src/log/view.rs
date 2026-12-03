@@ -1045,9 +1045,10 @@ impl View<'_> {
         let stands = |k: usize| causal[k] && !state.stale.get(k).copied().unwrap_or(false);
         let overlap = |a: &Mov, b: &Mov| a.node == b.node || !a.causal.is_disjoint(&b.causal);
         let beaten = |m: &Mov| {
-            state.moves.iter().any(|o| {
-                o.act < m.act && stands(o.at) && same_time(o.at, m.at) && overlap(o, m)
-            })
+            state
+                .moves
+                .iter()
+                .any(|o| o.act < m.act && stands(o.at) && same_time(o.at, m.at) && overlap(o, m))
         };
         let mine: Vec<&Mov> = state.moves.iter().filter(|m| m.at == i).collect();
         for m in &state.moves {
@@ -1241,7 +1242,12 @@ impl View<'_> {
                     (_, None) => break,
                     (_, Some(dir)) => match kinds.get(&dir) {
                         Some((FileKind::Dir, _)) => at = dir,
-                        _ => return bad(format!("{} is placed in {dir}, which is not a dir that comes in", n.id)),
+                        _ => {
+                            return bad(format!(
+                                "{} is placed in {dir}, which is not a dir that comes in",
+                                n.id
+                            ));
+                        }
                     },
                 }
             }
@@ -1277,7 +1283,10 @@ impl View<'_> {
             None
         } else {
             let [dir] = links.as_slice() else {
-                return bad(format!("{} comes in with no place Link in the same entry", root.id));
+                return bad(format!(
+                    "{} comes in with no place Link in the same entry",
+                    root.id
+                ));
             };
             Some(*dir)
         };
@@ -1294,7 +1303,11 @@ impl View<'_> {
                 // stop counting, so taking them away needs files.delete.
                 let dirs: BTreeSet<Id> = self.links_of(n.id).map(|l| l.dir).collect();
                 for dir in dirs {
-                    if !self.holds(who, Permission::FilesDelete, &self.target(&Resource::Node(dir))) {
+                    if !self.holds(
+                        who,
+                        Permission::FilesDelete,
+                        &self.target(&Resource::Node(dir)),
+                    ) {
                         return Err(Error::denied(format!(
                             "{who} may not bring {} back: a link to it in {dir} would stop counting",
                             n.id
@@ -1302,7 +1315,11 @@ impl View<'_> {
                     }
                 }
             }
-            let dir = if n.id == root.id { root_dir } else { kinds[&n.id].1 };
+            let dir = if n.id == root.id {
+                root_dir
+            } else {
+                kinds[&n.id].1
+            };
             if n.heads.is_empty() {
                 return bad(format!("{} comes in with no version", n.id));
             }
@@ -1329,7 +1346,10 @@ impl View<'_> {
                 FileKind::Dir => n.keys.iter().all(|w| key_ok(w, n.id, dir)),
             };
             if !keys_ok {
-                return bad(format!("a key of {} that is not for it, under its dir, in a newest epoch", n.id));
+                return bad(format!(
+                    "a key of {} that is not for it, under its dir, in a newest epoch",
+                    n.id
+                ));
             }
         }
         for g in grants {

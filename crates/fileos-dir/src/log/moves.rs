@@ -172,7 +172,13 @@ impl Log {
 
     /// Says if `who` had `permission` on `on` just before the entry `entry`
     /// (in its causal past).
-    pub fn may_before(&self, entry: Hash, who: Principal, permission: Permission, on: &Resource) -> bool {
+    pub fn may_before(
+        &self,
+        entry: Hash,
+        who: Principal,
+        permission: Permission,
+        on: &Resource,
+    ) -> bool {
         let Some(&at) = self.state.place.get(&entry) else {
             return false;
         };
@@ -203,9 +209,8 @@ impl Log {
             if !view.counts(*at) {
                 continue;
             }
-            if let Some(Act::Adopt { grants, .. }) = self.known[&act.entry]
-                .acts
-                .get(act.index as usize)
+            if let Some(Act::Adopt { grants, .. }) =
+                self.known[&act.entry].acts.get(act.index as usize)
             {
                 for (n, g) in grants.iter().enumerate() {
                     let id = super::adopted_grant_id(*act, n);
