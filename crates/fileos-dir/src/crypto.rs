@@ -153,6 +153,35 @@ pub struct Wrapped {
     pub commit: fileos_core::Hash,
     pub nonce: Bytes,
     pub sealed: Bytes,
+    /// Kept only in memory: when `dir` names a dir made in the same entry
+    /// (see [`Id::this_entry`]), the state puts its full ID in `dir`, and
+    /// this is the `dir` that the wrap was made with.
+    #[serde(skip)]
+    pub made_with: Option<Id>,
+}
+
+impl Wrapped {
+    /// This wrap of the key of `child`, with a dir of the same entry named
+    /// by its full ID, as the state keeps it.
+    #[must_use]
+    pub fn in_entry_of(&self, child: Id) -> Self {
+        let mut w = self.clone();
+        if w.dir.is_this_entry() {
+            w.made_with = Some(w.dir);
+            w.dir = w.dir.in_entry(child.entry);
+        }
+        w
+    }
+
+    /// This wrap as it is written, for a summary.
+    #[must_use]
+    pub fn as_written(&self) -> Self {
+        let mut w = self.clone();
+        if let Some(dir) = w.made_with.take() {
+            w.dir = dir;
+        }
+        w
+    }
 }
 
 /// The public commitment to a key: a BLAKE3 hash of it, with its own
@@ -184,6 +213,7 @@ pub fn wrap(
         commit: commit(key),
         nonce: Bytes(nonce.to_vec()),
         sealed: Bytes(seal(kek, &nonce, key, &wrap_aad(&epoch, &dir, &to))),
+        made_with: None,
     }
 }
 
@@ -195,7 +225,11 @@ pub fn unwrap(kek: &Key, wrapped: &Wrapped) -> Option<Key> {
         kek,
         &nonce,
         &wrapped.sealed.0,
-        &wrap_aad(&wrapped.epoch, &wrapped.dir, &wrapped.to),
+        &wrap_aad(
+            &wrapped.epoch,
+            &wrapped.made_with.unwrap_or(wrapped.dir),
+            &wrapped.to,
+        ),
     )?;
     let key: Key = key.try_into().ok()?;
     (commit(&key) == wrapped.commit).then_some(key)

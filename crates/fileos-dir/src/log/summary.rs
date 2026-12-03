@@ -30,6 +30,11 @@ pub struct Summary {
     /// after a checkpoint: (a file or dir that went, the log it went to,
     /// the `Moved` act, the node that moved, the time of the move).
     pub moves: Vec<(Id, Hash, Id, Id, u64)>,
+    /// The `Again` marks of entries that took effect, kept as long as the
+    /// moves are, so a node does not do again what they say is done after
+    /// a checkpoint: (the author, an act it names, the act that writes it
+    /// again, when there is one, the log of the mark, the time).
+    pub again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

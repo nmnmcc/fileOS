@@ -1807,7 +1807,7 @@ fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
     };
     let mut once = log.clone();
     let mut twice = log.clone();
-    twice.checkpoint(&owner, 5, drop.clone()).unwrap();
+    twice.checkpoint(&owner, 5, drop).unwrap();
     assert!(twice.compact());
     once.insert(twice.entries()).unwrap();
     once.write(&owner, 6, vec![create_in(top, "g")]).unwrap();
@@ -1850,7 +1850,9 @@ fn a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten() {
     let all = Resource::Node(top(&world, ming, home));
     world.give(ming, home, mom, &READ, all).unwrap();
     let log = world.split(ming, home, shared).unwrap();
-    world.give(ming, log, mom, &READ, Resource::Node(shared)).unwrap();
+    world
+        .give(ming, log, mom, &READ, Resource::Node(shared))
+        .unwrap();
     let f = world.put(ming, log, "f", b"f").unwrap();
     world.connect(ming, mom);
     world.follow(mom, home);
@@ -1861,10 +1863,155 @@ fn a_file_comes_back_to_the_log_it_was_made_in_after_the_move_is_forgotten() {
     world.wait(40 * 24 * 3600 * 1000);
     world.checkpoint(ming, log).unwrap();
     assert!(world.compact(ming, log));
-    assert!(world.log(ming, log).unwrap().base().unwrap().summary.moves.is_empty());
+    let moves = &world.log(ming, log).unwrap().base().unwrap().summary.moves;
+    assert_eq!(moves, &Vec::new());
     world.move_to(ming, home, f, log, shared).unwrap();
     assert_eq!(world.read(ming, log, "f"), [b"f".to_vec()]);
     assert_eq!(world.read(mom, log, "f"), [b"f".to_vec()]);
     agree(&world, &[ming, mom], log);
     agree(&world, &[ming, mom], home);
+}
+
+/// A copy of a dir is one entry: a take-back at the same time keeps none
+/// of it, and the copy goes back whole. Once the old log is compacted, the
+/// mark that it was done stays, so there is no second copy.
+#[test]
+fn a_copy_of_a_dir_is_all_or_nothing_and_is_made_once_also_after_compaction() {
+    for wait in 0..40 {
+        let mut world = World::default();
+        let (ming, ana, eve) = (world.add(1), world.add(2), world.add(5));
+        let home = world.create(ming);
+        let all = Resource::Node(top(&world, ming, home));
+        let private = world.mkdir(ming, home, "Private").unwrap();
+        world
+            .give(ming, home, ana, &WRITE, Resource::Node(private))
+            .unwrap();
+        world
+            .give(ming, home, ana, &[DataKeep], all.clone())
+            .unwrap();
+        world.give(ming, home, eve, &READ, all).unwrap();
+        let shared = world.mkdir(ming, home, "Shared").unwrap();
+        let log = world.split(ming, home, shared).unwrap();
+        let anas = world
+            .give(ming, log, ana, &WRITE, Resource::Node(shared))
+            .unwrap();
+        world
+            .give(ming, log, eve, &WRITE, Resource::Node(shared))
+            .unwrap();
+        // After the split, so it is not in the shared log: Ana may also
+        // create files at the top of the home.
+        let home_top = top(&world, ming, home);
+        world
+            .give(ming, home, ana, &[FilesCreate], Resource::Node(home_top))
+            .unwrap();
+        let d = world.mkdir(ming, home, "Private/d").unwrap();
+        world.put(ming, home, "Private/d/x", b"x").unwrap();
+        world.put(ming, home, "Private/d/e/y", b"y").unwrap();
+        for n in [ana, eve] {
+            world.connect(ming, n);
+            world.follow(n, home);
+            world.follow(n, log);
+            world.disconnect(ming, n);
+        }
+        world.wait(wait * 1000);
+        let mut acts = false_adopt(&world, home, d, shared, ming);
+        if let Act::Adopt { nodes, .. } = &mut acts[0] {
+            nodes[0].kind = FileKind::Dir;
+            nodes[0].heads[0].name = "d".into();
+            nodes[0].heads[0].content = Content::empty();
+        }
+        world.write(eve, log, acts).unwrap();
+        world.move_to(ana, home, d, log, shared).unwrap();
+        world.connect(ana, eve);
+        if world
+            .log(ana, log)
+            .unwrap()
+            .file(d)
+            .is_none_or(|f| f.versions[0].author != world.key(eve))
+        {
+            continue;
+        }
+        assert_eq!(world.read(ana, log, "d/e/y"), [b"y".to_vec()], "a copy");
+        world
+            .write(ming, log, vec![Act::Take { grant: anas }])
+            .unwrap();
+        world.connect(ming, ana);
+        world.connect(ming, eve);
+        // None of the copy in the shared dir: all of it went back.
+        for path in ["d/x", "d/e/y"] {
+            assert_eq!(world.read(ming, log, path), Vec::<Vec<u8>>::new());
+        }
+        assert_eq!(world.read(ming, home, "Private/d/x"), [b"x".to_vec()]);
+        assert_eq!(world.read(ming, home, "Private/d/e/y"), [b"y".to_vec()]);
+        // The old log is compacted, and Ana's node starts again: no second
+        // copy.
+        world.checkpoint(ming, home).unwrap();
+        assert!(world.compact(ming, home));
+        assert!(world.compact(ana, home));
+        let lost = |w: &World| {
+            w.events(ana)
+                .iter()
+                .filter(|e| matches!(e, Event::MoveLost { node, .. } if *node == d))
+                .count()
+        };
+        let before = lost(&world);
+        world.restart(ana);
+        world.connect(ming, ana);
+        assert_eq!(lost(&world), before, "it is done: nothing more to say");
+        assert_eq!(world.log(ming, home).unwrap().lookup("Private/d").len(), 1);
+        assert_eq!(world.log(ana, home).unwrap().lookup("Private/d").len(), 1);
+        assert_eq!(world.log(ana, home).unwrap().lookup("d").len(), 0);
+        agree(&world, &[ming, ana, eve], home);
+        agree(&world, &[ming, ana, eve], log);
+        return;
+    }
+    panic!("Eve's adopt never came first");
+}
+
+#[test]
+fn a_create_may_name_a_dir_made_before_it_in_the_same_entry() {
+    let (owner, ming) = person(1);
+    let (mut log, _) = Log::create(ming, &owner, 1, 1);
+    let top = log.top();
+    let dir = |name: &str, d: Id| Act::Create {
+        kind: FileKind::Dir,
+        dir: d,
+        name: name.into(),
+        content: Content::empty(),
+        key: None,
+    };
+    // A file in a dir that is a file, or that comes later: refused.
+    log.write(
+        &owner,
+        2,
+        vec![create_in(top, "a"), create_in(Id::this_entry(0), "b")],
+    )
+    .unwrap_err();
+    log.write(
+        &owner,
+        2,
+        vec![create_in(Id::this_entry(1), "b"), dir("d", top)],
+    )
+    .unwrap_err();
+    let e = log
+        .write(
+            &owner,
+            2,
+            vec![
+                dir("d", top),
+                dir("e", Id::this_entry(0)),
+                create_in(Id::this_entry(1), "x"),
+            ],
+        )
+        .unwrap();
+    let x = log.lookup("d/e/x");
+    assert_eq!(x.len(), 1);
+    assert_eq!(
+        x[0].id,
+        Id {
+            entry: e.hash(),
+            index: 2
+        }
+    );
+    assert!(log.matches_full_work_out());
 }

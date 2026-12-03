@@ -813,11 +813,11 @@ impl Node {
     }
 
     /// Writes `nodes` (each after the dir it is in) as new files and dirs
-    /// under `dir` of the log `into`: one entry for each depth, as a
-    /// `Create` can only name a dir that is there. A file with more than
-    /// one newest version becomes one file for each. The first entry ends
-    /// with `mark`, one ID for each `Create`. Gives back true when the
-    /// first entry was written.
+    /// under `dir` of the log `into`, in one entry, so all of it takes
+    /// effect or none: a `Create` names a dir made earlier in the entry by
+    /// [`Id::this_entry`]. A file with more than one newest version becomes
+    /// one file for each. The entry ends with `mark`, for each `Create`.
+    /// Gives back true when it was written.
     #[allow(
         clippy::too_many_arguments,
         reason = "each is a part of the copy, and they come from one place"
@@ -837,8 +837,6 @@ impl Node {
         };
         let epoch = s.epoch();
         let me = key.public();
-        // The new ID and key of each dir that is made.
-        let mut dirs: BTreeMap<Id, (Id, Option<Key>)> = BTreeMap::new();
         let top = match epoch {
             Some(e) => match self.keyring(into).dir(e, dir) {
                 Some(k) => Some(k),
@@ -846,95 +844,66 @@ impl Node {
             },
             None => None,
         };
-        let root = nodes.first().map(|n| n.id);
-        let mut level: Vec<&crate::entry::Adopted> = nodes.iter().take(1).collect();
-        let mut first = true;
-        while !level.is_empty() {
-            let mut acts = Vec::new();
-            // For each act: the node it makes, when it is a dir, with the
-            // new key.
-            let mut made: Vec<Option<(Id, Option<Key>)>> = Vec::new();
-            for n in &level {
-                let (place, kek) = if Some(n.id) == root {
-                    (dir, top)
-                } else {
-                    let parent = n.dirs.first().copied();
-                    match parent.and_then(|p| dirs.get(&p)) {
-                        Some((id, k)) => (*id, *k),
-                        None => continue,
-                    }
-                };
-                let wrap = |random: &mut crypto::Random, k: &Key| match (epoch, kek) {
-                    (Some(e), Some(kek)) => {
-                        Some(crypto::wrap(&kek, e, place, For::New(me), k, random))
-                    }
-                    _ => None,
-                };
-                if n.kind == FileKind::Dir {
-                    let new = epoch.map(|_| self.random.key());
-                    let name = n.heads.first().map_or("dir", |h| h.name.as_str());
-                    acts.push(Act::Create {
-                        kind: FileKind::Dir,
-                        dir: place,
-                        name: name.to_string(),
-                        content: crate::Content::empty(),
-                        key: new.as_ref().and_then(|k| wrap(&mut self.random, k)),
-                    });
-                    made.push(Some((n.id, new)));
-                } else {
-                    for h in &n.heads {
-                        let k = data.get(&(n.id, h.version));
-                        acts.push(Act::Create {
-                            kind: FileKind::File,
-                            dir: place,
-                            name: h.name.clone(),
-                            content: h.content,
-                            key: k.and_then(|k| wrap(&mut self.random, k)),
-                        });
-                        made.push(None);
-                    }
+        let Some(root) = nodes.first().map(|n| n.id) else {
+            return false;
+        };
+        // The place in the entry and the key of each dir that is made.
+        let mut dirs: BTreeMap<Id, (Id, Option<Key>)> = BTreeMap::new();
+        let mut acts = Vec::new();
+        for n in nodes {
+            let (place, kek) = if n.id == root {
+                (dir, top)
+            } else {
+                match n.dirs.first().and_then(|p| dirs.get(p)) {
+                    Some(&(id, k)) => (id, k),
+                    None => continue,
                 }
-            }
-            if acts.is_empty() {
-                break;
-            }
-            if first {
-                let Act::Again { log, of } = &mark else {
-                    return false;
-                };
-                acts.push(Act::Again {
-                    log: *log,
-                    of: vec![of[0]; acts.len()],
-                });
-            }
-            let Ok((entry, more)) = self.write_entry(into, key, time, acts) else {
-                return !first;
             };
-            first = false;
-            step.out.extend(more.out);
-            step.events.extend(more.events);
-            let hash = entry.hash();
-            for (index, m) in made.into_iter().enumerate() {
-                if let Some((was, k)) = m {
-                    dirs.insert(
-                        was,
-                        (
-                            Id {
-                                entry: hash,
-                                index: index as u32,
-                            },
-                            k,
-                        ),
-                    );
+            let wrap = |random: &mut crypto::Random, k: &Key| match (epoch, kek) {
+                (Some(e), Some(kek)) => Some(crypto::wrap(&kek, e, place, For::New(me), k, random)),
+                _ => None,
+            };
+            if n.kind == FileKind::Dir {
+                let new = epoch.map(|_| self.random.key());
+                let name = n.heads.first().map_or("dir", |h| h.name.as_str());
+                let made = Id::this_entry(acts.len() as u32);
+                acts.push(Act::Create {
+                    kind: FileKind::Dir,
+                    dir: place,
+                    name: name.to_string(),
+                    content: crate::Content::empty(),
+                    key: new.as_ref().and_then(|k| wrap(&mut self.random, k)),
+                });
+                dirs.insert(n.id, (made, new));
+            } else {
+                for h in &n.heads {
+                    let k = data.get(&(n.id, h.version));
+                    acts.push(Act::Create {
+                        kind: FileKind::File,
+                        dir: place,
+                        name: h.name.clone(),
+                        content: h.content,
+                        key: k.and_then(|k| wrap(&mut self.random, k)),
+                    });
                 }
             }
-            let ids: std::collections::BTreeSet<Id> = level.iter().map(|n| n.id).collect();
-            level = nodes
-                .iter()
-                .filter(|n| n.dirs.first().is_some_and(|d| ids.contains(d)))
-                .collect();
         }
-        !first
+        let Act::Again { log, of } = &mark else {
+            return false;
+        };
+        if acts.is_empty() || of.is_empty() {
+            return false;
+        }
+        acts.push(Act::Again {
+            log: *log,
+            of: vec![of[0]; acts.len()],
+        });
+        let Ok(more) = self.write_inner(into, key, time, acts) else {
+            return false;
+        };
+        step.out.extend(more.out);
+        step.events.extend(more.events);
+        true
     }
 
     /// The acts of an `Adopt` (and its `Link`), with its keys opened with

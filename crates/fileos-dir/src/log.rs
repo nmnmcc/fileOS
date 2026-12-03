@@ -229,6 +229,8 @@ struct State {
     away: BTreeMap<Id, Hash>,
     /// From the base: the moves out of this log (see `Summary::moves`).
     base_moves: Vec<(Id, Hash, Id, Id, u64)>,
+    /// From the base: the `Again` marks (see `Summary::again`).
+    base_again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
     links: Vec<Lnk>,
     /// Places in `links`, by child.
     by_child: BTreeMap<Id, Vec<usize>>,
@@ -844,6 +846,9 @@ impl Log {
                 .base_moves
                 .extend(base.snapshot.summary.moves.iter().copied());
             state
+                .base_again
+                .extend(base.snapshot.summary.again.iter().copied());
+            state
                 .unlinked
                 .extend(base.snapshot.summary.unlinked.iter().copied());
             for (id, owner) in &base.snapshot.summary.groups {
@@ -875,9 +880,12 @@ impl Log {
             state
                 .sealed
                 .extend(summary.sealed.iter().map(|x| (BASE, x.clone())));
-            state
-                .wraps
-                .extend(summary.wraps.iter().map(|(f, w)| (BASE, *f, w.clone())));
+            state.wraps.extend(
+                summary
+                    .wraps
+                    .iter()
+                    .map(|(f, w)| (BASE, *f, w.in_entry_of(*f))),
+            );
             for (f, e, c) in &summary.commits {
                 state.commits.entry(*f).or_default().push((BASE, *e, *c));
             }
@@ -2556,9 +2564,9 @@ fn record(state: &mut State, at: usize, k: &Known, log: (Id, Principal)) {
             }
             Act::Create { kind, dir, key, .. } => {
                 state.kinds.entry(id).or_default().push((at, *kind));
-                add_link(state, at, id, (*dir, id), true, None);
+                add_link(state, at, id, (dir.in_entry(h), id), true, None);
                 if let Some(w) = key {
-                    state.wraps.push((at, id, w.clone()));
+                    state.wraps.push((at, id, w.in_entry_of(id)));
                     if *kind == FileKind::Dir {
                         state
                             .commits

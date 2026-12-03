@@ -835,6 +835,36 @@ impl View<'_> {
         }
         moves.sort();
         moves.dedup();
+        let mut again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)> = self
+            .state
+            .base_again
+            .iter()
+            .copied()
+            .filter(|a| retention.keeps_deleted(a.4, time))
+            .collect();
+        for (j, h) in self.state.order.iter().enumerate() {
+            if !self.before(j) || !self.counts(j) {
+                continue;
+            }
+            let k = &self.log.known[h];
+            let Some(Act::Again { log, of }) = k.acts.last() else {
+                continue;
+            };
+            let at = k.entry.header.time;
+            if !retention.keeps_deleted(at, time) {
+                continue;
+            }
+            let others = k.acts.len() - 1;
+            for (i, old) in of.iter().enumerate() {
+                let new = (others > 0).then_some(Id {
+                    entry: *h,
+                    index: i as u32,
+                });
+                again.push((k.entry.header.author, *old, new, *log, at));
+            }
+        }
+        again.sort();
+        again.dedup();
         let unlinked: Vec<(Id, u64)> = self
             .unlinked()
             .into_iter()
@@ -909,7 +939,7 @@ impl View<'_> {
                     && kept.contains(&w.dir)
                     && epochs.contains(&w.epoch)
             })
-            .map(|(_, id, w)| (*id, w.clone()))
+            .map(|(_, id, w)| (*id, w.as_written()))
             .collect();
         wraps.sort_by(|a, b| {
             (a.0, &a.1.epoch, a.1.dir, &a.1.sealed.0).cmp(&(
@@ -970,6 +1000,7 @@ impl View<'_> {
             outside,
             moved,
             moves,
+            again,
             unlinked,
             grants,
             groups,
@@ -1581,7 +1612,19 @@ impl View<'_> {
             return Err(Error::invalid("an entry with no acts".into()));
         }
         self.check_at_same_time(acts)?;
-        for act in acts {
+        // A dir that an earlier `Create` of this entry makes.
+        let made_before = |dir: Id, index: usize| {
+            dir.is_this_entry()
+                && (dir.index as usize) < index
+                && matches!(
+                    acts.get(dir.index as usize),
+                    Some(Act::Create {
+                        kind: FileKind::Dir,
+                        ..
+                    })
+                )
+        };
+        for (index, act) in acts.iter().enumerate() {
             match act {
                 Act::Genesis { .. } => {
                     if !genesis || acts.len() != 1 {
@@ -1646,13 +1689,25 @@ impl View<'_> {
                     if !good_name(name) {
                         return Err(Error::invalid(format!("{name:?} is not a good name")));
                     }
-                    if !self.is_dir(*dir) {
+                    // The dir it goes in, or the dir that the first new dir
+                    // of this entry above it goes in.
+                    let mut outer = *dir;
+                    while made_before(outer, index) {
+                        match &acts[outer.index as usize] {
+                            Act::Create { dir, .. } => outer = *dir,
+                            _ => break,
+                        }
+                    }
+                    if !made_before(*dir, index) && !self.is_dir(*dir) {
                         return Err(Error::invalid(format!("{dir} is not a dir of this log")));
                     }
                     if *kind == FileKind::Dir && *content != Content::empty() {
                         return Err(Error::invalid("a dir with content".into()));
                     }
-                    need(Permission::FilesCreate, &self.target(&Resource::Node(*dir)))?;
+                    need(
+                        Permission::FilesCreate,
+                        &self.target(&Resource::Node(outer)),
+                    )?;
                     // The key of a new file or dir: this act makes it.
                     if let Some(w) = key
                         && (w.to != For::New(author)

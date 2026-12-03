@@ -351,7 +351,12 @@ impl Log {
     /// `Again` act that writes the act `old` again (not an `Again` alone).
     pub fn again_in_effect(&self, author: PublicKey, old: Id) -> bool {
         let view = self.now();
-        self.state.order.iter().enumerate().any(|(i, h)| {
+        let kept = self
+            .state
+            .base_again
+            .iter()
+            .any(|a| a.0 == author && a.1 == old && a.2.is_some());
+        kept || self.state.order.iter().enumerate().any(|(i, h)| {
             let k = &self.known[h];
             k.entry.header.author == author
                 && k.acts.len() > 1
@@ -396,7 +401,16 @@ impl Log {
     /// `author` in this log say, with the IDs they have now. An ID written
     /// again in this log maps to its new ID; others map to `None`.
     pub fn written_again(&self, author: PublicKey) -> BTreeMap<Id, Option<Id>> {
-        let mut out = BTreeMap::new();
+        let mut out: BTreeMap<Id, Option<Id>> = BTreeMap::new();
+        // Marks from before the base, which a checkpoint keeps.
+        for (who, old, new, _, _) in &self.state.base_again {
+            if *who == author {
+                let slot = out.entry(*old).or_insert(None);
+                if slot.is_none() {
+                    *slot = *new;
+                }
+            }
+        }
         for (h, k) in &self.known {
             if k.entry.header.author != author {
                 continue;

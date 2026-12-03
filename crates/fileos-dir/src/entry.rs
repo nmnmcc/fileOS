@@ -25,6 +25,37 @@ pub struct Id {
     pub index: u32,
 }
 
+impl Id {
+    /// In a `Create`, and in the wrap of its key: the act `index` of the
+    /// same entry, whose hash is not known before it is signed. Only a dir
+    /// that an earlier `Create` of the entry makes may be named so.
+    pub const fn this_entry(index: u32) -> Self {
+        Self {
+            entry: Hash([0; 32]),
+            index,
+        }
+    }
+
+    /// Says if this names an act of the same entry (see
+    /// [`this_entry`](Self::this_entry)).
+    pub fn is_this_entry(&self) -> bool {
+        self.entry == Hash([0; 32])
+    }
+
+    /// This ID, with an act of the same entry named as an act of `entry`.
+    #[must_use]
+    pub fn in_entry(self, entry: Hash) -> Self {
+        if self.is_this_entry() {
+            Self {
+                entry,
+                index: self.index,
+            }
+        } else {
+            self
+        }
+    }
+}
+
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.entry, self.index)
