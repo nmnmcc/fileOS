@@ -147,19 +147,51 @@ every outside service, has its own origin: `<app>.<family>.<app domain>`.
   requests over a WebRTC data channel to the authority at home, and gives
   the answers to the browser.
 
-### What does not work with nothing on the device
+### fileos.app carries everything
 
-- **Native apps of outside services** (the phone apps of Immich, Bitwarden
-  and Jellyfin) need an HTTP address they can reach straight. They work
-  only when the authority can be reached straight (order 2), or on a
-  device with fileOS on it (at the address of the reverse proxy on that
-  device).
-- **Backing up photos from a phone in the background.** A web page cannot
-  run in the background. When fileos.app is open, it can upload, and photos
-  can be shared to it from the photo app. A backup in the background needs
-  something on the phone.
-- **WebSocket.** A Service Worker does not see WebSocket connections.
-  Outside services that use WebSocket for live updates need another way.
+Every part of fileOS, with the full web pages of outside services, is used
+in fileos.app. **There is no VPN, and no phone app to get.** The reasons are
+the rights a phone asks for, and what it is like to use:
+
+- A VPN needs a system right, with a warning that the app can see all your
+  traffic. A phone runs only one VPN at a time, and many people already use
+  one. It runs all the time and uses power. In mainland China, app stores
+  do not let VPN apps in.
+- Getting an app is a wall in itself: find it, put it on, update it, give
+  it rights. A browser asks for no rights, and any device can open a link.
+
+The way to do it comes from
+[Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) and the
+project after it, [Scramjet](https://github.com/MercuryWorkshop/scramjet):
+a web proxy made with a Service Worker, which runs a whole website inside
+the proxy.
+
+- **Every service has its own origin** (see the part before this), so
+  relative addresses work as they are, and less has to be rewritten than in
+  Ultraviolet.
+- **The Service Worker takes every request and every page change** and
+  sends it over a WebRTC data channel to the authority at home. The
+  authority sends it on to the fileOS app or outside service.
+- **A script put into every page takes care of what the Service Worker
+  does not see:** WebSocket, fixed addresses (such as
+  `http://192.168.1.5:2283` on the home network), cookies (an answer made
+  by a Service Worker cannot set cookies, so the proxy keeps them),
+  `location`, `postMessage` and workers. The client script of Ultraviolet
+  is in parts for these same things.
+- **The line lives in a page of fileos.app.** RTCPeerConnection cannot be
+  used in a Service Worker or a worker, so a page of fileos.app (or a
+  hidden iframe) keeps the WebRTC line, and the Service Worker uses it
+  through a `MessagePort`. The transport of Ultraviolet (bare-mux) can be
+  changed; ours is this data channel.
+- **The cost:** rewriting never works for every website. We keep tests for
+  the outside services people use most (the web pages of Immich, Jellyfin,
+  Vaultwarden, Home Assistant and others). Ultraviolet is no longer kept
+  up, and its license is AGPL-3.0; check licenses before using its code.
+- **What a web page still cannot do:** run in the background, for example
+  to back up photos from a phone (when fileos.app is open it can upload,
+  and photos can be shared to it from the photo app). Notifications work
+  with Web Push, also on iOS 16.4 and later for pages added to the home
+  screen.
 
 ### WebRTC first
 
@@ -207,7 +239,7 @@ through, and never changes the routes or DNS of the system.
 | What it is  | A WebAssembly component in a sandbox              | An HTTP service people run themselves, such as `http://127.0.0.1:2283`                                                                                 |
 | Access      | Its origin, through WebRTC to the authority       | The same, and the authority sends the request on to it                                                                                                 |
 | Sign-in     | The kernel signs in for it; it gets `FileOS-User` | With OIDC: fileOS is its OpenID provider. With no OIDC: the authority asks for a sign-in first, then says who it is in a request header (forward auth) |
-| Native apps | Not needed                                        | Its own API paths must be let through, and the service checks its own tokens                                                                           |
+| Native apps | Not needed                                        | Not needed: its web pages run in fileos.app. On the home network, or when the authority can be reached straight, its native apps also work             |
 | Files       | fileOS files                                      | Later: give it a fileOS dir as a normal folder                                                                                                         |
 
 This needs:
@@ -309,8 +341,10 @@ stolen disk.
 6. **Build time and crypto:** measure what str0m and sctp-proto cost with
    `budget`, and decide if DTLS with RustCrypto is right (today the rule is
    that TLS is rustls with ring).
-7. **Service Workers with WebRTC.** WebRTC cannot be used in a Service
-   Worker, so requests go through the page.
+7. **The web proxy:** the Service Worker sends requests through the
+   WebRTC line in a page; the script in pages takes WebSocket, cookies and
+   fixed addresses; the web pages of outside services people use most work
+   in the proxy.
 8. **How fast WebAssembly is on home hardware**, for example to make small
    pictures.
 
@@ -335,12 +369,11 @@ stolen disk.
    come first, at the same time as step 2.
 4. **Accounts:** the admin, invites, passkeys, devices and sessions,
    groups, home dirs, quotas.
-5. **fileos.app:** the client in the browser.
+5. **fileos.app:** the client in the browser, and the web proxy after
+   Ultraviolet.
 6. **Services:** the front door for outside services, standard OIDC,
    forward auth.
 7. **Running it:** packages and system services, updates by themselves,
    backups and checks, warnings, export.
 8. **Files where people use them:** WebDAV (mounting and sync), then
    CalDAV/CardDAV and Bitwarden.
-9. **An optional phone app:** a reverse proxy on the phone (not a VPN),
-   for native apps of outside services and photo backup in the background.

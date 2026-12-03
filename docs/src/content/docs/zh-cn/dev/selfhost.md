@@ -84,11 +84,21 @@ fileos.app 是项目的一个静态网页（PWA）。里面是一个在浏览器
 - **登录和 passkey 留在 fileos.app 上**（passkey 的 RP ID 是 fileos.app）。如果 App 在 fileos.app 的子域名下，任何 App 的页面都能以 fileos.app 的名义请求 passkey 签名，所以要用两个域名。权威还会检查每次 passkey 签名中的 origin，只接受 fileos.app 自己的。
 - App 的页面由它 origin 上的 Service Worker 提供：它把请求经 WebRTC 数据通道送到家里的权威，再把回应交给浏览器。
 
-### 不装东西做不到的
+### fileos.app 承载一切
 
-- **外部服务的原生客户端**（Immich、Bitwarden、Jellyfin 的手机 App）需要一个能直接访问的 HTTP 地址。只有权威能被直接访问（顺序 2）时，或者在装了 fileOS 的设备上（用本机的反向代理地址）时，它们才能用。
-- **手机在后台自动备份照片。** 网页不能在后台运行。打开 fileos.app 时可以上传，也可以从相册“分享”给它；在后台自动备份需要装东西。
-- **WebSocket。** Service Worker 截不到 WebSocket，用 WebSocket 做实时更新的外部服务需要另外处理。
+fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos.app 里用。**不做 VPN，也不要求装手机 App**，原因是手机的权限和使用体验：
+
+- VPN 要系统权限，弹出“这个 App 能看到你的所有流量”的提示；手机同时只能开一个 VPN，而很多人已经在用一个；它一直在后台，耗电。在中国大陆，应用商店不能上架 VPN 类的 App。
+- 装 App 本身就是门槛：要找、要装、要更新、要给权限。浏览器里什么权限都不要，任何设备打开一个链接就能用。
+
+做法参考 [Ultraviolet](https://github.com/titaniumnetwork-dev/ultraviolet) 和它的后继 [Scramjet](https://github.com/MercuryWorkshop/scramjet)：用 Service Worker 做的网页代理，能让一个完整的网站在代理里运行。
+
+- **每个服务在自己的 origin 上**（见上一节），所以相对地址天然可用，需要改写的比 Ultraviolet 少。
+- **Service Worker 截下页面的每个请求和每次跳转**，经 WebRTC 数据通道送到家里的权威，再由权威转给 fileOS App 或外部服务。
+- **注入页面的脚本接管 Service Worker 看不到的东西：** WebSocket、写死的地址（比如指向家里局域网的 `http://192.168.1.5:2283`）、Cookie（Service Worker 生成的回应不能设置 Cookie，所以在代理里模拟）、`location`、`postMessage` 和 Worker。Ultraviolet 的客户端脚本正是按这些分块的。
+- **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。Ultraviolet 的传输层（bare-mux）可以替换，我们的传输就是这条数据通道。
+- **代价：** 改写不可能对所有网站都对。我们为常用的外部服务（Immich、Jellyfin、Vaultwarden 的网页、Home Assistant 等）维护兼容性测试。Ultraviolet 已经不再维护；它的许可证是 AGPL-3.0，用它的代码之前要核对许可证。
+- **网页仍做不到的：** 在后台运行，比如手机在后台自动备份照片（打开 fileos.app 时可以上传，也可以从相册“分享”给它）。通知可以用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
 
 ### WebRTC first
 
@@ -121,7 +131,7 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 | 是什么     | 沙箱里的 WebAssembly 组件          | 用户自己运行的 HTTP 服务，比如 `http://127.0.0.1:2283`                                                    |
 | 访问       | 它的 origin，经 WebRTC 到权威      | 同上，再由权威转给它                                                                                      |
 | 登录       | 内核替它登录，它收到 `FileOS-User` | 支持 OIDC 的：fileOS 做它的 OpenID 提供方。不支持的：权威先要求登录，再用请求头告诉它是谁（forward auth） |
-| 原生客户端 | 不需要                             | 它自己的 API 路径要能放行，由服务自己检查令牌                                                             |
+| 原生客户端 | 不需要                             | 不需要：它的网页在 fileos.app 中运行；在家里的局域网，或权威能被直接访问时，它的原生客户端也能用          |
 | 文件       | fileOS 的文件                      | 以后：把 fileOS 的目录作为普通文件夹交给它                                                                |
 
 这要求：
@@ -173,7 +183,7 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 4. **str0m 的健壮性。** litep2p 遇到过 str0m 收到超大 UDP 包时 panic 的问题。我们要有自己的 fuzz 和模拟测试，并跟进上游。
 5. **在中国大陆实测：** fileos.app 以及会合、信令、STUN 服务能稳定访问（包括第一次打开网页时；Google 的 STUN 在国内不能用），在手机网络和家宽上用 IPv4 和 IPv6 测打洞的成功率。
 6. **编译时间和加密库：** 用 `budget` 测量 str0m 和 sctp-proto 的代价；决定 DTLS 用 RustCrypto 是否可以（现在的规则是 TLS 用 rustls 加 ring）。
-7. **Service Worker 加 WebRTC。** Service Worker 里不能用 WebRTC，请求要经过页面转发。
+7. **网页代理：** Service Worker 经页面上的 WebRTC 连接转发请求；注入的脚本接管 WebSocket、Cookie 和写死的地址；常用外部服务的网页在代理中能否正常工作。
 8. **WebAssembly 在家用硬件上的速度**，比如生成缩略图。
 
 ## 尚未决定
@@ -189,8 +199,7 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 2. **数据层改为权威模型：** 替换因果图和 #56 的拆分。其他一切都建立在它之上。
 3. **网络改为 WebRTC first：** 在 str0m 上的连接、信令、STUN、TURN 和 mDNS，替换 `fileos-net` 和 libp2p。上面的验证 1 到 6 先做，和第 2 步同时进行。
 4. **账号：** 管理员、邀请、passkey、设备与会话、组、家目录、配额。
-5. **fileos.app：** 浏览器中的客户端。
+5. **fileos.app：** 浏览器中的客户端，以及参考 Ultraviolet 的网页代理。
 6. **服务：** 外部服务的前门、标准的 OIDC、forward auth。
 7. **运维：** 安装和系统服务、自动升级、备份与验证、告警、导出。
 8. **文件在人用的地方：** WebDAV（挂载和同步），然后是 CalDAV/CardDAV 和 Bitwarden。
-9. **可选的手机 App：** 手机上的本机反向代理（不是 VPN），给外部服务的原生客户端和后台照片备份用。
