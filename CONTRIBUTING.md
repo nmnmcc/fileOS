@@ -56,6 +56,8 @@ An ordinary laptop should be enough to contribute. Most of Rust's compile time d
 
 The budgets are for a laptop with 4 cores and 8 GB of RAM. We will change the budgets as the code gets bigger.
 
+`budget` builds the crates in `default-members` in the root `Cargo.toml`. That is a list of names, so a new crate is not in the budget until a pull request puts it in the list. `check` still tests every crate.
+
 ### Dependency policy
 
 1. **We review every new external dependency.** Say in the PR why it is needed and how much time it adds to the clean build (compare `cargo build --timings` before and after). Judge it by build time, binary size and what it brings with it (a second cryptography library or HTTP stack, a banned crate, heavy procedural macros, build scripts, C or C++). Do not judge it by its number of crates: a library in many small crates can cost less than one large crate.
@@ -121,6 +123,8 @@ The documentation site is in `docs/`. It is built with [Astro Starlight](https:/
 The site uses <https://docs.fileos.app/> for canonical URLs, `hreflang` links and the sitemap. Set `DOCS_SITE_URL` when you build for another address. The page at `/` only sends you to a language; it is not indexed and is not in the sitemap.
 
 Dependencies only go down. `fileos-core` depends on no other fileOS crate. Apps depend only on `fileos-app`. `fileos` stays thin, so that it rebuilds in seconds.
+
+In `fileos`, each command group has its own file in `src/cli/`. In `fileos-gateway`, each area of the kernel API has its own file in `src/kernel/`, and requests for apps are in `src/app.rs`. A new command or request changes only the file of its group or area.
 
 ## The command line
 

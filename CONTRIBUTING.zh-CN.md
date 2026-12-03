@@ -56,6 +56,8 @@ direnv allow
 
 参考机器是一台 4 核、8GB 内存的笔记本。预算会随代码增长重新校准。
 
+`budget` 编译根目录 `Cargo.toml` 中 `default-members` 列出的 crate。这是一个名字列表，所以新 crate 要等某个 PR 把它加进列表后才计入预算。`check` 仍然测试所有 crate。
+
 ### 依赖政策
 
 1. **每个新增的外部依赖都要评审。** 在 PR 中说明为什么需要它，以及它让全新编译多花了多少时间（对比前后的 `cargo build --timings`）。评判一个依赖，看的是构建时间、二进制体积和它带进来了什么（第二套加密库或 HTTP 栈、被禁用的 crate、沉重的过程宏、构建脚本、C 或 C++），而不是 crate 数量：拆分成小 crate 的库，代价可能比一个大 crate 更小。
@@ -118,6 +120,8 @@ wit/
 站点使用 <https://docs.fileos.app/> 生成规范网址、`hreflang` 链接和站点地图。如果要为其他地址构建站点，请设置 `DOCS_SITE_URL`。根路径 `/` 仅用于语言跳转，不参与搜索索引，也不列入站点地图。
 
 依赖只能向下。`fileos-core` 不依赖任何其他 fileOS crate。App 只依赖 `fileos-app`。`fileos` 保持精简，以便几秒内重新编译。
+
+在 `fileos` 中，每个命令组在 `src/cli/` 下有自己的文件。在 `fileos-gateway` 中，内核 API 的每个部分在 `src/kernel/` 下有自己的文件，发给 App 的请求在 `src/app.rs` 中。新增命令或请求时，只改动它所属的组或部分的文件。
 
 ## 命令行
 
