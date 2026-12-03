@@ -207,6 +207,17 @@ struct Giv {
     given: Given,
 }
 
+/// A cache of `Summary::made_here` for each checkpoint. It is not part of
+/// what the state is, so it is not shown.
+#[derive(Clone, Default)]
+struct Made(std::cell::RefCell<BTreeMap<usize, std::sync::Arc<BTreeSet<Id>>>>);
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Made")
+    }
+}
+
 /// The state worked out from the base and the entries.
 #[derive(Clone, Debug, Default)]
 struct State {
@@ -231,6 +242,10 @@ struct State {
     base_moves: Vec<(Id, Hash, Id, Id, u64)>,
     /// From the base: the `Again` marks (see `Summary::again`).
     base_again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
+    /// For each checkpoint (by place): the files and dirs made here that
+    /// its summary keeps (see `Summary::made_here`). Worked out when first
+    /// needed; what comes after a checkpoint does not change it.
+    made: Made,
     links: Vec<Lnk>,
     /// Places in `links`, by child.
     by_child: BTreeMap<Id, Vec<usize>>,

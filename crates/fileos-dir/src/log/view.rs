@@ -741,7 +741,8 @@ impl View<'_> {
     /// The state at this point, as a checkpoint made at `time` with
     /// `retention` signs it. Files and dirs that went to the trash longer
     /// ago than the retention keeps deleted files are left out.
-    pub(super) fn summary(&self, time: u64, retention: &Retention) -> Summary {
+    /// The files and dirs that a summary at `time` with `retention` keeps.
+    fn kept_ids(&self, time: u64, retention: &Retention) -> BTreeSet<Id> {
         let trash = self.trash_times();
         let kept: BTreeSet<Id> = self
             .state
@@ -769,6 +770,111 @@ impl View<'_> {
                 }
             }
         }
+        kept
+    }
+
+    /// The newest checkpoint that counts in the past of the entry at `x`
+    /// (or of all, for `None`): one that no other such checkpoint has in
+    /// its past, the one with the highest hash of those.
+    fn last_checkpoint(&self, x: Option<usize>) -> Option<usize> {
+        let n = self.state.order.len();
+        let found: Vec<usize> = (0..n)
+            .filter(|&c| {
+                x.is_none_or(|x| x != c && self.state.past[x].has(c))
+                    && self.valid.get(c).copied().unwrap_or(false)
+                    && self.log.is_checkpoint(self.state, c)
+            })
+            .collect();
+        found
+            .iter()
+            .copied()
+            .filter(|&c| !found.iter().any(|&d| d != c && self.state.past[d].has(c)))
+            .max_by_key(|&c| self.state.order[c])
+    }
+
+    /// The files and dirs that a `Create` of this log made, at an entry
+    /// that is not stale, that has `after` in its past, and (with
+    /// `within`) is in the past of the entry at `within`.
+    fn creates_after(&self, after: Option<usize>, within: Option<usize>) -> BTreeSet<Id> {
+        let state = self.state;
+        state
+            .kinds
+            .iter()
+            .filter(|(id, records)| {
+                records.iter().any(|(at, _)| {
+                    *at != BASE
+                        && state.order.get(*at) == Some(&id.entry)
+                        && !state.stale.get(*at).copied().unwrap_or(false)
+                        && after.is_none_or(|p| state.past[*at].has(p))
+                        && within.is_none_or(|w| w != *at && state.past[w].has(*at))
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// What the summary of the checkpoint at `c` says was made here (see
+    /// `Summary::made_here`).
+    fn made_at(&self, c: usize) -> std::sync::Arc<BTreeSet<Id>> {
+        if let Some(set) = self.state.made.0.borrow().get(&c) {
+            return std::sync::Arc::clone(set);
+        }
+        let base = self
+            .log
+            .base
+            .as_ref()
+            .filter(|b| b.snapshot.checkpoint.hash() == self.state.order[c]);
+        let set: BTreeSet<Id> = if let Some(b) = base {
+            b.snapshot.summary.made_here.iter().copied().collect()
+        } else {
+            let k = &self.log.known[&self.state.order[c]];
+            let [Act::Checkpoint { retention, .. }] = k.acts.as_slice() else {
+                return std::sync::Arc::new(BTreeSet::new());
+            };
+            let at = View {
+                log: self.log,
+                state: self.state,
+                at: Some(c),
+                valid: self.valid,
+                causal: self.causal,
+                known_tree: None,
+                tree: std::cell::OnceCell::new(),
+                chain: std::cell::RefCell::new(Vec::new()),
+                away: std::cell::OnceCell::new(),
+            };
+            at.made_kept(&at.kept_ids(k.entry.header.time, retention))
+        };
+        let set = std::sync::Arc::new(set);
+        self.state
+            .made
+            .0
+            .borrow_mut()
+            .insert(c, std::sync::Arc::clone(&set));
+        set
+    }
+
+    /// Of `kept`, those made here: made here by the newest checkpoint
+    /// before, or by a `Create` after it.
+    fn made_kept(&self, kept: &BTreeSet<Id>) -> BTreeSet<Id> {
+        // The checkpoint of the base: as its summary says.
+        if let Some(c) = self.at
+            && let Some(b) = self.log.base.as_ref()
+            && b.snapshot.checkpoint.hash() == self.state.order[c]
+        {
+            return b.snapshot.summary.made_here.iter().copied().collect();
+        }
+        let prev = self.last_checkpoint(self.at);
+        let before = prev.map(|p| self.made_at(p));
+        let since = self.creates_after(prev, self.at);
+        kept.iter()
+            .copied()
+            .filter(|id| since.contains(id) || before.as_ref().is_some_and(|b| b.contains(id)))
+            .collect()
+    }
+
+    pub(super) fn summary(&self, time: u64, retention: &Retention) -> Summary {
+        let kept = self.kept_ids(time, retention);
+        let made_here: Vec<Id> = self.made_kept(&kept).into_iter().collect();
         let files: Vec<(Id, FileKind, Vec<Version>)> = kept
             .iter()
             .filter_map(|id| {
@@ -1001,6 +1107,7 @@ impl View<'_> {
             moved,
             moves,
             again,
+            made_here,
             unlinked,
             grants,
             groups,
@@ -1175,12 +1282,26 @@ impl View<'_> {
                 )));
             }
         }
-        // An ID that an entry of this log made belongs to the act there:
-        // an adopt of an ID has no effect when a file or dir of the state
-        // (one that an act of this log made, or that the base keeps, live
-        // or in the trash) has an ID from the same entry. It depends only
-        // on the state, whatever order the entries came in, unless a move
-        // took the ID out of this log (it comes back).
+        // An ID that a `Create` of this log made belongs to it: an adopt of
+        // an ID has no effect when a file or dir made here has an ID from
+        // the same entry. Which ones count is what the summaries say (the
+        // ones made here that every checkpoint since kept), and every
+        // `Create` after the newest checkpoint before this entry, also at
+        // the same time as it. So it is the same on every node with the
+        // same entries, however each was compacted, and in any order. An
+        // ID that a move took out of this log comes back.
+        let adopts = state.adopts.iter().any(|(at, ..)| *at == i);
+        let last = if adopts {
+            self.last_checkpoint(Some(i))
+        } else {
+            None
+        };
+        let before = last.map(|c| self.made_at(c));
+        let since = if adopts {
+            self.creates_after(last, None)
+        } else {
+            BTreeSet::new()
+        };
         let made_here = |x: Id| {
             let from = Id {
                 entry: x.entry,
@@ -1190,11 +1311,10 @@ impl View<'_> {
                 entry: x.entry,
                 index: u32::MAX,
             };
-            state.kinds.range(from..=to).any(|(id, records)| {
-                records
-                    .iter()
-                    .any(|(at, _)| *at == BASE || state.order.get(*at) == Some(&id.entry))
-            })
+            since.range(from..=to).next().is_some()
+                || before
+                    .as_ref()
+                    .is_some_and(|b| b.range(from..=to).next().is_some())
         };
         for (_, _, ids) in state.adopts.iter().filter(|(at, ..)| *at == i) {
             if let Some(id) = ids

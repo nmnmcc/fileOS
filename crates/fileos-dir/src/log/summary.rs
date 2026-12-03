@@ -35,6 +35,10 @@ pub struct Summary {
     /// a checkpoint: (the author, an act it names, the act that writes it
     /// again, when there is one, the log of the mark, the time).
     pub again: Vec<(PublicKey, Id, Option<Id>, Hash, u64)>,
+    /// The files and dirs in `files` that a `Create` of this log made
+    /// (not brought by an `Adopt`), and that every checkpoint since kept.
+    /// An adopt of an ID from the same entry as one of them has no effect.
+    pub made_here: Vec<Id>,
     /// For each file and dir that was taken out of a dir, the time of the
     /// latest entry that did it: when it is in the trash, it went there
     /// then.

@@ -1762,11 +1762,39 @@ fn a_dir_whose_move_loses_to_a_false_adopt_is_copied_with_what_is_in_it() {
     panic!("Eve's adopt never came first");
 }
 
-/// Two nodes with the same entries, compacted at different checkpoints,
-/// agree on an adopt of the ID of a file that was deleted and dropped:
-/// the rule depends only on the state.
-#[test]
-fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
+/// The same entries on four nodes: one with all of them, one compacted at
+/// the newest checkpoint, one compacted at each, and one started from the
+/// snapshot. `first` is the log just after the first checkpoint.
+fn four_nodes(first: &Log, full: &Log) -> Vec<Log> {
+    let mut once = full.clone();
+    assert!(once.compact());
+    let mut twice = first.clone();
+    assert!(twice.compact());
+    twice.insert(full.entries()).unwrap();
+    assert!(twice.compact());
+    let mut snap = Log::from_snapshot(once.base().unwrap().clone()).unwrap();
+    snap.insert(once.entries()).unwrap();
+    vec![full.clone(), once, twice, snap]
+}
+
+/// Puts `entry` on each node, and checks that they agree on it, and on
+/// where `id` is.
+fn all_agree(nodes: &mut [Log], entry: &fileos_dir::Entry, id: Id) -> bool {
+    for n in nodes.iter_mut() {
+        let _ = n.insert(vec![entry.clone()]);
+        assert!(n.matches_full_work_out());
+    }
+    let first = &nodes[0];
+    for n in nodes.iter() {
+        assert_eq!(n.digest(), first.digest());
+        assert_eq!(n.linked_in(id), first.linked_in(id));
+        assert_eq!(n.file(id).is_some(), first.file(id).is_some());
+    }
+    first.file(id).is_some()
+}
+
+/// A log of Ming, in which Eve may write: (Ming's key, Eve's key, the log).
+fn ming_and_eve() -> (SecretKey, SecretKey, Log) {
     let (owner, ming) = person(1);
     let (eve, eve_who) = person(5);
     let (mut log, _) = Log::create(ming, &owner, 1, 1);
@@ -1782,19 +1810,29 @@ fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
         }],
     )
     .unwrap();
-    let made = log
-        .write(
-            &owner,
-            3,
-            vec![Act::Create {
-                kind: FileKind::File,
-                dir: top,
-                name: "f".into(),
-                content: Content::of(b"f"),
-                key: None,
-            }],
-        )
-        .unwrap();
+    (owner, eve, log)
+}
+
+/// An adopt by `by` of the file `id` from another log into `dir`.
+fn adopt_by(log: &Log, by: &SecretKey, time: u64, id: Id, dir: Id) -> fileos_dir::Entry {
+    let mut acts = false_adopt_of(id, dir);
+    if let Act::Adopt { from, moved, .. } = &mut acts[0] {
+        *from = Hash::of(b"another log");
+        *moved = Id {
+            entry: Hash::of(b"a move"),
+            index: time as u32,
+        };
+    }
+    log.clone().write(by, time, acts).unwrap()
+}
+
+/// A file made, deleted and dropped at a checkpoint: an adopt of its ID
+/// is taken alike on every node, however each was compacted.
+#[test]
+fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
+    let (owner, eve, mut log) = ming_and_eve();
+    let top = log.top();
+    let made = log.write(&owner, 3, vec![create_in(top, "f")]).unwrap();
     let f = Id {
         entry: made.hash(),
         index: 0,
@@ -1805,28 +1843,85 @@ fn nodes_compacted_at_different_times_agree_on_an_adopt_of_an_old_id() {
         deleted_days: 0,
         ..Retention::default()
     };
-    let mut once = log.clone();
-    let mut twice = log.clone();
-    twice.checkpoint(&owner, 5, drop).unwrap();
-    assert!(twice.compact());
-    once.insert(twice.entries()).unwrap();
-    once.write(&owner, 6, vec![create_in(top, "g")]).unwrap();
-    twice.insert(once.entries()).unwrap();
-    let c2 = once.checkpoint(&owner, 7, drop).unwrap();
-    twice.insert(vec![c2]).unwrap();
-    assert!(once.compact());
-    assert!(twice.compact());
-    assert_eq!(once.digest(), twice.digest());
-    let mut acts = false_adopt_of(f, top);
-    if let Act::Adopt { from, .. } = &mut acts[0] {
+    log.checkpoint(&owner, 5, drop).unwrap();
+    let first = log.clone();
+    log.write(&owner, 6, vec![create_in(top, "g")]).unwrap();
+    log.checkpoint(&owner, 7, drop).unwrap();
+    let mut nodes = four_nodes(&first, &log);
+    let fake = adopt_by(&nodes[1], &eve, 8, f, top);
+    // Every node that was compacted takes it alike: nothing there names
+    // the old file now. A node that was never compacted still has the old
+    // file in its trash (as for every act about a dropped file), so it
+    // refuses it.
+    let mut full = nodes.remove(0);
+    assert!(all_agree(&mut nodes, &fake, f));
+    full.insert(vec![fake.clone()]).unwrap();
+    assert!(full.rejected().contains_key(&fake.hash()));
+}
+
+/// A file of another log came in by an adopt; a second file made in the
+/// same entry there comes in later, on every node alike.
+#[test]
+fn a_second_file_of_one_entry_of_another_log_comes_in_on_every_node() {
+    let (owner, _, mut log) = ming_and_eve();
+    let top = log.top();
+    let there = Hash::of(b"an entry of another log");
+    let a = Id {
+        entry: there,
+        index: 0,
+    };
+    let b = Id {
+        entry: there,
+        index: 1,
+    };
+    let e = adopt_by(&log, &owner, 3, a, top);
+    log.insert(vec![e]).unwrap();
+    assert!(log.file(a).is_some());
+    log.checkpoint(&owner, 4, Retention::default()).unwrap();
+    let first = log.clone();
+    log.write(&owner, 5, vec![create_in(top, "g")]).unwrap();
+    log.checkpoint(&owner, 6, Retention::default()).unwrap();
+    let mut nodes = four_nodes(&first, &log);
+    let mut acts = false_adopt_of(b, top);
+    if let Act::Adopt { from, nodes: n, .. } = &mut acts[0] {
         *from = Hash::of(b"another log");
+        n[0].heads[0].name = "b".into();
     }
-    let fake = once.clone().write(&eve, 8, acts).unwrap();
-    once.insert(vec![fake.clone()]).unwrap();
-    twice.insert(vec![fake]).unwrap();
-    assert_eq!(once.digest(), twice.digest());
-    // Nothing here names the old file any more: the adopt is taken alike.
-    assert!(once.file(f).is_some());
+    let second = log.clone().write(&owner, 7, acts).unwrap();
+    assert!(all_agree(&mut nodes, &second, b), "it comes in");
+}
+
+/// Ming's copy (a `Create`) after the checkpoints, and Eve's adopt of its
+/// ID that leaves it out of its past: every node keeps the copy Ming's.
+#[test]
+fn every_node_keeps_a_copy_its_makers_however_compacted() {
+    let (owner, eve, mut log) = ming_and_eve();
+    let top = log.top();
+    log.checkpoint(&owner, 3, Retention::default()).unwrap();
+    let first = log.clone();
+    log.write(&owner, 4, vec![create_in(top, "g")]).unwrap();
+    log.checkpoint(&owner, 5, Retention::default()).unwrap();
+    let before = log.clone();
+    let copy = log.write(&owner, 6, vec![create_in(top, "f")]).unwrap();
+    let id = Id {
+        entry: copy.hash(),
+        index: 0,
+    };
+    let fake = adopt_by(&before, &eve, 7, id, top);
+    // On each kind of node, Eve's first, or Ming's first.
+    let mut nodes = four_nodes(&first, &before);
+    for n in &mut nodes {
+        let _ = n.insert(vec![fake.clone()]);
+    }
+    nodes.extend(four_nodes(&first, &before));
+    assert!(all_agree(&mut nodes, &copy, id));
+    for n in nodes.iter_mut().skip(4) {
+        let _ = n.insert(vec![fake.clone()]);
+    }
+    assert!(all_agree(&mut nodes, &fake, id));
+    for n in &nodes {
+        assert_eq!(n.file(id).unwrap().versions[0].author, owner.public());
+    }
 }
 
 fn create_in(dir: Id, name: &str) -> Act {
@@ -2034,42 +2129,60 @@ fn an_act_of_its_own_entry_may_be_named_only_as_the_dir_of_a_create() {
     for acts in [
         adopt,
         squat,
-        vec![create_in(top, "a"), Act::Link {
-            dir: top,
-            child: p,
-            log: None,
-            place: false,
-            key: None,
-        }],
+        vec![
+            create_in(top, "a"),
+            Act::Link {
+                dir: top,
+                child: p,
+                log: None,
+                place: false,
+                key: None,
+            },
+        ],
         vec![create_in(top, "a"), Act::Unlink { dir: top, child: p }],
-        vec![create_in(top, "a"), Act::Change {
-            file: p,
-            parents: vec![p],
-            name: "b".into(),
-            content: Content::of(b"b"),
-            key: None,
-        }],
-        vec![create_in(top, "a"), Act::Moved {
-            node: p,
-            to: Hash::of(b"another log"),
-            genesis: None,
-        }],
-        vec![Act::Group { owner: ming }, Act::Give {
-            to: Principal::Group(p),
-            effect: Effect::Allow,
-            permissions: READ.to_vec(),
-            on: Resource::Node(top),
-        }],
-        vec![create_in(top, "a"), Act::Give {
-            to: ming,
-            effect: Effect::Allow,
-            permissions: READ.to_vec(),
-            on: Resource::Node(p),
-        }],
+        vec![
+            create_in(top, "a"),
+            Act::Change {
+                file: p,
+                parents: vec![p],
+                name: "b".into(),
+                content: Content::of(b"b"),
+                key: None,
+            },
+        ],
+        vec![
+            create_in(top, "a"),
+            Act::Moved {
+                node: p,
+                to: Hash::of(b"another log"),
+                genesis: None,
+            },
+        ],
+        vec![
+            Act::Group { owner: ming },
+            Act::Give {
+                to: Principal::Group(p),
+                effect: Effect::Allow,
+                permissions: READ.to_vec(),
+                on: Resource::Node(top),
+            },
+        ],
+        vec![
+            create_in(top, "a"),
+            Act::Give {
+                to: ming,
+                effect: Effect::Allow,
+                permissions: READ.to_vec(),
+                on: Resource::Node(p),
+            },
+        ],
         vec![Act::Group { owner: ming }, Act::Take { grant: p }],
-        vec![Act::Group { owner: Principal::Group(p) }],
+        vec![Act::Group {
+            owner: Principal::Group(p),
+        }],
     ] {
-        log.write(&owner, 2, acts.clone()).expect_err(&format!("{acts:?}"));
+        log.write(&owner, 2, acts.clone())
+            .expect_err(&format!("{acts:?}"));
     }
     assert!(log.matches_full_work_out());
 }

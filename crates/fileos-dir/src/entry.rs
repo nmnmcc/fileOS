@@ -62,16 +62,17 @@ impl Act {
     /// wrap of its key: that is never allowed.
     pub fn names_this_entry(&self) -> bool {
         let id = |i: &Id| i.is_this_entry();
-        let wrap = |w: &Wrapped| id(&w.dir) || matches!(w.to, crate::crypto::For::Node(i) if id(&i));
+        let wrap =
+            |w: &Wrapped| id(&w.dir) || matches!(w.to, crate::crypto::For::Node(i) if id(&i));
         let who = |p: &Principal| matches!(p, Principal::Group(i) if id(i));
         let on = |r: &Resource| match r {
             Resource::Node(i) | Resource::Group(i) => id(i),
         };
         match self {
             Self::Genesis { owner, dir, .. } => who(owner) || dir.as_ref().is_some_and(id),
-            Self::Create { key, .. } => {
-                key.as_ref().is_some_and(|w| matches!(w.to, crate::crypto::For::Node(i) if id(&i)))
-            }
+            Self::Create { key, .. } => key
+                .as_ref()
+                .is_some_and(|w| matches!(w.to, crate::crypto::For::Node(i) if id(&i))),
             Self::Change {
                 file, parents, key, ..
             } => id(file) || parents.iter().any(id) || key.as_ref().is_some_and(wrap),
