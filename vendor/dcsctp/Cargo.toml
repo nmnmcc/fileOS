@@ -1,0 +1,46 @@
+# The fileOS fork of dcsctp. See FORK.md for the upstream version and every
+# change. The upstream Cargo.toml is in the crates.io package (dcsctp 0.1.18).
+
+[package]
+name = "dcsctp"
+version = "0.1.18"
+edition = "2021"
+description = "An SCTP implementation for WebRTC Data Channels (the fileOS fork)"
+readme = "README.md"
+keywords = ["webrtc", "sctp"]
+categories = ["network-programming"]
+license = "Apache-2.0"
+repository = "https://github.com/webrtc/dcsctp"
+publish = false
+
+[dependencies]
+arbitrary = { workspace = true, optional = true }
+bytes = { workspace = true }
+fastrand = { workspace = true }
+log = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+itertools = { workspace = true }
+
+[features]
+fuzz-internals = ["dep:arbitrary"]
+
+[lints.rust]
+dead_code = "allow"
+unused_macros = "allow"
+rust_2018_idioms = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
+# These should be manually migrated once we bump the edition.
+edition_2024_expr_fragment_specifier = "allow"
+unsafe_code = "deny"
+warnings = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+unnecessary_semicolon = "warn"
+explicit_iter_loop = "warn"
+semicolon_if_nothing_returned = "warn"
+match_same_arms = "warn"
+match_wildcard_for_single_variants = "warn"

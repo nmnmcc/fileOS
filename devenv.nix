@@ -80,6 +80,9 @@ in
         "crates/*/LICENSE-*"
         ".envrc"
         ".python-version"
+        # Vendored forks keep the text of their upstream docs as it is.
+        # Their Rust code is formatted with their own rustfmt.toml.
+        "vendor/*/*.md"
       ];
       programs = {
         rustfmt = {
@@ -121,6 +124,9 @@ in
           ./crates
           ./apps
           ./wit
+          # Vendored forks are workspace members and are in Cargo.lock, so
+          # Cargo needs them even when the fileos package does not use them.
+          ./vendor
         ];
       };
       cargoLock.lockFile = ./Cargo.lock;
