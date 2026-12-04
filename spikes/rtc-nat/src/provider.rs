@@ -5,6 +5,9 @@
 //! str0m's own `rust-crypto` feature turns on dimpl's `rcgen` feature. That
 //! pulls aws-lc-rs, and dimpl then picks AWS-LC at run time. So we give dimpl
 //! its RustCrypto provider ourselves.
+//!
+//! The random source and the DTLS seed can be changed, so that the simulation
+//! (`tests/sim.rs`) is the same on every run. Only `provider()` is for real use.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,8 +29,24 @@ struct H1;
 struct S256;
 #[derive(Debug)]
 struct Rng;
+
+/// Makes the DTLS instances.
 #[derive(Debug)]
-struct Dtls;
+pub struct Dtls {
+    seed: Option<fn() -> u64>,
+}
+
+impl Dtls {
+    /// For real use: dimpl takes its random values from the system.
+    pub const SYSTEM: Dtls = Dtls { seed: None };
+
+    /// ONLY for a simulation: every new DTLS instance takes the seed for its
+    /// own random values (hello randoms, the jitter of its resend timer) from
+    /// `seed()`. Not safe on a real network.
+    pub const fn seeded(seed: fn() -> u64) -> Dtls {
+        Dtls { seed: Some(seed) }
+    }
+}
 
 impl Sha1Provider for S1 {
     fn sha1(&self, d: &[u8]) -> [u8; 20] {
@@ -71,6 +90,9 @@ impl DtlsProvider for Dtls {
             .with_crypto_provider(dimpl::crypto::rust_crypto::default_provider());
         if let Some(mtu) = mtu {
             b = b.mtu(mtu);
+        }
+        if let Some(seed) = self.seed {
+            b = b.dangerously_set_rng_seed(seed());
         }
         let cfg = Arc::new(b.build().map_err(|e| CryptoError::Other(e.to_string()))?);
         let c = dimpl::DtlsCertificate {
@@ -125,14 +147,29 @@ impl DtlsInstance for Inst {
     }
 }
 
+/// The provider for real use: random values from the system.
 pub fn provider() -> Arc<CryptoProvider> {
+    static DTLS: Dtls = Dtls::SYSTEM;
+    provider_with(&Rng, &DTLS)
+}
+
+/// A provider with another random source, for the simulation.
+///
+/// str0m installs the random source of the FIRST `Rtc` it builds for the
+/// whole process (ICE passwords, tie breakers, STUN ids, SCTP tags), and a
+/// later `Rtc` cannot change it. So a process must use one source for all of
+/// its peers.
+pub fn provider_with(
+    random: &'static dyn SecureRandom,
+    dtls: &'static Dtls,
+) -> Arc<CryptoProvider> {
     static SRTP: RustCryptoSrtpProvider = RustCryptoSrtpProvider;
     Arc::new(CryptoProvider {
         srtp_provider: &SRTP,
         sha1_hmac_provider: &H1,
         sha1_provider: &S1,
         sha256_provider: &S256,
-        dtls_provider: &Dtls,
-        secure_random: Some(&Rng),
+        dtls_provider: dtls,
+        secure_random: Some(random),
     })
 }

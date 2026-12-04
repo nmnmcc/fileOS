@@ -7,10 +7,16 @@ a spike: the code is not for `main`. The draft pull request is the evidence.
 
 - **Yes, on this Mac.** Two str0m nodes, and Chromium, Firefox and WebKit,
   connect to a str0m node behind a NAT through a small signaling relay, and
-  open a data channel. Each side checks the node key's ed25519 signature on
-  the DTLS fingerprint before it gives the SDP to WebRTC. A relay that
-  changes the fingerprint is stopped every time (36 of 36 tries, and 18 of
-  18 with a forged signature).
+  open a data channel. Before it gives the SDP to WebRTC, each side checks
+  an ed25519 signature on the other side's DTLS fingerprint. Between two
+  nodes, both keys are known first, so this stops a relay that puts in its
+  own fingerprint. **With a browser, only the browser is protected:** it
+  pins the node's key (from the URL here), and a relay that changes the
+  node's fingerprint is stopped every time (18 of 18, and 18 of 18 with a
+  forged signature). The node knows no key for the browser: it checks the
+  offer against the key in the same message, which the relay can make. So
+  the node authenticates no browser (finding 9). The node needs a device
+  key from pairing, or a login on the CONTROL channel, in both modes.
 - **WebRTC-direct to an ICE-lite str0m node works in all 3 browser
   engines** (18 of 18 tries; 18 of 18 with 5 % loss), with no signaling and
   no SDP munging. A wrong fingerprint fails in all 3 (18 of 18). So the
@@ -21,8 +27,9 @@ a spike: the code is not for `main`. The draft pull request is the evidence.
 - **Two nodes behind a symmetric NAT and a restricted (or symmetric) NAT
   never connect** without a relay. This is as expected: TURN is needed
   there (N5, S5).
-- The spike found **4 bugs that the plan would have hit**; see "What we
-  found".
+- The spike found **4 bugs that the plan would have hit** (findings 1 to
+  4), and that a browser must log in to the node with a key the node
+  already knows (finding 9); see "What we found".
 
 ## What was run
 
@@ -36,7 +43,8 @@ Three parts:
 
 1. **Simulation** (`tests/sim.rs`). Two `NodePeer`s, each behind its own
    `Nat`, with loss, delay and jitter, in simulated time. No sockets.
-   30 seeds per row.
+   30 seeds per row. All random values come from the seed, so a seed gives
+   the same run every time.
 2. **Real sockets** (`run.py`, `--repeat 6`). Every node is a process with
    real UDP sockets. The NAT is in the node's own process, between str0m
    and the sockets (loopback has no routing, so a NAT box between processes
@@ -78,7 +86,7 @@ To run it again:
 ```sh
 cd spikes/rtc-nat
 cargo build --release
-cargo test --release                     # 8 proof tests, 3 simulation tests
+cargo test --release                     # 8 proof tests, 5 simulation tests
 cargo test --release --test sim matrix -- --ignored --nocapture
 uv run --no-project --with playwright==1.65.3 python run.py --repeat 6
 ```
@@ -119,15 +127,22 @@ cone) is enough.
 
 ### The signed fingerprint (6 tries each, all 3 browsers)
 
-| case                                          | result                                                                                     |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| The relay changes the fingerprint in offers   | 18/18 refused by the node: "bad signature on the DTLS fingerprint"                         |
-| The relay changes the fingerprint in answers  | 18/18 refused by the browser, before `setRemoteDescription`                                |
-| The answer's signature is changed in the page | 18/18 refused by the browser                                                               |
-| WebRTC-direct with a wrong fingerprint        | 18/18 fail in DTLS (first try: Chromium 50 ms, Firefox 0 ms, WebKit 46 ms after ICE is up) |
+| case                                          | result                                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| The relay changes the fingerprint in offers   | 18/18 refused by the node: "bad signature on the DTLS fingerprint" (relay did not sign again; see finding 9) |
+| The relay changes the fingerprint in answers  | 18/18 refused by the browser, before `setRemoteDescription`                                                  |
+| The answer's signature is changed in the page | 18/18 refused by the browser                                                                                 |
+| WebRTC-direct with a wrong fingerprint        | 18/18 fail in DTLS (first try: Chromium 50 ms, Firefox 0 ms, WebKit 46 ms after ICE is up)                   |
 
 WebCrypto Ed25519 signs and checks the same bytes as ed25519-dalek in all 3
 browsers.
+
+The first row shows less than it seems to. The relay changed the
+fingerprint but did not sign again. A relay that puts in its own
+fingerprint AND signs it with a new key of its own gets past the node
+every time, because the node takes the browser's key from the offer
+itself (`src/node.rs`, `from.starts_with("browser-")`). This case was not
+run; it is clear from the code. See finding 9.
 
 ### Browser to an ICE-lite node, no signaling (6 tries each)
 
@@ -170,8 +185,8 @@ firewall): A with no NAT 3/3 (114, 118, 142 ms); A restricted 3/3 (66,
 | none       | none       | 0 %, 20 ms             | 30/30 | 120 ms          | 240 ms      | 240 ms   |
 | restricted | restricted | 0 %, 20 ms             | 30/30 | 170 ms          | 290 ms      | 290 ms   |
 | restricted | restricted | 5 %, 50 ms + 0-10 ms   | 30/30 | 382 ms          | 726 ms      | 6328 ms  |
-| restricted | restricted | 20 %, 100 ms + 0-30 ms | 26/30 | 1952 ms         | 5596 ms     | 12692 ms |
-| restricted | restricted | 40 %, 100 ms + 0-30 ms | 12/30 | 5098 ms         | 12681 ms    | 22030 ms |
+| restricted | restricted | 20 %, 100 ms + 0-30 ms | 27/30 | 2098 ms         | 6721 ms     | 13427 ms |
+| restricted | restricted | 40 %, 100 ms + 0-30 ms | 11/30 | 5431 ms         | 12372 ms    | 18437 ms |
 | symmetric  | none       | 0 %, 20 ms             | 30/30 | 190 ms          | 310 ms      | 310 ms   |
 | restricted | symmetric  | any                    | 0/30  | -               | -           | -        |
 | symmetric  | symmetric  | any                    | 0/30  | -               | -           | -        |
@@ -186,9 +201,27 @@ time goes after ICE and DTLS are up: with 5 % loss the median is 0.7 s, but
 when a packet is lost, they wait 1 s or more before they send it again (for
 DTLS, the 1 s wait is seen in the logs of finding 3).
 
-The simulation is not fully the same each run: str0m takes ICE passwords,
-tie breakers and SCTP numbers from the system's random source (see the
-plan's critique about `set_fill`).
+A seed gives the same run every time. This was not true in the first
+version of this spike: str0m took ICE passwords, tie breakers, STUN ids and
+SCTP numbers from the system's random source, and dimpl put random jitter
+on its DTLS resend timer. So `restricted_nats_connect_with_loss_and_delay`
+(20 seeds with 20 % loss, all must open) was flaky: a reviewer saw it fail
+14 times in 80 runs. Now the simulation gives str0m a crypto provider with a
+seeded random source (`SimRandom` in `tests/sim.rs`,
+`provider::provider_with`), and gives dimpl a seed for each DTLS instance
+(`Dtls::seeded`, dimpl's `dangerously_set_rng_seed`). Two tests check this:
+the same seed gives the same ICE password, and the same run on a bad line.
+With the dimpl seed taken out, the second test failed 10 of 10 runs.
+Seeds 1 to 20 all open; of 1 to 30, seeds 26, 27 and 30 do not open in
+30 s. The test passed 100 of 100 runs alone, and the whole simulation 30
+of 30. The numbers above are from the
+seeded simulation.
+
+Note for fileOS (see the plan's critique about `set_fill`): str0m keeps one
+random source for the whole process, from the first `Rtc` it builds. A
+simulation in `fileos-sim` must give every peer of the process the same
+seeded source, kept for each thread if tests run at the same time, and must
+seed dimpl too.
 
 ## What we found
 
@@ -231,7 +264,8 @@ plan's critique about `set_fill`).
    The person (or device) must then prove who they are inside the channel,
    bound to the browser's fingerprint, which the node can read after DTLS
    (`remote_dtls_fingerprint`). Critique 1/fix 3 (a CONTROL channel
-   contract) is needed for this.
+   contract) is needed for this. Signaling mode has the same gap (finding
+   9).
 6. **str0m 0.26.0 from crates.io is not enough.** It has no
    `secure_random` in the crypto provider, so ICE passwords come from
    fastrand. The spike uses a git commit. Production needs the next release.
@@ -245,6 +279,22 @@ plan's critique about `set_fill`).
    Ideas to test later: negotiated data channels (no DCEP round trip), SNAP
    (`a=sctp-init`, saves the SCTP handshake, str0m has it), and a shorter
    first DTLS time-out.
+9. **In signaling mode the node authenticates no browser.** The browser
+   makes a new Ed25519 key for each page, and the node checks the offer
+   against the key that the offer itself carries (`src/node.rs`; `from` is
+   set by the relay, which is not trusted). So this check only shows that
+   the offer was not changed after it was signed; it is not
+   authentication. A relay that puts in its own fingerprint and signs it
+   with its own new key gets past it. The browser IS protected: it pins the
+   node's key (here from the URL: `p.key !== P.get("key")` in
+   `web/index.html`), so no one can be the node to the browser. For the
+   node, the browser (or person) must prove who it is with a key the node
+   already knows: a device key from pairing, checked on the offer's
+   `proof` (plan I7 has `proof: Option<FingerprintProof>` on offers; the
+   key must be a known device key, never the key in the same message), or a
+   login on the CONTROL channel bound to the browser's DTLS fingerprint
+   (as in finding 5). This is needed in both modes, signaling and
+   WebRTC-direct.
 
 ## Recommendation
 
@@ -255,7 +305,9 @@ plan's critique about `set_fill`).
   that stop UDP, after S5 and the checks below.
 - Take into the plan (N1, N4, C3): the certificate with no extensions; a
   `Timeout` input after every SDP change; routing by address before
-  `accepts`; `expires` in the signed text and one fingerprint per SDP; a
+  `accepts`; `expires` in the signed text and one fingerprint per SDP; the
+  node checks a browser's proof only against a device key it already knows,
+  or the browser logs in on the CONTROL channel (finding 9); a
   str0m release with `secure_random`; a test in CI with a real browser
   (Playwright), because str0m-to-str0m tests missed finding 1.
 - TURN is needed for symmetric against restricted or symmetric NATs. How

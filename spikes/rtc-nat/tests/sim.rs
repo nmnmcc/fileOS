@@ -3,17 +3,70 @@
 //! Two str0m nodes, each behind its own NAT, with loss and delay, in
 //! simulated time (no sockets, no real clock). The same `NodePeer` and `Nat`
 //! as on real sockets. Run with `--nocapture` to see the table.
+//!
+//! The same seed gives the same run every time: str0m's random values (ICE
+//! passwords, tie breakers, STUN ids, SCTP tags) and dimpl's (the jitter of
+//! the DTLS resend timer) come from `SimRandom`, not from the system.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
 use rtc_nat::nat::{Impair, Nat, NatKind};
 use rtc_nat::peer::{NodePeer, Out};
+use rtc_nat::provider::{Dtls, provider_with};
 use rtc_nat::{cert, seed_for};
 use str0m::Candidate;
+use str0m::config::CryptoProvider;
+use str0m::crypto::{CryptoError, SecureRandom};
+
+/// Seeded random values for the simulation. NOT secure.
+///
+/// str0m keeps one random source for the whole process, and the tests run
+/// on many threads at once. So the state is kept for each thread: a run of
+/// `connect2` is on one thread, and `SimRandom::seed` starts it again.
+#[derive(Debug)]
+struct SimRandom;
+
+thread_local! {
+    static STATE: Cell<u64> = const { Cell::new(0x9e37_79b9_7f4a_7c15) };
+}
+
+impl SimRandom {
+    fn seed(seed: u64) {
+        STATE.with(|s| s.set(seed ^ 0x9e37_79b9_7f4a_7c15));
+    }
+
+    /// splitmix64.
+    fn next() -> u64 {
+        STATE.with(|s| {
+            let x = s.get().wrapping_add(0x9e37_79b9_7f4a_7c15);
+            s.set(x);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        })
+    }
+}
+
+impl SecureRandom for SimRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), CryptoError> {
+        for chunk in buf.chunks_mut(8) {
+            chunk.copy_from_slice(&SimRandom::next().to_le_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+fn sim_provider() -> Arc<CryptoProvider> {
+    static DTLS: Dtls = Dtls::seeded(SimRandom::next);
+    provider_with(&SimRandom, &DTLS)
+}
 
 const NOW_UNIX: u64 = 1_800_000_000;
 
@@ -51,7 +104,7 @@ impl Side {
             ),
         };
         Side {
-            peer: NodePeer::new(cert::dtls_cert(&s), now),
+            peer: NodePeer::with_provider(cert::dtls_cert(&s), now, sim_provider()),
             inside,
             nat: kind.map(Nat::new),
             public_ip,
@@ -121,6 +174,7 @@ fn connect2(
     jitter: Duration,
     seed: u64,
 ) -> Option<(Duration, Duration)> {
+    SimRandom::seed(seed);
     let t0 = Instant::now();
     let mut now = t0;
     let mut sides = [
@@ -247,6 +301,10 @@ fn symmetric_against_restricted_needs_a_relay() {
     }
 }
 
+/// The 20 seeds are fixed, and a seed gives the same run every time (see
+/// `the_simulation_is_the_same_every_run`), so this test gives the same
+/// answer every time. All 20 open in 30 s. Not every seed does: of seeds
+/// 1 to 30, 26, 27 and 30 do not (27 of 30, as in `matrix`).
 #[test]
 fn restricted_nats_connect_with_loss_and_delay() {
     let mut times = Vec::new();
@@ -266,6 +324,44 @@ fn restricted_nats_connect_with_loss_and_delay() {
         "restricted/restricted, 20% loss, 100 ms +0-30 ms each way: median {:?}, max {:?}",
         times[10], times[19]
     );
+}
+
+/// str0m really takes its random values from `SimRandom`: the same seed
+/// gives the same ICE password. If a test made an `Rtc` with the system's
+/// random source first, str0m would keep that one for the whole process.
+#[test]
+fn str0m_takes_the_seeded_random_values() {
+    let offer = |seed| {
+        SimRandom::seed(seed);
+        let s = seed_for("a");
+        let mut p = NodePeer::with_provider(cert::dtls_cert(&s), Instant::now(), sim_provider());
+        let (sdp, _, _) = p.offer(&SigningKey::from_bytes(&s), NOW_UNIX + 60);
+        sdp.lines()
+            .find(|l| l.starts_with("a=ice-pwd:"))
+            .expect("an ICE password")
+            .to_string()
+    };
+    assert_eq!(offer(5), offer(5));
+    assert_ne!(offer(5), offer(6));
+}
+
+/// A seed gives the same run every time, on a bad line where timers of ICE,
+/// DTLS (with its random jitter) and SCTP all matter.
+#[test]
+fn the_simulation_is_the_same_every_run() {
+    for seed in 1..=5 {
+        let run = || {
+            connect2(
+                Some(Restricted),
+                Some(Restricted),
+                0.2,
+                Duration::from_millis(100),
+                Duration::from_millis(30),
+                seed,
+            )
+        };
+        assert_eq!(run(), run(), "seed {seed}");
+    }
 }
 
 /// The whole table, for RESULTS.md: `cargo test --release --test sim matrix -- --nocapture --ignored`.

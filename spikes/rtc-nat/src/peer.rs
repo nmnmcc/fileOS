@@ -8,12 +8,13 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId};
-use str0m::config::DtlsCert;
+use str0m::config::{CryptoProvider, DtlsCert};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
@@ -50,8 +51,14 @@ pub const MAX_DATAGRAM: usize = 2000;
 
 impl NodePeer {
     pub fn new(cert: DtlsCert, now: Instant) -> Self {
+        Self::with_provider(cert, now, crate::provider::provider())
+    }
+
+    /// With another crypto provider: the simulation gives one with seeded
+    /// random values (see `provider::provider_with`).
+    pub fn with_provider(cert: DtlsCert, now: Instant, provider: Arc<CryptoProvider>) -> Self {
         let rtc = Rtc::builder()
-            .set_crypto_provider(crate::provider::provider())
+            .set_crypto_provider(provider)
             .set_dtls_cert(cert)
             .clear_codecs()
             .set_sctp_max_buffered_amount(1024 * 1024)
