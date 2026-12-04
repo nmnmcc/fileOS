@@ -124,6 +124,9 @@ in
           ./crates
           ./apps
           ./wit
+          # Vendored forks are workspace members and are in Cargo.lock, so
+          # Cargo needs them even when the fileos package does not use them.
+          ./vendor
         ];
       };
       cargoLock.lockFile = ./Cargo.lock;
