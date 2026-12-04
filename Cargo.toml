@@ -3,7 +3,21 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
-default-members = ["crates/*"]
+# What `cargo build` and `budget` build. It is a list, not "crates/*", so a
+# new crate is not in the budget until a pull request adds it here on purpose.
+default-members = [
+  "crates/fileos",
+  "crates/fileos-auth",
+  "crates/fileos-core",
+  "crates/fileos-dir",
+  "crates/fileos-gateway",
+  "crates/fileos-id",
+  "crates/fileos-net",
+  "crates/fileos-node",
+  "crates/fileos-runtime",
+  "crates/fileos-sim",
+  "crates/fileos-store",
+]
 
 [workspace.package]
 version = "0.1.0"
