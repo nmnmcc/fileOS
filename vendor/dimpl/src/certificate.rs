@@ -2,14 +2,19 @@
 //!
 //! This module provides helpers to generate self-signed certificates suitable for DTLS,
 //! compute fingerprints, and format them for display.
+//!
+//! fileOS fork: upstream makes the certificate with rcgen and aws-lc-rs (the
+//! `rcgen` feature). The fork makes it with ring and a small DER writer, so
+//! the module is always there and needs no `time`, rcgen or aws-lc-rs. Two
+//! changes in the certificate: it is valid from 2026-01-01 to 2100-01-01
+//! (WebRTC trusts a certificate by its fingerprint and does not look at the
+//! dates), and its names are `CN=DTLS Peer, O=DTLS` as before.
 
 use std::fmt;
 
-use aws_lc_rs::digest;
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
-use time::{Duration, OffsetDateTime};
-
-use crate::crypto::aws_lc_rs::default_provider;
+use ring::digest;
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
 
 /// Certificate utility error types
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,63 +43,142 @@ pub use crate::DtlsCertificate;
 
 /// Generate a self-signed certificate for DTLS
 ///
-/// This function requires the `rcgen` feature to be enabled.
+/// The key is a new random ECDSA P-256 key, made with ring's `SystemRandom`.
+/// The private key is PKCS#8 DER. (fileOS fork: made with ring, not rcgen.)
 pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, CertificateError> {
-    // Create a key pair for the certificate
-    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
         .map_err(|_| CertificateError::GenerationFailed)?;
-
-    // Set up certificate parameters
-    let mut params = CertificateParams::new(Vec::<String>::new())
+    let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
         .map_err(|_| CertificateError::GenerationFailed)?;
-
-    // Set up distinguished name
-    let mut distinguished_name = DistinguishedName::new();
-    distinguished_name.push(DnType::OrganizationName, "DTLS".to_string());
-    distinguished_name.push(DnType::CommonName, "DTLS Peer".to_string());
-    params.distinguished_name = distinguished_name;
-
-    // Configure as end entity certificate (not a CA)
-    params.is_ca = IsCa::NoCa;
-
-    // Set validity period (1 year)
-    let not_before = OffsetDateTime::now_utc();
-    let not_after = not_before + Duration::days(365);
-    params.not_before = not_before;
-    params.not_after = not_after;
 
     // Serial number: must be unique for Firefox compatibility, not only across all certificates
     // of this process, but also across all certificates of other processes/machines!
     // See: https://github.com/versatica/mediasoup/issues/127#issuecomment-474460153
     // and https://github.com/algesten/str0m/issues/517
-    // Drawn from the aws-lc-rs provider's random source, like the key pair.
-    let mut serial_buf = [0u8; 16];
-    default_provider()
-        .secure_random
-        .fill(&mut serial_buf)
+    // 16 random bytes; the first byte keeps the INTEGER positive and in its shortest form.
+    let mut serial = [0u8; 16];
+    rng.fill(&mut serial)
         .map_err(|_| CertificateError::GenerationFailed)?;
-    params.serial_number = Some(serial_buf.to_vec().into());
+    serial[0] = (serial[0] & 0x7f) | 0x40;
 
-    // Build the certificate
-    let cert = params
-        .self_signed(&key_pair)
+    let spki = der::tlv(
+        der::SEQUENCE,
+        &[
+            der::tlv(
+                der::SEQUENCE,
+                &[
+                    der::tlv(der::OID, &[der::OID_EC_PUBLIC_KEY]),
+                    der::tlv(der::OID, &[der::OID_P256]),
+                ],
+            ),
+            der::tlv(der::BIT_STRING, &[&[0], key_pair.public_key().as_ref()]),
+        ],
+    );
+    let name = der::tlv(
+        der::SEQUENCE,
+        &[
+            der::name_part(der::OID_ORGANIZATION_NAME, b"DTLS"),
+            der::name_part(der::OID_COMMON_NAME, b"DTLS Peer"),
+        ],
+    );
+    let sig_alg = der::tlv(
+        der::SEQUENCE,
+        &[der::tlv(der::OID, &[der::OID_ECDSA_SHA256])],
+    );
+    let tbs = der::tlv(
+        der::SEQUENCE,
+        &[
+            // Version 3: the value is 2.
+            der::tlv(der::VERSION_TAG, &[der::tlv(der::INTEGER, &[&[2]])]),
+            der::tlv(der::INTEGER, &[&serial]),
+            sig_alg.clone(),
+            name.clone(),
+            der::tlv(
+                der::SEQUENCE,
+                &[
+                    der::tlv(der::UTC_TIME, &[b"260101000000Z"]),
+                    der::tlv(der::GENERALIZED_TIME, &[b"21000101000000Z"]),
+                ],
+            ),
+            name,
+            spki,
+        ],
+    );
+    let signature = key_pair
+        .sign(&rng, &tbs)
         .map_err(|_| CertificateError::GenerationFailed)?;
-
-    // Get the certificate in DER format
-    let cert_der = cert.der().to_vec();
-
-    // Get the private key in DER format
-    let key_der = key_pair.serialize_der();
+    let cert_der = der::tlv(
+        der::SEQUENCE,
+        &[
+            tbs,
+            sig_alg,
+            der::tlv(der::BIT_STRING, &[&[0], signature.as_ref()]),
+        ],
+    );
 
     Ok(DtlsCertificate {
         certificate: cert_der,
-        private_key: key_der,
+        private_key: pkcs8.as_ref().to_vec(),
     })
 }
 
+/// A small DER writer: only what a self-signed certificate needs.
+mod der {
+    pub const SEQUENCE: u8 = 0x30;
+    pub const SET: u8 = 0x31;
+    pub const INTEGER: u8 = 0x02;
+    pub const BIT_STRING: u8 = 0x03;
+    pub const OID: u8 = 0x06;
+    pub const UTF8_STRING: u8 = 0x0c;
+    pub const UTC_TIME: u8 = 0x17;
+    pub const GENERALIZED_TIME: u8 = 0x18;
+    pub const VERSION_TAG: u8 = 0xa0;
+
+    /// id-ecPublicKey, 1.2.840.10045.2.1.
+    pub const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    /// secp256r1, 1.2.840.10045.3.1.7.
+    pub const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    /// ecdsa-with-SHA256, 1.2.840.10045.4.3.2.
+    pub const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    /// id-at-commonName, 2.5.4.3.
+    pub const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+    /// id-at-organizationName, 2.5.4.10.
+    pub const OID_ORGANIZATION_NAME: &[u8] = &[0x55, 0x04, 0x0a];
+
+    /// One DER value: tag, length, and the parts of the body.
+    pub fn tlv(tag: u8, parts: &[impl AsRef<[u8]>]) -> Vec<u8> {
+        let len: usize = parts.iter().map(|p| p.as_ref().len()).sum();
+        let mut out = Vec::with_capacity(len + 4);
+        out.push(tag);
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len < 0x100 {
+            out.extend_from_slice(&[0x81, len as u8]);
+        } else {
+            // A certificate is far below 64 KiB.
+            assert!(len <= 0xffff, "DER value too long");
+            out.extend_from_slice(&[0x82, (len >> 8) as u8, len as u8]);
+        }
+        for p in parts {
+            out.extend_from_slice(p.as_ref());
+        }
+        out
+    }
+
+    /// One part of a name: a SET with one attribute and its UTF-8 value.
+    pub fn name_part(oid: &[u8], value: &[u8]) -> Vec<u8> {
+        tlv(
+            SET,
+            &[tlv(
+                SEQUENCE,
+                &[tlv(OID, &[oid]), tlv(UTF8_STRING, &[value])],
+            )],
+        )
+    }
+}
+
 /// Calculate a certificate fingerprint using SHA-256
-///
-/// This function requires the `rcgen` feature to be enabled.
 pub fn calculate_fingerprint(cert_der: &[u8]) -> Vec<u8> {
     // Use SHA-256 to calculate the fingerprint
     digest::digest(&digest::SHA256, cert_der).as_ref().to_vec()
@@ -115,8 +199,6 @@ impl DtlsCertificate {
     ///
     /// The fingerprint is computed by hashing the DER-encoded certificate
     /// with SHA-256 and is therefore 32 bytes long.
-    ///
-    /// This method requires the `rcgen` feature to be enabled.
     pub fn fingerprint(&self) -> Vec<u8> {
         calculate_fingerprint(&self.certificate)
     }
@@ -125,8 +207,6 @@ impl DtlsCertificate {
     ///
     /// The string is the SHA-256 fingerprint formatted as uppercase
     /// hex byte pairs separated by colons, for example "AF:12:F6:...".
-    ///
-    /// This method requires the `rcgen` feature to be enabled.
     pub fn fingerprint_str(&self) -> String {
         format_fingerprint(&self.fingerprint())
     }
@@ -166,6 +246,37 @@ mod tests {
             parsed1.serial, parsed2.serial,
             "Serial numbers must be unique for Firefox compatibility"
         );
+    }
+
+    /// fileOS fork: the certificate from the ring generator reads as a good
+    /// X.509 v3 certificate, its signature is good, and its key is the key.
+    #[test]
+    fn the_ring_certificate_is_good_x509() {
+        use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+        use x509_parser::prelude::*;
+
+        let cert = generate_self_signed_certificate().unwrap();
+        let (rest, parsed) = X509Certificate::from_der(&cert.certificate).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(parsed.version(), X509Version::V3);
+        assert_eq!(parsed.subject().to_string(), "O=DTLS, CN=DTLS Peer");
+        assert_eq!(parsed.issuer().to_string(), "O=DTLS, CN=DTLS Peer");
+        assert_eq!(parsed.validity().not_before.timestamp(), 1_767_225_600);
+        assert_eq!(parsed.validity().not_after.timestamp(), 4_102_444_800);
+
+        let point = parsed.public_key().subject_public_key.data.as_ref();
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+            .verify(
+                parsed.tbs_certificate.as_ref(),
+                parsed.signature_value.data.as_ref(),
+            )
+            .expect("the self-signature is good");
+
+        let rng = SystemRandom::new();
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &cert.private_key, &rng)
+                .unwrap();
+        assert_eq!(pair.public_key().as_ref(), point);
     }
 
     #[test]

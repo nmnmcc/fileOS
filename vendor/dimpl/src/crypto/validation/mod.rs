@@ -640,7 +640,7 @@ const SN_TEST_VECTORS: &[SnTestVector] = &[
         check_len: 16,
     },
     // RFC 9001 §A.5: ChaCha20 header protection
-    // Only first 5 bytes are checked (aws-lc-rs zeros bytes 5-15, rust_crypto fills all 16)
+    // Only first 5 bytes are checked (aws-lc-rs and ring zero bytes 5-15, rust_crypto fills all 16)
     SnTestVector {
         suite: Dtls13CipherSuite::CHACHA20_POLY1305_SHA256,
         sn_key: &[
@@ -661,93 +661,42 @@ const SN_TEST_VECTORS: &[SnTestVector] = &[
 ];
 
 #[cfg(test)]
-#[cfg(feature = "aws-lc-rs")]
-mod tests_aws_lc_rs {
+mod tests_ring {
     use super::*;
-    use crate::crypto::aws_lc_rs;
+    use crate::crypto::ring;
     use crate::dtls12::message::Dtls12CipherSuite;
 
     #[test]
     fn test_default_provider_validates() {
-        let provider = aws_lc_rs::default_provider();
+        let provider = ring::default_provider();
         assert!(provider.validate().is_ok());
     }
 
     #[test]
     fn test_default_provider_has_cipher_suites() {
-        let provider = aws_lc_rs::default_provider();
+        let provider = ring::default_provider();
         let count = provider.supported_cipher_suites().count();
         // ECDHE: AES-128, AES-256, ChaCha20
-        // PSK: CCM-8, ECDHE_PSK: ChaCha20
-        assert_eq!(count, 5);
+        // ECDHE_PSK: ChaCha20 (fileOS fork: no PSK CCM-8, ring has no AES-CCM)
+        assert_eq!(count, 4);
     }
 
     #[test]
     fn test_default_provider_has_kx_groups() {
-        let provider = aws_lc_rs::default_provider();
+        let provider = ring::default_provider();
         let count = provider.supported_kx_groups().count();
         assert_eq!(count, 3); // X25519, P-256, and P-384
     }
 
     #[test]
     fn test_default_provider_has_ecdh() {
-        let provider = aws_lc_rs::default_provider();
+        let provider = ring::default_provider();
         assert!(provider.has_ecdh());
     }
 
     #[test]
     fn test_supported_cipher_suites_for_signature_algorithm() {
-        let provider = aws_lc_rs::default_provider();
-        let ecdsa_suites: Vec<_> = provider
-            .supported_cipher_suites_for_signature_algorithm(SignatureAlgorithm::ECDSA)
-            .map(|cs| cs.suite())
-            .collect();
-
-        assert_eq!(ecdsa_suites.len(), 3);
-        assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256));
-        assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384));
-        assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256));
-    }
-}
-
-#[cfg(test)]
-#[cfg(feature = "rust-crypto")]
-mod tests_rust_crypto {
-    use super::*;
-    use crate::crypto::rust_crypto;
-    use crate::dtls12::message::Dtls12CipherSuite;
-
-    #[test]
-    fn test_default_provider_validates() {
-        let provider = rust_crypto::default_provider();
-        assert!(provider.validate().is_ok());
-    }
-
-    #[test]
-    fn test_default_provider_has_cipher_suites() {
-        let provider = rust_crypto::default_provider();
-        let count = provider.supported_cipher_suites().count();
-        // ECDHE: AES-128, AES-256, ChaCha20
-        // PSK: CCM-8, ECDHE_PSK: ChaCha20
-        assert_eq!(count, 5);
-    }
-
-    #[test]
-    fn test_default_provider_has_kx_groups() {
-        let provider = rust_crypto::default_provider();
-        let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
-    }
-
-    #[test]
-    fn test_default_provider_has_ecdh() {
-        let provider = rust_crypto::default_provider();
-        assert!(provider.has_ecdh());
-    }
-
-    #[test]
-    fn test_supported_cipher_suites_for_signature_algorithm() {
-        let provider = rust_crypto::default_provider();
+        let provider = ring::default_provider();
         let ecdsa_suites: Vec<_> = provider
             .supported_cipher_suites_for_signature_algorithm(SignatureAlgorithm::ECDSA)
             .map(|cs| cs.suite())

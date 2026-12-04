@@ -1,15 +1,13 @@
-#![cfg(all(feature = "rcgen", feature = "aws-lc-rs"))]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use dimpl::certificate::generate_self_signed_certificate;
-use dimpl::crypto::aws_lc_rs::default_provider;
+use dimpl::crypto::ring::default_provider;
 use dimpl::crypto::{CryptoProvider, SecureRandom};
 use dimpl::{Config, CryptoError, CryptoOperation, Dtls};
 
-/// Counts the bytes drawn from it, filling them from the aws-lc-rs source.
+/// Counts the bytes drawn from it, filling them from the ring source.
 #[derive(Debug)]
 struct Counting(AtomicUsize);
 

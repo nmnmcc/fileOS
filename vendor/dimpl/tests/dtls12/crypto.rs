@@ -1,15 +1,16 @@
 //! DTLS 1.2 cipher suite tests (all supported suites).
+//!
+//! fileOS fork: upstream runs every suite against OpenSSL, in both roles.
+//! OpenSSL is not allowed in fileOS (openssl-sys is banned), so the fork runs
+//! every suite between two dimpl ends on the ring provider instead. Real
+//! peers (browsers) are checked by the fileOS browser tests.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dimpl::crypto::{Dtls12CipherSuite, SignatureAlgorithm};
+use dimpl::crypto::Dtls12CipherSuite;
 use dimpl::{Config, Dtls, Output};
 
-use crate::ossl_helper::{DtlsCertOptions, DtlsEvent, DtlsPKeyType, OsslDtlsCert};
-
-const GROUPS_PREFER_X25519: &str = "X25519:P-256:P-384";
 const NAMED_GROUP_X25519: u16 = 0x001D;
 
 fn read_u24(bytes: &[u8]) -> usize {
@@ -68,14 +69,21 @@ fn dtls12_all_cipher_suites() {
 
     // Loop over all supported cipher suites and ensure we can connect
     // Skip PSK suites — they require PSK config, not certificate-based interop
+    let provider = Config::default().crypto_provider().clone();
+    let mut tested = 0;
     for &suite in Dtls12CipherSuite::all().iter().filter(|s| !s.is_psk()) {
-        eprintln!("Testing suite (dimpl client ↔️ ossl server): {:?}", suite);
-
-        run_dimpl_client_vs_ossl_server_for_suite(suite);
-
-        eprintln!("Testing suite (ossl client ↔️ dimpl server): {:?}", suite);
-        run_ossl_client_vs_dimpl_server_for_suite(suite);
+        if !provider.cipher_suites.iter().any(|cs| cs.suite() == suite) {
+            continue;
+        }
+        eprintln!("Testing suite (dimpl client ↔️ dimpl server): {:?}", suite);
+        run_dimpl_client_vs_dimpl_server_for_suite(suite);
+        tested += 1;
     }
+    // ECDHE_ECDSA with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
+    assert_eq!(
+        tested, 3,
+        "every certificate suite of the provider is tested"
+    );
 }
 
 fn config_for_suite(suite: Dtls12CipherSuite) -> Arc<Config> {
@@ -99,226 +107,97 @@ fn config_for_suite(suite: Dtls12CipherSuite) -> Arc<Config> {
     )
 }
 
-fn run_dimpl_client_vs_ossl_server_for_suite(suite: Dtls12CipherSuite) {
-    // Generate certificates for both client and server matching the suite's signature algorithm
-    let pkey_type = match suite.signature_algorithm() {
-        Some(SignatureAlgorithm::ECDSA) => DtlsPKeyType::EcDsaP256,
-        Some(SignatureAlgorithm::RSA) => DtlsPKeyType::Rsa2048,
-        _ => panic!("Unsupported signature algorithm in suite: {:?}", suite),
-    };
-
-    let client_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: pkey_type.clone(),
-    });
-
-    let server_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type,
-    });
-
-    // Create OpenSSL server impl
-    let mut server = server_cert
-        .new_dtls_impl_with_groups(GROUPS_PREFER_X25519)
-        .expect("Failed to create DTLS server");
-    server.set_active(false);
-
-    // Initialize dimpl client restricted to the single suite.
-    let config = config_for_suite(suite);
-
-    // DER encodings for our client
-    let client_x509_der = client_cert.x509.to_der().expect("client cert der");
-    let client_pkey_der = client_cert
-        .pkey
-        .private_key_to_der()
-        .expect("client key der");
+fn run_dimpl_client_vs_dimpl_server_for_suite(suite: Dtls12CipherSuite) {
+    let client_cert =
+        dimpl::certificate::generate_self_signed_certificate().expect("client certificate");
+    let server_cert =
+        dimpl::certificate::generate_self_signed_certificate().expect("server certificate");
 
     let now = Instant::now();
-
-    let mut client = Dtls::new_12(
-        config,
-        dimpl::DtlsCertificate {
-            certificate: client_x509_der,
-            private_key: client_pkey_der,
-        },
-        now,
-    );
+    let mut client = Dtls::new_12(config_for_suite(suite), client_cert, now);
     client.set_active(true);
+    let mut server = Dtls::new_12(config_for_suite(suite), server_cert, now);
+    server.set_active(false);
 
-    let mut server_events = VecDeque::new();
     let mut client_connected = false;
     let mut server_connected = false;
     let mut server_kx_group = None;
+    let mut client_received = Vec::new();
+    let mut server_received = Vec::new();
 
     let mut out_buf = vec![0u8; 2048];
     for _ in 0..60 {
         client.handle_timeout(Instant::now()).unwrap();
-        // Drain client outputs
+        server.handle_timeout(Instant::now()).unwrap();
+
+        let mut to_server = Vec::new();
         loop {
             match client.poll_output(&mut out_buf) {
-                Output::Packet(data) => {
-                    server
-                        .handle_receive(data, &mut server_events)
-                        .expect("Server failed to handle client packet");
-                }
+                Output::Packet(data) => to_server.push(data.to_vec()),
                 Output::Connected => {
                     client_connected = true;
+                    client
+                        .send_application_data(b"ping")
+                        .expect("client sends data");
                 }
+                Output::ApplicationData(data) => client_received.extend_from_slice(data),
                 Output::Timeout(_) => break,
                 _ => {}
             }
         }
-
-        // Process server events
-        while let Some(event) = server_events.pop_front() {
-            if let DtlsEvent::Connected = event {
-                server_connected = true;
-            }
-        }
-
-        // Send server datagrams back to client
-        while let Some(datagram) = server.poll_datagram() {
-            if server_kx_group.is_none() {
-                server_kx_group = find_server_key_exchange_group(&datagram);
-            }
-            client
-                .handle_packet(&datagram)
-                .expect("Failed to handle server packet");
-        }
-
-        if client_connected && server_connected {
-            break;
-        }
-    }
-
-    assert!(
-        client_connected,
-        "Client should connect for suite {:?}",
-        suite
-    );
-    assert!(
-        server_connected,
-        "Server should connect for suite {:?}",
-        suite
-    );
-    assert_eq!(
-        server_kx_group,
-        Some(NAMED_GROUP_X25519),
-        "OpenSSL server should negotiate X25519 for suite {:?}",
-        suite
-    );
-}
-
-fn run_ossl_client_vs_dimpl_server_for_suite(suite: Dtls12CipherSuite) {
-    // Generate certificates for both ends
-    let pkey_type = match suite.signature_algorithm() {
-        Some(SignatureAlgorithm::ECDSA) => DtlsPKeyType::EcDsaP256,
-        Some(SignatureAlgorithm::RSA) => DtlsPKeyType::Rsa2048,
-        _ => panic!("Unsupported signature algorithm in suite: {:?}", suite),
-    };
-
-    let server_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: pkey_type.clone(),
-    });
-    let client_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type,
-    });
-
-    // OpenSSL DTLS client
-    let mut ossl_client = client_cert
-        .new_dtls_impl_with_groups(GROUPS_PREFER_X25519)
-        .expect("Failed to create DTLS client");
-    ossl_client.set_active(true);
-
-    // dimpl server with single-suite config.
-    let config = config_for_suite(suite);
-
-    let server_x509_der = server_cert.x509.to_der().expect("server cert der");
-    let server_pkey_der = server_cert
-        .pkey
-        .private_key_to_der()
-        .expect("server key der");
-
-    let now = Instant::now();
-
-    let mut server = Dtls::new_12(
-        config,
-        dimpl::DtlsCertificate {
-            certificate: server_x509_der,
-            private_key: server_pkey_der,
-        },
-        now,
-    );
-    server.set_active(false);
-
-    // Drive handshake until both sides report connected
-    let mut client_events = VecDeque::new();
-    let mut server_connected = false;
-    let mut client_connected = false;
-    let mut server_kx_group = None;
-
-    let mut out_buf = vec![0u8; 2048];
-    for _ in 0..60 {
-        server.handle_timeout(Instant::now()).unwrap();
-        ossl_client.handle_handshake(&mut client_events).unwrap();
-
-        // 1) Drain client (OpenSSL) outgoing datagrams to the server
-        while let Some(datagram) = ossl_client.poll_datagram() {
+        for data in &to_server {
             server
-                .handle_packet(&datagram)
+                .handle_packet(data)
                 .expect("Server failed to handle client packet");
         }
 
-        // 2) Poll server outputs and feed to client
+        let mut to_client = Vec::new();
         loop {
             match server.poll_output(&mut out_buf) {
                 Output::Packet(data) => {
                     if server_kx_group.is_none() {
                         server_kx_group = find_server_key_exchange_group(data);
                     }
-                    ossl_client
-                        .handle_receive(data, &mut client_events)
-                        .expect("Client failed to handle server packet");
+                    to_client.push(data.to_vec());
                 }
                 Output::Connected => {
                     server_connected = true;
+                    server
+                        .send_application_data(b"pong")
+                        .expect("server sends data");
                 }
+                Output::ApplicationData(data) => server_received.extend_from_slice(data),
                 Output::Timeout(_) => break,
                 _ => {}
             }
         }
-
-        // 3) Process client (OpenSSL) events
-        while let Some(event) = client_events.pop_front() {
-            if let DtlsEvent::Connected = event {
-                client_connected = true;
-            }
+        for data in &to_client {
+            client
+                .handle_packet(data)
+                .expect("Client failed to handle server packet");
         }
 
-        // 4) Deliver any further client datagrams produced after events
-        while let Some(datagram) = ossl_client.poll_datagram() {
-            server
-                .handle_packet(&datagram)
-                .expect("Server failed to handle client packet");
-        }
-
-        if server_connected && client_connected {
+        if client_connected
+            && server_connected
+            && client_received == b"pong"
+            && server_received == b"ping"
+        {
             break;
         }
     }
 
     assert!(
-        server_connected,
-        "Server should connect for suite {:?}",
-        suite
-    );
-    assert!(
         client_connected,
         "Client should connect for suite {:?}",
         suite
     );
+    assert!(
+        server_connected,
+        "Server should connect for suite {:?}",
+        suite
+    );
+    assert_eq!(server_received, b"ping", "data to the server ({suite:?})");
+    assert_eq!(client_received, b"pong", "data to the client ({suite:?})");
     assert_eq!(
         server_kx_group,
         Some(NAMED_GROUP_X25519),

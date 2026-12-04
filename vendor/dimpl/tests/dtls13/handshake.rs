@@ -477,7 +477,7 @@ fn dtls13_handshake_aes_256_gcm() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::Dtls13CipherSuite;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
@@ -485,7 +485,7 @@ fn dtls13_handshake_aes_256_gcm() {
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
     // Build a custom provider that only offers AES_256_GCM_SHA384
-    let default = aws_lc_rs::default_provider();
+    let default = ring::default_provider();
     let aes256_only: Vec<_> = default
         .dtls13_cipher_suites
         .iter()
@@ -558,14 +558,14 @@ fn dtls13_handshake_chacha20_poly1305() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::Dtls13CipherSuite;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let default = aws_lc_rs::default_provider();
+    let default = ring::default_provider();
     let chacha_only: Vec<_> = default
         .dtls13_cipher_suites
         .iter()
@@ -640,7 +640,7 @@ fn dtls13_handshake_secp256r1_key_exchange() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::NamedGroup;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
@@ -648,7 +648,7 @@ fn dtls13_handshake_secp256r1_key_exchange() {
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
     // Build a custom provider where the client only offers P-256
-    let default = aws_lc_rs::default_provider();
+    let default = ring::default_provider();
     let p256_only: Vec<_> = default
         .kx_groups
         .iter()
@@ -926,14 +926,14 @@ fn dtls13_hrr_with_p256_then_x25519() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::NamedGroup;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let default = aws_lc_rs::default_provider();
+    let default = ring::default_provider();
 
     // Client: offers both groups but P-256 is first (sends P-256 key_share)
     let client_groups: Vec<_> = default
@@ -1054,14 +1054,14 @@ fn dtls13_hrr_handshake_completes_after_packet_loss() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::NamedGroup;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let default = aws_lc_rs::default_provider();
+    let default = ring::default_provider();
 
     // Client: P-256 first (sends P-256 key_share)
     let client_groups: Vec<_> = default
@@ -1364,19 +1364,19 @@ fn dtls13_no_client_auth_retransmit_finished() {
 }
 
 #[test]
-#[cfg(feature = "rust-crypto")]
-fn dtls13_handshake_chacha20_poly1305_rust_crypto() {
+// fileOS fork: was the rust-crypto provider; now the ring provider.
+fn dtls13_handshake_chacha20_poly1305_ring() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::Dtls13CipherSuite;
-    use dimpl::crypto::rust_crypto;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let default = rust_crypto::default_provider();
+    let default = ring::default_provider();
     let chacha_only: Vec<_> = default
         .dtls13_cipher_suites
         .iter()
@@ -1385,7 +1385,7 @@ fn dtls13_handshake_chacha20_poly1305_rust_crypto() {
         .collect();
     assert!(
         !chacha_only.is_empty(),
-        "rust_crypto provider must have CHACHA20_POLY1305"
+        "ring provider must have CHACHA20_POLY1305"
     );
 
     let chacha_static: &'static [_] = Box::leak(chacha_only.into_boxed_slice());
@@ -1438,38 +1438,35 @@ fn dtls13_handshake_chacha20_poly1305_rust_crypto() {
 
     assert!(
         client_connected,
-        "Client should be connected with rust_crypto CHACHA20-POLY1305"
+        "Client should be connected with ring CHACHA20-POLY1305"
     );
     assert!(
         server_connected,
-        "Server should be connected with rust_crypto CHACHA20-POLY1305"
+        "Server should be connected with ring CHACHA20-POLY1305"
     );
 }
 
 #[test]
-#[cfg(feature = "rust-crypto")]
-fn dtls13_handshake_x25519_rust_crypto() {
+// fileOS fork: was the rust-crypto provider; now the ring provider.
+fn dtls13_handshake_x25519_ring() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::crypto::NamedGroup;
-    use dimpl::crypto::rust_crypto;
+    use dimpl::crypto::ring;
 
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let default = rust_crypto::default_provider();
+    let default = ring::default_provider();
     let x25519_only: Vec<_> = default
         .kx_groups
         .iter()
         .copied()
         .filter(|g| g.name() == NamedGroup::X25519)
         .collect();
-    assert!(
-        !x25519_only.is_empty(),
-        "rust_crypto provider must have X25519"
-    );
+    assert!(!x25519_only.is_empty(), "ring provider must have X25519");
 
     let x25519_static: &'static [_] = Box::leak(x25519_only.into_boxed_slice());
 
@@ -1521,10 +1518,10 @@ fn dtls13_handshake_x25519_rust_crypto() {
 
     assert!(
         client_connected,
-        "Client should be connected with rust_crypto X25519"
+        "Client should be connected with ring X25519"
     );
     assert!(
         server_connected,
-        "Server should be connected with rust_crypto X25519"
+        "Server should be connected with ring X25519"
     );
 }

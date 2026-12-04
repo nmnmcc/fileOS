@@ -1,6 +1,8 @@
-//! HMAC implementation using aws-lc-rs.
+//! HMAC implementation using ring.
+//!
+//! fileOS fork: ported from the aws-lc-rs provider of dimpl.
 
-use aws_lc_rs::hmac;
+use ring::hmac;
 
 use super::super::HmacProvider;
 use crate::CryptoError;
@@ -17,9 +19,9 @@ fn hmac_algorithm(hash: HashAlgorithm) -> Result<hmac::Algorithm, CryptoError> {
 
 /// HMAC provider implementation.
 #[derive(Debug)]
-pub(crate) struct AwsLcHmacProvider;
+pub(crate) struct RingHmacProvider;
 
-impl HmacProvider for AwsLcHmacProvider {
+impl HmacProvider for RingHmacProvider {
     fn hmac(
         &self,
         hash: HashAlgorithm,
@@ -37,4 +39,4 @@ impl HmacProvider for AwsLcHmacProvider {
 }
 
 /// Static instance of the HMAC provider.
-pub(crate) static HMAC_PROVIDER: AwsLcHmacProvider = AwsLcHmacProvider;
+pub(crate) static HMAC_PROVIDER: RingHmacProvider = RingHmacProvider;

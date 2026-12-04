@@ -1,20 +1,22 @@
-//! Secure random number generation using aws-lc-rs.
+//! Secure random number generation using ring.
+//!
+//! fileOS fork: ported from the aws-lc-rs provider of dimpl.
 
 use super::super::SecureRandom;
 use crate::{CryptoError, CryptoOperation};
 
 /// Secure random number generator implementation.
 #[derive(Debug)]
-pub(super) struct AwsLcSecureRandom;
+pub(super) struct RingSecureRandom;
 
-impl SecureRandom for AwsLcSecureRandom {
+impl SecureRandom for RingSecureRandom {
     fn fill(&self, buf: &mut [u8]) -> Result<(), CryptoError> {
-        use aws_lc_rs::rand::SecureRandom as _;
-        let rng = aws_lc_rs::rand::SystemRandom::new();
+        use ring::rand::SecureRandom as _;
+        let rng = ring::rand::SystemRandom::new();
         rng.fill(buf)
             .map_err(|_| CryptoError::OperationFailed(CryptoOperation::FillRandom))
     }
 }
 
 /// Static instance of the secure random generator.
-pub(super) static SECURE_RANDOM: AwsLcSecureRandom = AwsLcSecureRandom;
+pub(super) static SECURE_RANDOM: RingSecureRandom = RingSecureRandom;

@@ -39,7 +39,6 @@ use crate::dtls13::client::LocalEvent;
 use crate::dtls13::client::handshake_create_certificate;
 use crate::dtls13::client::handshake_create_certificate_verify;
 use crate::dtls13::client::signature_scheme_to_components;
-#[cfg(feature = "_crypto-common")]
 use crate::dtls13::client::verify_scheme_curve;
 use crate::dtls13::engine::Engine;
 use crate::dtls13::message::Body;
@@ -1072,7 +1071,6 @@ impl State {
                 crate::CertificateError::NoClientCertificateForVerification,
             ))?;
 
-        #[cfg(feature = "_crypto-common")]
         verify_scheme_curve(scheme, cert_der)?;
 
         let (hash_alg, sig_alg) = signature_scheme_to_components(scheme)?;
@@ -1512,7 +1510,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(feature = "rcgen")]
     fn auto_retains_hello_when_assembly_is_incomplete() {
         // The coverage check sees both bytes, but defragmentation stops at the
         // different message type, leaving both fragments queued for later.
@@ -1525,7 +1522,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rcgen")]
     fn auto_retains_hello_when_fragment_capacity_is_exceeded() {
         let fragments: Vec<_> = (0..51)
             .map(|offset| (MessageType::ClientHello, offset, 1))
@@ -1534,7 +1530,6 @@ mod tests {
         assert_auto_retains_unconsumed_hello(packet, true);
     }
 
-    #[cfg(feature = "rcgen")]
     fn client_hello_fragments(length: u32, fragments: &[(MessageType, u32, u32)]) -> Vec<u8> {
         let mut packet = Vec::new();
         // Each record holds at most eight parsed handshake fragments.
@@ -1558,7 +1553,6 @@ mod tests {
         packet
     }
 
-    #[cfg(feature = "rcgen")]
     fn assert_auto_retains_unconsumed_hello(packet: Vec<u8>, capacity_error: bool) {
         use crate::certificate::generate_self_signed_certificate;
         use crate::error::TransientError;

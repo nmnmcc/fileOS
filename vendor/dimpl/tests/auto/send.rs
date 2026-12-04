@@ -1,7 +1,5 @@
 //! Accepted byte counts and caller retries across version selection.
 
-#![cfg(feature = "rcgen")]
-
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

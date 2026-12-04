@@ -4,15 +4,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dimpl::Dtls;
-#[cfg(feature = "rcgen")]
 use dimpl::{Config, SrtpProfile};
 
 use crate::common::*;
-#[cfg(feature = "rcgen")]
 use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_configured_srtp_order_and_allowlist() {
     for cookie in [false, true] {
         for (client_profiles, server_profiles, expected) in SRTP_PROFILE_CASES {
@@ -34,7 +31,6 @@ fn dtls12_configured_srtp_order_and_allowlist() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_configured_srtp_default_server_behavior() {
     let (client, _) = handshake_with_srtp(
         Dtls::new_12,
@@ -54,7 +50,6 @@ fn dtls12_configured_srtp_default_server_behavior() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_disjoint_srtp_profiles_complete_without_srtp_keys() {
     let (client, server) = handshake_with_srtp(
         Dtls::new_12,
@@ -68,7 +63,6 @@ fn dtls12_disjoint_srtp_profiles_complete_without_srtp_keys() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_client_certificate_not_required() {
     use dimpl::certificate::generate_self_signed_certificate;
 
@@ -88,7 +82,6 @@ fn dtls12_client_certificate_not_required() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_empty_client_certificate_is_rejected_when_required() {
     use dimpl::certificate::generate_self_signed_certificate;
     use dimpl::{CertificateError, Error};
@@ -143,7 +136,6 @@ fn dtls12_empty_client_certificate_is_rejected_when_required() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_cookie_retry_proceeds_to_server_hello() {
     //! Verify that after HelloVerifyRequest, the ClientHello with cookie
     //! is properly processed and the server sends ServerHello (not another HVR).
@@ -259,7 +251,6 @@ fn dtls12_cookie_retry_proceeds_to_server_hello() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_parallel_handshakes_with_cookies() {
     //! Test multiple parallel DTLS handshakes to ensure cookie handling
     //! works correctly under concurrent load (the original bug scenario).
@@ -333,7 +324,6 @@ fn dtls12_parallel_handshakes_with_cookies() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_retransmit_no_cookie_after_cookie_sent() {
     //! Simulates the real Firefox bug scenario:
     //! 1. Client sends ClientHello (no cookie)
@@ -419,7 +409,6 @@ fn dtls12_retransmit_no_cookie_after_cookie_sent() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_retransmit_no_cookie_before_cookie_received() {
     //! Tests the specific bug scenario from webrtc deployments:
     //!
@@ -530,7 +519,6 @@ fn dtls12_retransmit_no_cookie_before_cookie_received() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_basic_handshake() {
     //! Complete a full dimpl-to-dimpl DTLS 1.2 handshake and verify both
     //! client and server reach the connected state.
@@ -582,7 +570,6 @@ fn dtls12_basic_handshake() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handshake_with_keying_material() {
     //! Complete a DTLS 1.2 handshake with SRTP profile configured and verify
     //! both sides derive identical SRTP keying material.
@@ -647,7 +634,6 @@ fn dtls12_handshake_with_keying_material() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_peer_certificate_exchange() {
     //! Complete a DTLS 1.2 handshake and verify the client can access the
     //! server's certificate and the server can access the client's certificate.
@@ -719,7 +705,6 @@ fn dtls12_peer_certificate_exchange() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handshake_client_certificate_auth() {
     //! Configure the server to require a client certificate, complete the
     //! handshake, and verify the server received and validated the client
@@ -790,19 +775,18 @@ fn dtls12_handshake_client_certificate_auth() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handshake_secp384r1_key_exchange() {
     //! Configure to use only P-384 for key exchange, complete the handshake,
     //! and verify both sides reach connected.
 
     use dimpl::certificate::generate_self_signed_certificate;
-    use dimpl::crypto::aws_lc_rs;
+    use dimpl::crypto::ring;
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
     // Build a crypto provider with only the P-384 key exchange group.
-    let mut provider = aws_lc_rs::default_provider();
+    let mut provider = ring::default_provider();
     let p384_vec: Vec<&'static dyn dimpl::crypto::SupportedKxGroup> = provider
         .kx_groups
         .iter()
@@ -861,7 +845,6 @@ fn dtls12_handshake_secp384r1_key_exchange() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handshake_timeout_expires() {
     //! Create client and server but never deliver packets. Trigger timeouts
     //! repeatedly and verify the handshake eventually times out/fails.
@@ -935,44 +918,20 @@ fn dtls12_handshake_p384_certificate() {
     //! Regression test: the server's ServerKeyExchange must sign with the
     //! same hash algorithm it advertises on the wire (SHA-384 for P-384).
 
-    use crate::ossl_helper::{DtlsCertOptions, DtlsPKeyType, OsslDtlsCert};
-
-    let client_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: DtlsPKeyType::EcDsaP384,
-    });
-    let server_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: DtlsPKeyType::EcDsaP384,
-    });
+    // fileOS fork: a fixed P-384 certificate and PKCS#8 key (tests/data,
+    // made once with the openssl command), not OpenSSL at test time.
+    let p384 = || dimpl::DtlsCertificate {
+        certificate: include_bytes!("../data/p384.der").to_vec(),
+        private_key: include_bytes!("../data/p384.pk8").to_vec(),
+    };
 
     let config = dtls12_config();
     let mut now = Instant::now();
 
-    let mut client = Dtls::new_12(
-        Arc::clone(&config),
-        dimpl::DtlsCertificate {
-            certificate: client_cert.x509.to_der().expect("client cert der"),
-            private_key: client_cert
-                .pkey
-                .private_key_to_der()
-                .expect("client key der"),
-        },
-        now,
-    );
+    let mut client = Dtls::new_12(Arc::clone(&config), p384(), now);
     client.set_active(true);
 
-    let mut server = Dtls::new_12(
-        config,
-        dimpl::DtlsCertificate {
-            certificate: server_cert.x509.to_der().expect("server cert der"),
-            private_key: server_cert
-                .pkey
-                .private_key_to_der()
-                .expect("server key der"),
-        },
-        now,
-    );
+    let mut server = Dtls::new_12(config, p384(), now);
     server.set_active(false);
 
     let mut client_connected = false;
@@ -1007,7 +966,6 @@ fn dtls12_handshake_p384_certificate() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_client_rejects_non_named_curve() {
     //! Rewrite the ServerKeyExchange curve_type to explicit_prime; the client must
     //! reject it as unsupported rather than fail later on the signature.
@@ -1044,7 +1002,6 @@ fn dtls12_client_rejects_non_named_curve() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_client_rejects_group_it_did_not_offer() {
     //! The client offers only X25519; rewrite the ServerKeyExchange group to P-256,
     //! which the provider supports but the client's kx_groups filter excludes. The

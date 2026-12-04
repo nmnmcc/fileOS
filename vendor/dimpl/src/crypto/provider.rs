@@ -26,21 +26,20 @@
 //! To use a custom crypto provider, create one and pass it to the [`Config`](crate::Config):
 //!
 //! ```
-//! # #[cfg(all(feature = "aws-lc-rs", feature = "rcgen"))]
 //! # fn main() {
 //! use std::sync::Arc;
 //! use std::time::Instant;
 //! use dimpl::{Config, Dtls, certificate};
-//! use dimpl::crypto::aws_lc_rs;
+//! use dimpl::crypto::ring;
 //!
 //! let cert = certificate::generate_self_signed_certificate().unwrap();
-//! // Use the default aws-lc-rs provider (implicit)
+//! // Use the default ring provider (implicit)
 //! let config = Arc::new(Config::default());
 //!
 //! // Or explicitly set the provider
 //! let config = Arc::new(
 //!     Config::builder()
-//!         .with_crypto_provider(aws_lc_rs::default_provider())
+//!         .with_crypto_provider(ring::default_provider())
 //!         .build()
 //!         .unwrap()
 //! );
@@ -55,8 +54,6 @@
 //!
 //! let dtls = Dtls::new_12(config, cert, Instant::now());
 //! # }
-//! # #[cfg(not(all(feature = "aws-lc-rs", feature = "rcgen")))]
-//! # fn main() {}
 //! ```
 //!
 //! # Implementing a Custom Provider
@@ -146,22 +143,11 @@ use std::fmt::Debug;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::OnceLock;
 
-#[cfg(feature = "_crypto-common")]
-use crate::CertificateError;
 use crate::CryptoError;
 use crate::buffer::{Buf, TmpBuf};
 use crate::crypto::{Aad, Nonce};
 use crate::dtls12::message::Dtls12CipherSuite;
 use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm};
-
-/// OID for the P-256 elliptic curve (secp256r1 / prime256v1).
-#[cfg(feature = "_crypto-common")]
-pub const OID_P256: spki::ObjectIdentifier =
-    spki::ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
-
-/// OID for the P-384 elliptic curve (secp384r1).
-#[cfg(feature = "_crypto-common")]
-pub const OID_P384: spki::ObjectIdentifier = spki::ObjectIdentifier::new_unwrap("1.3.132.0.34");
 
 // ============================================================================
 // Marker Trait
@@ -360,34 +346,6 @@ pub fn check_verify_scheme(
     }
 }
 
-/// Extract the EC curve ([`NamedGroup`]) from a DER-encoded X.509 certificate.
-///
-/// Used by DTLS 1.3 to verify that the [`SignatureScheme`](crate::types::SignatureScheme)
-/// in `CertificateVerify` is consistent with the peer's certificate key.
-#[cfg(feature = "_crypto-common")]
-pub fn cert_named_group(cert_der: &[u8]) -> Result<NamedGroup, CertificateError> {
-    use der::Decode;
-    use spki::ObjectIdentifier;
-    use x509_cert::Certificate as X509Certificate;
-
-    let cert = X509Certificate::from_der(cert_der).map_err(|_| CertificateError::ParseFailed)?;
-    let spki = cert.tbs_certificate().subject_public_key_info();
-
-    let curve_oid: ObjectIdentifier = spki
-        .algorithm
-        .parameters
-        .as_ref()
-        .ok_or(CertificateError::MissingEcCurveParameter)?
-        .decode_as()
-        .map_err(|_| CertificateError::InvalidEcCurveParameter)?;
-
-    match curve_oid {
-        OID_P256 => Ok(NamedGroup::Secp256r1),
-        OID_P384 => Ok(NamedGroup::Secp384r1),
-        _ => Err(CertificateError::UnsupportedEcCurve),
-    }
-}
-
 /// Private key parser (factory for SigningKey).
 pub trait KeyProvider: CryptoSafe {
     /// Parse and load a private key from DER/PEM bytes.
@@ -483,7 +441,7 @@ pub trait SupportedDtls13CipherSuite: CryptoSafe {
 ///
 /// This struct holds references to all cryptographic components needed
 /// for DTLS. Users can provide custom implementations of each component
-/// to replace the default aws-lc-rs-based provider.
+/// to replace the default ring-based provider.
 ///
 /// # Version-Specific Components
 ///
@@ -501,12 +459,11 @@ pub trait SupportedDtls13CipherSuite: CryptoSafe {
 /// # Example
 ///
 /// ```
-/// # #[cfg(feature = "aws-lc-rs")]
 /// # fn main() {
-/// use dimpl::crypto::{CryptoProvider, aws_lc_rs};
+/// use dimpl::crypto::{CryptoProvider, ring};
 ///
 /// // Use the default provider
-/// let provider = aws_lc_rs::default_provider();
+/// let provider = ring::default_provider();
 ///
 /// // Or build a custom one (using defaults for demonstration)
 /// let custom_provider = CryptoProvider {
@@ -523,8 +480,6 @@ pub trait SupportedDtls13CipherSuite: CryptoSafe {
 ///     dtls13_cipher_suites: provider.dtls13_cipher_suites,
 /// };
 /// # }
-/// # #[cfg(not(feature = "aws-lc-rs"))]
-/// # fn main() {}
 /// ```
 #[derive(Debug, Clone)]
 pub struct CryptoProvider {
@@ -590,15 +545,12 @@ impl CryptoProvider {
     /// # Example
     ///
     /// ```
-    /// # #[cfg(feature = "aws-lc-rs")]
     /// # fn main() {
-    /// use dimpl::crypto::{CryptoProvider, aws_lc_rs};
+    /// use dimpl::crypto::{CryptoProvider, ring};
     ///
     /// // Install a default provider (can only be called once per process)
-    /// CryptoProvider::install_default(aws_lc_rs::default_provider());
+    /// CryptoProvider::install_default(ring::default_provider());
     /// # }
-    /// # #[cfg(not(feature = "aws-lc-rs"))]
-    /// # fn main() {}
     /// ```
     pub fn install_default(provider: CryptoProvider) {
         DEFAULT
@@ -628,31 +580,27 @@ impl CryptoProvider {
     }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::cert_named_group;
+
+    // fileOS fork: the certificates come from the fork's own generator and
+    // the provider check data, in place of rcgen.
 
     #[test]
     fn cert_named_group_p256() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+        let cert = crate::certificate::generate_self_signed_certificate().unwrap();
 
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let group = cert_named_group(&cert.certificate).unwrap();
         assert_eq!(group, NamedGroup::Secp256r1);
     }
 
     #[test]
     fn cert_named_group_p384() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
+        let cert = include_bytes!("validation/p384_cert.der");
 
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let group = cert_named_group(cert).unwrap();
         assert_eq!(group, NamedGroup::Secp384r1);
     }
 

@@ -2678,7 +2678,7 @@ impl RecordHandler for Engine {
     }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

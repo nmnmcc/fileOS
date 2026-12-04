@@ -15,6 +15,7 @@
 //! local/<app>.<name>.watch the position of a watch of an app
 //! local/cache/<app>/       the cache files of each app, on this node only
 //! auth.cbor               sign-in: passkeys and refresh tokens (hashed)
+//! dtls.cert               the DTLS key and certificate of the node, for WebRTC
 //! gateway.token           the token for the local gateway
 //! gateway.addr            the address the gateway listens on, while it runs
 //! ```
@@ -234,6 +235,31 @@ impl Store {
     /// When the file cannot be written.
     pub fn set_auth(&self, bytes: &[u8]) -> Result<(), Error> {
         write_atomic(&self.dir.join("auth.cbor"), bytes)
+    }
+
+    /// The DTLS key and certificate of this node, as `fileos-rtc` keeps
+    /// them, if they were made.
+    ///
+    /// # Errors
+    ///
+    /// When the file is there but cannot be read.
+    pub fn dtls_certificate(&self) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.dir.join("dtls.cert");
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
+
+    /// Keeps the DTLS key and certificate of this node. The file holds a
+    /// private key; it is written like `node.key`.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn set_dtls_certificate(&self, bytes: &[u8]) -> Result<(), Error> {
+        write_atomic(&self.dir.join("dtls.cert"), bytes)
     }
 
     /// The token that a local client gives to the gateway. It is made the first time.

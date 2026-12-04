@@ -63,7 +63,7 @@ The budgets are for a laptop with 4 cores and 8 GB of RAM. We will change the bu
 1. **We review every new external dependency.** Say in the PR why it is needed and how much time it adds to the clean build (compare `cargo build --timings` before and after). Judge it by build time, binary size and what it brings with it (a second cryptography library or HTTP stack, a banned crate, heavy procedural macros, build scripts, C or C++). Do not judge it by its number of crates: a library in many small crates can cost less than one large crate.
 2. Put it once in the root `Cargo.toml` under `[workspace.dependencies]`, with `default-features = false`. Switch on only the features you use.
 3. One version of each crate. `cargo deny check` does not let two versions in, because each copy gets compiled by itself. When an upstream crate brings a second version that we cannot take out, put it under `skip` in `deny.toml`, with the reason.
-4. No C or C++ that needs cmake. Small C code that the `cc` crate compiles is allowed, such as the code in `ring`. For TLS, use rustls with the `ring` backend. `fileos` comes as one executable; it loads only the `.app` files that the user gives it.
+4. No C or C++ that needs cmake. Small C code that the `cc` crate compiles is allowed, such as the code in `ring`. TLS is rustls with ring; DTLS is our dimpl fork with the fileOS ring provider. No other crypto back end (aws-lc, OpenSSL, RustCrypto) goes in. `fileos` comes as one executable; it loads only the `.app` files that the user gives it.
 5. Keep heavy dependencies inside the crate that needs them, so changes in other places do not rebuild them: wasmtime is only in `fileos-runtime`, and libp2p is only in `fileos-net`.
 
 ### Writing code that compiles fast
@@ -107,6 +107,7 @@ crates/
   fileos-tree       new, not used yet: files and dirs on an authority: signed changes, one journal, accounts, keys by dir (sans-IO, portable)
   fileos-content    content in chunks named by BLAKE3, and encrypted chunks; fileos-dir and fileos-tree use it (sans-IO, portable)
   fileos-auth       sign-in: passkeys, tokens and DPoP
+  fileos-rtc        WebRTC: for now, the DTLS certificate of the node (not built by default yet)
   fileos-id         identities: did:fileos, node certificates, identity links (portable)
   fileos-wire       frames on WebRTC data channels: channels, HTTP exchanges, credit, the hello (portable; not used yet)
   fileos-core       formats: CBOR, ed25519, BLAKE3 (bottom of the graph, portable)
@@ -119,6 +120,7 @@ wit/
   fileos.wit        the interfaces between the core and components (MIT OR Apache-2.0)
 vendor/             forks of outside crates that we own, each with its own license
   dcsctp            SCTP for WebRTC data channels (Apache-2.0)
+  dimpl             DTLS 1.2 and 1.3, with the fileOS ring provider (MIT OR Apache-2.0)
 ```
 
 `fileos-tree` is the data layer of the planned design (see the docs page "Self-hosting: the authority, access and accounts"). It is not in `default-members`, so `cargo build` and `budget` do not build it until the node uses it; `check` builds and tests it. Parts that are not built yet panic with "not built yet" and the name of the work package, so no test passes on an empty answer.

@@ -637,7 +637,6 @@ mod tests {
     use super::*;
     use crate::Config;
 
-    #[cfg(feature = "rcgen")]
     fn cert_auth_mode(config: &Config) -> AuthMode {
         let cert = crate::certificate::generate_self_signed_certificate().expect("generate cert");
         let private_key = config
@@ -652,7 +651,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rcgen")]
     fn certificate_mode_rejects_psk_suites() {
         let config = Arc::new(Config::default());
         let auth = cert_auth_mode(&config);
@@ -670,7 +668,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rcgen")]
     fn certificate_mode_accepts_ecdhe_suites() {
         let config = Arc::new(Config::default());
         let auth = cert_auth_mode(&config);

@@ -127,7 +127,6 @@ pub fn dtls13_config_with_mtu(mtu: usize) -> Arc<Config> {
 /// Create a connected DTLS 1.3 client/server pair with self-signed certificates.
 ///
 /// Returns `(client, server, now)` with the handshake already completed.
-#[cfg(feature = "rcgen")]
 pub fn setup_connected_13_pair(now: Instant) -> (Dtls, Dtls, Instant) {
     use dimpl::certificate::generate_self_signed_certificate;
 

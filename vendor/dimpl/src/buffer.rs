@@ -96,7 +96,7 @@ impl Buf {
     }
 }
 
-// aws-lc-rs AEAD operations require Extend<&u8> for appending authentication tags
+// ring (and aws-lc-rs) AEAD operations require Extend<&u8> for appending authentication tags
 impl<'a> Extend<&'a u8> for Buf {
     fn extend<T: IntoIterator<Item = &'a u8>>(&mut self, iter: T) {
         self.data.extend(iter.into_iter().copied());
@@ -199,40 +199,6 @@ impl<'a> AsRef<[u8]> for TmpBuf<'a> {
 impl<'a> AsMut<[u8]> for TmpBuf<'a> {
     fn as_mut(&mut self) -> &mut [u8] {
         &mut self.0[..self.1]
-    }
-}
-
-#[cfg(feature = "rust-crypto")]
-impl<'a> aes_gcm::aead::Buffer for TmpBuf<'a> {
-    fn extend_from_slice(&mut self, other: &[u8]) -> Result<(), aes_gcm::aead::Error> {
-        // Check if there's enough capacity in the underlying slice
-        let available = self.0.len() - self.1;
-        if available < other.len() {
-            return Err(aes_gcm::aead::Error);
-        }
-        // Copy the data into the buffer
-        self.0[self.1..self.1 + other.len()].copy_from_slice(other);
-        self.1 += other.len();
-        Ok(())
-    }
-
-    fn truncate(&mut self, len: usize) {
-        if len <= self.1 {
-            self.1 = len;
-        }
-    }
-}
-
-/// Implement the `aead::Buffer` trait for `Buf` to support in-place AEAD operations.
-#[cfg(feature = "rust-crypto")]
-impl aes_gcm::aead::Buffer for Buf {
-    fn extend_from_slice(&mut self, other: &[u8]) -> Result<(), aes_gcm::aead::Error> {
-        self.data.extend_from_slice(other);
-        Ok(())
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.data.truncate(len);
     }
 }
 

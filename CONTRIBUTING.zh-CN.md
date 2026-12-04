@@ -63,7 +63,7 @@ direnv allow
 1. **每个新增的外部依赖都要评审。** 在 PR 中说明为什么需要它，以及它让全新编译多花了多少时间（对比前后的 `cargo build --timings`）。评判一个依赖，看的是构建时间、二进制体积和它带进来了什么（第二套加密库或 HTTP 栈、被禁用的 crate、沉重的过程宏、构建脚本、C 或 C++），而不是 crate 数量：拆分成小 crate 的库，代价可能比一个大 crate 更小。
 2. 只在根目录 `Cargo.toml` 的 `[workspace.dependencies]` 中声明一次，使用 `default-features = false`，只开启用到的功能。
 3. 每个库只允许一个版本。`cargo deny check` 会拒绝重复版本，因为每个副本都要单独编译。上游 crate 带来、我们无法去掉的第二个版本，写进 `deny.toml` 的 `skip`，并注明原因。
-4. 不使用需要 cmake 的 C 或 C++ 代码。由 `cc` crate 编译的小型 C 代码可以使用，例如 `ring` 里的代码。TLS 使用 rustls 的 `ring` 后端。`fileos` 以单个可执行文件发布，只加载用户给它的 `.app` 文件。
+4. 不使用需要 cmake 的 C 或 C++ 代码。由 `cc` crate 编译的小型 C 代码可以使用，例如 `ring` 里的代码。TLS 使用 rustls 和 ring；DTLS 使用我们的 dimpl 分支和 fileOS 的 ring 提供者。不引入其他加密后端（aws-lc、OpenSSL、RustCrypto）。`fileos` 以单个可执行文件发布，只加载用户给它的 `.app` 文件。
 5. 重型依赖只放在需要它的 crate 里，这样改动其他代码时不会重编它们：wasmtime 只在 `fileos-runtime` 里，libp2p 只在 `fileos-net` 里。
 
 ### 写出编译快的代码
@@ -104,6 +104,7 @@ crates/
   fileos-tree       新建，尚未使用：权威节点上的文件和目录：签名的修改、一条日志、账号、按目录的密钥（sans-IO，可移植）
   fileos-content    按 BLAKE3 命名的内容分块与加密分块；fileos-dir 和 fileos-tree 都使用它（sans-IO，可移植）
   fileos-auth       登录：通行密钥、令牌与 DPoP
+  fileos-rtc        WebRTC：目前只有节点的 DTLS 证书（暂不默认构建）
   fileos-id         身份：did:fileos、节点证书、身份链接（可移植）
   fileos-wire       WebRTC 数据通道上的帧：通道、HTTP 交换、额度、hello（可移植；尚未使用）
   fileos-core       格式：CBOR、ed25519、BLAKE3（依赖图最底层，可移植）
@@ -116,6 +117,7 @@ wit/
   fileos.wit        内核与组件之间的接口（MIT OR Apache-2.0）
 vendor/             我们自己维护的外部 crate 分支，各自使用自己的许可证
   dcsctp            WebRTC 数据通道使用的 SCTP（Apache-2.0）
+  dimpl             DTLS 1.2 和 1.3，使用 fileOS 的 ring 提供者（MIT OR Apache-2.0）
 ```
 
 `fileos-tree` 是计划中新设计的数据层（见文档页面“自托管：权威、访问与账号”）。它不在 `default-members` 中，所以在节点使用它之前，`cargo build` 和 `budget` 不会构建它；`check` 会构建并测试它。尚未实现的部分会以“not built yet”和工作包的名字 panic，因此没有测试会因为空结果而误通过。

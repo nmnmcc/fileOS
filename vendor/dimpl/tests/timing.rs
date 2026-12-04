@@ -1,5 +1,3 @@
-#![cfg(feature = "rcgen")]
-
 use std::mem;
 use std::ops::Range;
 use std::sync::Arc;

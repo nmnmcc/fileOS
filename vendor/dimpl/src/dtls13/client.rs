@@ -420,8 +420,12 @@ impl State {
     }
 
     fn send_client_hello(self, client: &mut Client) -> Result<Self, InternalError> {
-        // unwrap: is ok because we set the random in handle_timeout
-        let random = client.random.unwrap();
+        // fileOS fork: handle_timeout sets the random. A packet that comes
+        // before the first handle_timeout gets here with none: that is an
+        // error, not a panic (upstream had an unwrap here).
+        let Some(random) = client.random else {
+            return Err(Error::InvalidState(crate::InvalidStateError::NoClientRandom).into());
+        };
 
         // Determine flight number: 1 for initial CH, 3 for HRR retry
         let flight_no = if client.hello_retry { 3 } else { 1 };
@@ -873,7 +877,6 @@ impl State {
                 crate::CertificateError::NoServerCertificateForVerification,
             ))?;
 
-        #[cfg(feature = "_crypto-common")]
         verify_scheme_curve(scheme, cert_der)?;
 
         let (hash_alg, sig_alg) = signature_scheme_to_components(scheme)?;
@@ -1476,7 +1479,6 @@ pub(crate) fn signature_scheme_to_components(
 
 /// RFC 8446 §4.4.3: For ECDSA schemes, verify the curve in the [`SignatureScheme`]
 /// matches the certificate's public key curve.
-#[cfg(feature = "_crypto-common")]
 pub(crate) fn verify_scheme_curve(scheme: SignatureScheme, cert_der: &[u8]) -> Result<(), Error> {
     if let Some(expected_group) = scheme.named_group() {
         let cert_group =
@@ -1521,7 +1523,7 @@ impl LocalEvent {
     }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 

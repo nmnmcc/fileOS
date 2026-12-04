@@ -49,7 +49,7 @@ When the work is done (the pull request is merged or closed, or the work is drop
 ## Rules for the code
 
 - Compile time is a feature. A pull request over the budget is not merged. Keep generics from spreading (inner-function pattern), use `dyn Trait` at crate edges, use few procedural macros. No `async-trait`. No code generation in `build.rs`.
-- Every new external dependency needs a reason in the pull request and its cost to a clean build. Put it once in the root `Cargo.toml` under `[workspace.dependencies]` with `default-features = false`. One version of every crate. No C or C++ that needs cmake. TLS is rustls with `ring`.
+- Every new external dependency needs a reason in the pull request and its cost to a clean build. Put it once in the root `Cargo.toml` under `[workspace.dependencies]` with `default-features = false`. One version of every crate. No C or C++ that needs cmake. TLS is rustls with ring; DTLS is our dimpl fork with the fileOS ring provider.
 - Dependencies between crates go down only. `fileos-core` uses no other fileOS crate; apps depend only on `fileos-app`; `fileos` stays thin. The layout is in CONTRIBUTING.md under "Workspace layout".
 - Crates with `portable = true` in `[package.metadata.fileos]` must build for `wasm32-unknown-unknown`: no threads, files, sockets or clocks in them.
 - Protocol logic is sans-IO, so it runs in the simulation in `fileos-sim`.

@@ -52,11 +52,7 @@ pub enum Psk {
     },
 }
 
-#[cfg(feature = "aws-lc-rs")]
-use crate::crypto::aws_lc_rs;
-
-#[cfg(feature = "rust-crypto")]
-use crate::crypto::rust_crypto;
+use crate::crypto::ring;
 
 /// DTLS configuration shared by all connections.
 ///
@@ -436,8 +432,8 @@ impl ConfigBuilder {
 
     /// Set a custom crypto provider.
     ///
-    /// If not set, the default aws-lc-rs provider will be used, if the feature
-    /// flag `aws-lc-rs` is enabled.
+    /// If not set, the default ring provider will be used (fileOS fork: it is
+    /// always built).
     pub fn with_crypto_provider(mut self, provider: CryptoProvider) -> Self {
         self.crypto_provider = Some(provider);
         self
@@ -556,9 +552,7 @@ impl ConfigBuilder {
     /// The crypto provider is selected in the following priority order:
     /// 1. Explicit provider set via `with_crypto_provider()`
     /// 2. Default provider installed via `CryptoProvider::install_default()`
-    /// 3. AWS-LC provider (if `aws-lc-rs` feature is enabled)
-    /// 4. RustCrypto provider (if `rust-crypto` feature is enabled)
-    /// 5. Panic if no provider is available
+    /// 3. The ring provider (fileOS fork: always there, so this never panics)
     pub fn build(self) -> Result<Config, Error> {
         if self.handshake_timeout.is_zero() || self.handshake_timeout > MAX_TIMING_DURATION {
             return Err(ConfigError::InvalidHandshakeTimeout.into());
@@ -576,19 +570,8 @@ impl ConfigBuilder {
 
         let crypto_provider = self
             .crypto_provider
-            .or_else(|| CryptoProvider::get_default().cloned());
-
-        #[cfg(feature = "aws-lc-rs")]
-        let crypto_provider = crypto_provider.or_else(|| Some(aws_lc_rs::default_provider()));
-
-        #[cfg(feature = "rust-crypto")]
-        let crypto_provider = crypto_provider.or_else(|| Some(rust_crypto::default_provider()));
-
-        let crypto_provider = crypto_provider.expect(
-            "No crypto provider available. Either set one explicitly via \
-             with_crypto_provider(), install a default via CryptoProvider::install_default(), \
-             or enable the 'aws-lc-rs' or 'rust-crypto' feature.",
-        );
+            .or_else(|| CryptoProvider::get_default().cloned())
+            .unwrap_or_else(ring::default_provider);
 
         // Always validate the crypto provider
         crypto_provider.validate()?;
@@ -1096,6 +1079,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "fileOS fork: needs PSK_AES128_CCM_8, and the ring provider has no AES-CCM"]
     fn psk_with_cert_dtls12_and_empty_kx_groups_rejected() {
         struct DummyResolver;
         impl PskResolver for DummyResolver {
@@ -1152,6 +1136,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "fileOS fork: needs PSK_AES128_CCM_8, and the ring provider has no AES-CCM"]
     fn psk_client_with_empty_kx_groups_builds() {
         struct DummyResolver;
         impl PskResolver for DummyResolver {
@@ -1174,10 +1159,9 @@ mod tests {
 
     #[test]
     fn filter_with_explicit_provider() {
-        #[cfg(feature = "aws-lc-rs")]
         {
             let config = Config::builder()
-                .with_crypto_provider(aws_lc_rs::default_provider())
+                .with_crypto_provider(ring::default_provider())
                 .dtls12_cipher_suites(&[Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384])
                 .dtls13_cipher_suites(&[Dtls13CipherSuite::AES_128_GCM_SHA256])
                 .kx_groups(&[NamedGroup::X25519, NamedGroup::Secp256r1])

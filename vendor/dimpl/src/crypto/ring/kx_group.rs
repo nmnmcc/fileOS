@@ -1,7 +1,9 @@
-//! Key exchange group implementations using aws-lc-rs.
+//! Key exchange group implementations using ring.
+//!
+//! fileOS fork: ported from the aws-lc-rs provider of dimpl.
 
-use aws_lc_rs::agreement::{ECDH_P256, ECDH_P384, UnparsedPublicKey, X25519};
-use aws_lc_rs::agreement::{EphemeralPrivateKey, agree_ephemeral};
+use ring::agreement::{ECDH_P256, ECDH_P384, UnparsedPublicKey, X25519};
+use ring::agreement::{EphemeralPrivateKey, agree_ephemeral};
 
 use super::super::{ActiveKeyExchange, SupportedKxGroup};
 use crate::buffer::Buf;
@@ -33,7 +35,7 @@ impl EcdhKeyExchange {
             _ => return Err(CryptoError::UnsupportedKeyExchangeGroup(group)),
         };
 
-        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let rng = ring::rand::SystemRandom::new();
         let private_key = EphemeralPrivateKey::generate(algorithm, &rng)
             .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
 
@@ -51,7 +53,7 @@ impl EcdhKeyExchange {
         })
     }
 
-    fn algorithm(&self) -> &'static aws_lc_rs::agreement::Algorithm {
+    fn algorithm(&self) -> &'static ring::agreement::Algorithm {
         match self.group {
             NamedGroup::X25519 => &X25519,
             NamedGroup::Secp256r1 => &ECDH_P256,
@@ -70,17 +72,12 @@ impl ActiveKeyExchange for EcdhKeyExchange {
         let algorithm = self.algorithm();
         let peer_key = UnparsedPublicKey::new(algorithm, peer_pub);
 
-        // RFC 7748 §6.1: agree_ephemeral rejects non-contributory shared secrets internally
-        agree_ephemeral(
-            self.private_key,
-            peer_key,
-            "ECDH agreement failed",
-            |secret| {
-                out.clear();
-                out.extend_from_slice(secret);
-                Ok(())
-            },
-        )
+        // RFC 7748 §6.1: agree_ephemeral rejects non-contributory shared secrets internally,
+        // and ring refuses a peer key that is not on the curve.
+        agree_ephemeral(self.private_key, &peer_key, |secret| {
+            out.clear();
+            out.extend_from_slice(secret);
+        })
         .map_err(|_| CryptoError::InvalidPublicKey(self.group))
     }
 

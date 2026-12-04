@@ -263,16 +263,9 @@ mod tests {
         }};
     }
 
-    /// We need a concrete HmacProvider for tests. Use the default feature-gated one.
+    /// We need a concrete HmacProvider for tests. Use the ring one (fileOS fork).
     fn hmac_provider() -> &'static dyn HmacProvider {
-        #[cfg(feature = "aws-lc-rs")]
-        {
-            &crate::crypto::aws_lc_rs::hmac::HMAC_PROVIDER
-        }
-        #[cfg(all(not(feature = "aws-lc-rs"), feature = "rust-crypto"))]
-        {
-            &crate::crypto::rust_crypto::hmac::HMAC_PROVIDER
-        }
+        &crate::crypto::ring::hmac::HMAC_PROVIDER
     }
 
     // ========================================================================

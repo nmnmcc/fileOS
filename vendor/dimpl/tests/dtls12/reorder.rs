@@ -1,7 +1,6 @@
 //! DTLS 1.2 packet reordering, replay, and duplicate tests.
 
 use std::sync::Arc;
-#[cfg(feature = "rcgen")]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -11,17 +10,11 @@ use crate::common::*;
 
 #[test]
 fn dtls12_discards_scrambled_datagram_and_accepts_clean_retransmission() {
-    use dimpl::{Config, DtlsCertificate};
+    use dimpl::Config;
 
-    use crate::ossl_helper::{DtlsCertOptions, OsslDtlsCert};
-
-    let certificate = || {
-        let cert = OsslDtlsCert::new(DtlsCertOptions::default());
-        DtlsCertificate {
-            certificate: cert.x509.to_der().expect("certificate DER"),
-            private_key: cert.pkey.private_key_to_der().expect("private key DER"),
-        }
-    };
+    // fileOS fork: the certificates come from dimpl's own generator, not OpenSSL.
+    let certificate =
+        || dimpl::certificate::generate_self_signed_certificate().expect("generate certificate");
     let config = Arc::new(
         Config::builder()
             .use_server_cookie(false)
@@ -117,7 +110,6 @@ fn dtls12_discards_scrambled_datagram_and_accepts_clean_retransmission() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handles_duplicate_packets() {
     use dimpl::certificate::generate_self_signed_certificate;
 
@@ -183,7 +175,6 @@ fn dtls12_handles_duplicate_packets() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handles_out_of_order_packets() {
     use dimpl::certificate::generate_self_signed_certificate;
 
@@ -246,7 +237,6 @@ fn dtls12_handles_out_of_order_packets() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_replay_window_rejects_old_app_data() {
     //! After handshake, send 100 app data messages from client to server.
     //! Then replay the very first encrypted packet. The replayed packet
@@ -344,7 +334,6 @@ fn dtls12_replay_window_rejects_old_app_data() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_replay_window_rejects_duplicate_app_data() {
     //! After handshake, send one app data message. Deliver it, then deliver
     //! the exact same encrypted packet again. Only one copy should be received.
@@ -426,7 +415,6 @@ fn dtls12_replay_window_rejects_duplicate_app_data() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_handles_delayed_burst_delivery() {
     //! During handshake, hold all packets for 3 rounds of timeouts, then
     //! deliver them all at once in a burst. Verify handshake still completes.

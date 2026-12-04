@@ -95,7 +95,6 @@
 //! # Example (Sans‑IO loop)
 //!
 //! ```rust,no_run
-//! # #[cfg(feature = "rcgen")]
 //! # {
 //! use std::sync::Arc;
 //! use std::time::Instant;
@@ -268,7 +267,6 @@ pub use error::{
 mod config;
 pub use config::{Config, ConfigBuilder, Psk, PskResolver};
 
-#[cfg(feature = "rcgen")]
 pub mod certificate;
 
 pub mod crypto;
@@ -363,7 +361,7 @@ fn client_hello_handshake(packet: &[u8]) -> Option<&[u8]> {
 /// minimum a real DTLS 1.2 ClientHello can carry. A header-only fake
 /// or a CH whose declared length cannot fit a valid 1.2 body fails the
 /// check.
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(test)]
 fn looks_like_client_hello(packet: &[u8]) -> bool {
     let Some(record_body) = client_hello_handshake(packet) else {
         return false;
@@ -961,7 +959,6 @@ impl fmt::Debug for Output<'_> {
 }
 
 #[cfg(test)]
-#[cfg(feature = "rcgen")]
 mod test {
     use std::panic::UnwindSafe;
 
@@ -1147,7 +1144,9 @@ mod test {
         let config = Arc::new(
             Config::builder()
                 .with_psk_client(b"identity".to_vec(), Arc::new(FixedPsk))
-                .dtls12_cipher_suites(&[Dtls12CipherSuite::PSK_AES128_CCM_8])
+                // fileOS fork: ECDHE_PSK in place of PSK_AES128_CCM_8, which
+                // the ring provider does not have. It is PSK-only too.
+                .dtls12_cipher_suites(&[Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256])
                 .dtls13_cipher_suites(&[])
                 .build()
                 .expect("PSK-only DTLS 1.2 config should build"),

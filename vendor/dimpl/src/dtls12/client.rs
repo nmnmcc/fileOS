@@ -365,8 +365,12 @@ impl State {
     fn send_client_hello(self, client: &mut Client) -> Result<Self, InternalError> {
         let session_id = client.session_id.unwrap_or_else(SessionId::empty);
         let cookie = client.cookie.unwrap_or_else(Cookie::empty);
-        // unwrap: is ok because we set the random in handle_timeout
-        let random = client.random.unwrap();
+        // fileOS fork: handle_timeout sets the random. A packet that comes
+        // before the first handle_timeout gets here with none: that is an
+        // error, not a panic (upstream had an unwrap here).
+        let Some(random) = client.random else {
+            return Err(Error::InvalidState(crate::InvalidStateError::NoClientRandom).into());
+        };
 
         // Determine flight number: 1 for initial CH, 3 for retransmit with cookie
         let flight_no = if client.cookie.is_none() { 1 } else { 3 };
@@ -1560,7 +1564,6 @@ mod tests {
         packet
     }
 
-    #[cfg(feature = "rcgen")]
     #[test]
     fn server_cannot_select_an_unoffered_srtp_profile() {
         let config = Arc::new(
@@ -1647,9 +1650,11 @@ mod tests {
     #[test]
     fn derive_keys_without_server_random_is_invalid_state() {
         let mut client = psk_client();
+        // fileOS fork: ECDHE_PSK in place of PSK_AES128_CCM_8, which the ring
+        // provider does not have. Any suite the provider has will do here.
         client
             .engine
-            .set_cipher_suite(Dtls12CipherSuite::PSK_AES128_CCM_8);
+            .set_cipher_suite(Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256);
 
         let err = State::derive_keys(&mut client).expect_err("derive_keys requires server random");
 

@@ -9,7 +9,8 @@ members = ["crates/*", "apps/*", "vendor/*"]
 # it in. Not fileos-wire: it has no users yet. `check` still checks every crate.
 # Not fileos-content and fileos-tree: they are new and not used by the node
 # yet (fileos-dir builds fileos-content as a dependency). They come in with
-# the switch to the authority.
+# the switch to the authority. Not fileos-rtc: it goes in this list when the
+# node uses it, and the forks come in with it.
 default-members = [
   "crates/fileos",
   "crates/fileos-auth",
@@ -203,6 +204,27 @@ arbitrary = { version = "1.5.0", default-features = false, features = [
 itertools = { version = "0.14.0", default-features = false, features = [
   "use_std",
 ] }
+
+# Our fork of dimpl, DTLS for WebRTC (vendor/dimpl, MIT OR Apache-2.0). Its
+# only crypto back end is ring. The crates below it are for the fork only
+# (log is above, with dcsctp).
+dimpl = { path = "vendor/dimpl", version = "0.9.0" }
+# A second major version beside nom 7, which only a dev dependency
+# (x509-parser) brings, so cargo deny lets it in.
+nom = { version = "8.0.0", default-features = false, features = ["std"] }
+once_cell = { version = "1.21.3", default-features = false, features = ["std"] }
+rand = { version = "0.10.4", default-features = false, features = [
+  "std",
+  "std_rng",
+] }
+arrayvec = { version = "0.7.6", default-features = false, features = ["std"] }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1.9.0", default-features = false, features = ["alloc"] }
+# One AES block for the DTLS 1.3 record number mask; ring has none.
+aes = { version = "0.9.0", default-features = false }
+# Tests of the dimpl fork only.
+env_logger = { version = "0.11.9", default-features = false }
+x509-parser = { version = "0.18.1", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

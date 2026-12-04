@@ -1,5 +1,3 @@
-#![cfg(feature = "rcgen")]
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
