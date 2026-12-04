@@ -46,9 +46,6 @@ fileos-net = { path = "crates/fileos-net", version = "0.1.0" }
 fileos-gateway = { path = "crates/fileos-gateway", version = "0.1.0" }
 fileos-node = { path = "crates/fileos-node", version = "0.1.0" }
 fileos-app = { path = "apps/fileos-app", version = "0.1.0" }
-# Vendored forks that we own (see vendor/<name>/FORK.md). Each keeps its own
-# license.
-dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }
 
 # The Wasm app SDK uses WIT. Native code uses Wasmtime on the host side.
 wit-bindgen = { version = "0.63.0", default-features = false, features = [

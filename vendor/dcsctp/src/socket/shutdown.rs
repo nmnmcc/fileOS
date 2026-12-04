@@ -138,7 +138,7 @@ pub(crate) fn handle_shutdown_ack(state: &mut State, ctx: &mut Context, header: 
             //   If an endpoint is in the SHUTDOWN-ACK-SENT state and receives a SHUTDOWN ACK,
             //   it MUST stop the T2-shutdown timer, send a SHUTDOWN COMPLETE chunk to its peer,
             //   and remove all record of the association.
-            ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+            ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                 tcb.new_packet()
                     .add(&Chunk::ShutdownComplete(ShutdownCompleteChunk { tag_reflected: false }))
                     .build(),
@@ -161,7 +161,7 @@ pub(crate) fn handle_shutdown_ack(state: &mut State, ctx: &mut Context, header: 
             //   Verification Tag field of the outbound packet with the Verification Tag
             //   received in the SHUTDOWN ACK chunk and set the T bit in the Chunk Flags to
             //   indicate that the Verification Tag is reflected.
-            ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+            ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                 SctpPacketBuilder::new(
                     header.verification_tag,
                     ctx.options.local_port,
@@ -226,7 +226,7 @@ pub(crate) fn handle_t2_shutdown_timeout(
         _ => unreachable!(),
     };
 
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
         tcb.new_packet()
             .add(&Chunk::Abort(AbortChunk {
                 tag_reflected: false,
@@ -321,7 +321,7 @@ pub(crate) fn maybe_send_shutdown_ack(state: &mut State, ctx: &mut Context, now:
 }
 
 pub(crate) fn send_shutdown(tcb: &TransmissionControlBlock, ctx: &mut Context) {
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
         tcb.new_packet()
             .add(&Chunk::Shutdown(ShutdownChunk {
                 cumulative_tsn_ack: tcb.data_tracker.last_cumulative_acked_tsn(),
@@ -332,7 +332,7 @@ pub(crate) fn send_shutdown(tcb: &TransmissionControlBlock, ctx: &mut Context) {
 }
 
 pub(crate) fn send_shutdown_ack(tcb: &TransmissionControlBlock, ctx: &mut Context) {
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
         tcb.new_packet().add(&Chunk::ShutdownAck(ShutdownAckChunk {})).build(),
     ));
     ctx.tx_packets_count += 1;

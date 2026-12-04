@@ -90,11 +90,11 @@ use crate::types::Tsn;
 use bytes::Bytes;
 #[cfg(not(test))]
 use log::warn;
-use std::cell::RefCell;
 use std::cmp::min;
 #[cfg(test)]
 use std::println as warn;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 pub mod capabilities;
 pub mod connect;
@@ -118,7 +118,8 @@ pub mod socket_tests;
 /// To create a socket, use the [`Socket::new`] method.
 pub struct Socket {
     name: String,
-    now: Rc<RefCell<SocketTime>>,
+    // fileOS fork: a plain value in place of `Rc<RefCell<SocketTime>>`, so the socket is `Send`.
+    now: SocketTime,
     state: State,
     ctx: Context,
 }
@@ -138,9 +139,9 @@ impl Socket {
     /// The provided `name` is only used for logging to identify this socket, and `start_time`
     /// is the initial time, used as a basline for all time-based operations.
     pub fn new(name: &str, options: &Options) -> Self {
-        let now = Rc::new(RefCell::new(SocketTime::zero()));
-        let events: Rc<RefCell<dyn EventSink>> = Rc::new(RefCell::new(Events::new()));
-        let sqe = Rc::clone(&events);
+        let now = SocketTime::zero();
+        let events: Arc<Mutex<dyn EventSink>> = Arc::new(Mutex::new(Events::new()));
+        let sqe = Arc::clone(&events);
         let ctx = Context {
             options: options.clone(),
             events,
@@ -187,7 +188,7 @@ impl Socket {
         }
         let message =
             chunk.error_causes.into_iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
-        self.ctx.events.borrow_mut().add(SocketEvent::OnError(ErrorKind::PeerReported, message));
+        self.ctx.events.lock().unwrap().add(SocketEvent::OnError(ErrorKind::PeerReported, message));
     }
 
     fn validate_chunk(&mut self, chunk: &Chunk) -> bool {
@@ -219,7 +220,7 @@ impl Socket {
                         )],
                     }))
                     .build();
-                self.ctx.events.borrow_mut().add(SocketEvent::SendPacket(abort_packet));
+                self.ctx.events.lock().unwrap().add(SocketEvent::SendPacket(abort_packet));
                 self.ctx.tx_packets_count += 1;
                 self.ctx.internal_close(
                     &mut self.state,
@@ -264,7 +265,7 @@ impl Socket {
                 if Some(header.verification_tag) == expected_tag {
                     return true;
                 }
-                self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+                self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
                     ErrorKind::ParseFailed,
                     "ABORT chunk verification tag was wrong".into(),
                 ));
@@ -284,7 +285,7 @@ impl Socket {
                 if Some(header.verification_tag) == expected_tag {
                     return true;
                 }
-                self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+                self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
                     ErrorKind::ParseFailed,
                     "SHUTDOWN_COMPLETE chunk verification tag was wrong".into(),
                 ));
@@ -302,7 +303,7 @@ impl Socket {
                 if header.verification_tag == my_verification_tag {
                     return true;
                 }
-                self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+                self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
                     ErrorKind::ParseFailed,
                     "SHUTDOWN_ACK chunk verification tag was wrong".into(),
                 ));
@@ -322,7 +323,7 @@ impl Socket {
             if packet.chunks.len() == 1 && matches!(packet.chunks[0], Chunk::Init(_)) {
                 return true;
             }
-            self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+            self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
                 ErrorKind::ParseFailed,
                 "Only a single INIT chunk can be present in packets sent on verification_tag = 0"
                     .into(),
@@ -335,7 +336,7 @@ impl Socket {
             return true;
         }
 
-        self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+        self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
             ErrorKind::ParseFailed,
             format!(
                 "Packet has invalid verification tag: {:08x}, expected {:08x}",
@@ -356,7 +357,8 @@ impl Socket {
         if report_as_error {
             self.ctx
                 .events
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .add(SocketEvent::OnError(ErrorKind::ParseFailed, format!("Received {}, ", chunk)));
             // From <https://datatracker.ietf.org/doc/html/rfc9260#section-3.2-3.2.6.1.2.2.1>:
             //
@@ -374,7 +376,7 @@ impl Socket {
                     serialized.truncate(max_len);
                 }
 
-                self.ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+                self.ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                     packet
                         .add(&Chunk::Error(ErrorChunk {
                             error_causes: vec![ErrorCause::UnrecognizedChunk(
@@ -392,7 +394,7 @@ impl Socket {
 
 impl DcSctpSocket for Socket {
     fn poll_event(&mut self) -> Option<SocketEvent> {
-        self.ctx.events.borrow_mut().next_event()
+        self.ctx.events.lock().unwrap().next_event()
     }
 
     fn get_next_message(&mut self) -> Option<Message> {
@@ -404,17 +406,17 @@ impl DcSctpSocket for Socket {
             warn!("Called connect on a socket that is not closed");
             return;
         };
-        let now = *self.now.borrow();
+        let now = self.now;
         do_connect(&mut self.state, &mut self.ctx, now);
     }
 
     fn handle_input(&mut self, packet: Bytes) {
         self.ctx.rx_packets_count += 1;
-        let now = *self.now.borrow();
+        let now = self.now;
 
         match SctpPacket::from_bytes(packet, &self.ctx.options) {
             Err(_e) => {
-                self.ctx.events.borrow_mut().add(SocketEvent::OnError(
+                self.ctx.events.lock().unwrap().add(SocketEvent::OnError(
                     ErrorKind::ParseFailed,
                     "Failed to parse SCTP packet".into(),
                 ));
@@ -506,11 +508,11 @@ impl DcSctpSocket for Socket {
     }
 
     fn advance_time(&mut self, now: SocketTime) {
-        if now < *self.now.borrow() {
+        if now < self.now {
             // Time is not allowed to go backwards.
             return;
         }
-        self.now.replace(now);
+        self.now = now;
         let expired_timers = match &mut self.state {
             State::Closed => false,
             &mut State::CookieWait(ref s) => {
@@ -555,7 +557,7 @@ impl DcSctpSocket for Socket {
         }
         if let Some(tcb) = self.state.tcb_mut() {
             if self.ctx.tx_error_counter.is_exhausted() {
-                self.ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+                self.ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                     tcb.new_packet()
                         .add(&Chunk::Abort(AbortChunk {
                             tag_reflected: false,
@@ -615,18 +617,18 @@ impl DcSctpSocket for Socket {
         };
 
         // Ensure that already expired timers don't return a socket time in the past.
-        let now = *self.now.borrow();
+        let now = self.now;
         timeout.map(|t| t.max(now)).unwrap_or(SocketTime::infinite_future())
     }
 
     fn shutdown(&mut self) {
-        do_shutdown(&mut self.state, &mut self.ctx, *self.now.borrow());
+        do_shutdown(&mut self.state, &mut self.ctx, self.now);
     }
 
     fn close(&mut self) {
         if !matches!(self.state, State::Closed) {
             if let Some(tcb) = self.state.tcb() {
-                self.ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+                self.ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                     tcb.new_packet()
                         .add(&Chunk::Abort(AbortChunk {
                             tag_reflected: false,
@@ -680,7 +682,7 @@ impl DcSctpSocket for Socket {
     fn send(&mut self, message: Message, send_options: &SendOptions) -> Result<(), SendError> {
         validate_send(&mut self.state, &mut self.ctx, &message, send_options)?;
 
-        let now = *self.now.borrow();
+        let now = self.now;
         self.ctx.tx_messages_count += 1;
         self.ctx.send_queue.add(now, message, send_options);
         self.ctx.send_buffered_packets(&mut self.state, now);
@@ -692,7 +694,7 @@ impl DcSctpSocket for Socket {
         messages: Vec<Message>,
         send_options: &SendOptions,
     ) -> Result<(), BatchSendError> {
-        let now = *self.now.borrow();
+        let now = self.now;
         let mut errors = Vec::new();
         for (idx, message) in messages.into_iter().enumerate() {
             match validate_send(&mut self.state, &mut self.ctx, &message, send_options) {
@@ -711,7 +713,7 @@ impl DcSctpSocket for Socket {
     }
 
     fn reset_streams(&mut self, outgoing_streams: &[StreamId]) -> Result<(), ResetStreamsError> {
-        let now = *self.now.borrow();
+        let now = self.now;
         do_reset_streams(&mut self.state, &mut self.ctx, now, outgoing_streams)
     }
 
@@ -775,7 +777,7 @@ impl DcSctpSocket for Socket {
             return Ok(());
         }
 
-        let now = *self.now.borrow();
+        let now = self.now;
         self.ctx.send_queue.enable_message_interleaving(state.capabilities.message_interleaving);
         self.ctx.send_queue.restore_from_state(now, state);
 
@@ -804,12 +806,12 @@ impl DcSctpSocket for Socket {
             state.tie_tag,
             state.tx.rwnd,
             capabilities,
-            Rc::clone(&self.ctx.events),
+            Arc::clone(&self.ctx.events),
         );
         tcb.restore_from_state(now, state);
 
         self.state = State::Established(tcb);
-        self.ctx.events.borrow_mut().add(SocketEvent::OnConnected());
+        self.ctx.events.lock().unwrap().add(SocketEvent::OnConnected());
         self.ctx.send_buffered_packets(&mut self.state, now);
         Ok(())
     }
@@ -820,14 +822,14 @@ impl DcSctpSocket for Socket {
             return Err(HandoverError::NotReady(readiness));
         }
 
-        let now = *self.now.borrow();
+        let now = self.now;
         let mut handover_state = SocketHandoverState::default();
 
         if let State::Established(tcb) = &self.state {
             handover_state.socket_state = HandoverSocketState::Connected;
             self.ctx.send_queue.add_to_handover_state(now, &mut handover_state);
             tcb.add_to_handover_state(now, &mut handover_state);
-            self.ctx.events.borrow_mut().add(SocketEvent::OnClosed());
+            self.ctx.events.lock().unwrap().add(SocketEvent::OnClosed());
             self.state = State::Closed;
         }
         Ok(handover_state)

@@ -729,7 +729,10 @@ pub struct Metrics {
 }
 
 /// The dcSCTP Socket implementation implements the following interface.
-pub trait DcSctpSocket {
+///
+/// fileOS fork: the trait needs `Send`, so a `Box<dyn DcSctpSocket>` can move to another
+/// thread.
+pub trait DcSctpSocket: Send {
     /// Returns the next generated event, if any.
     fn poll_event(&mut self) -> Option<SocketEvent>;
 

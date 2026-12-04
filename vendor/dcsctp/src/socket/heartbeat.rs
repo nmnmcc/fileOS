@@ -46,7 +46,7 @@ pub(crate) fn handle_heartbeat_req(
         let params_size = crate::packet::parameter::parameters_serialized_size(&chunk.parameters);
 
         if params_size <= max_params_len {
-            ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+            ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                 packet
                     .add(&Chunk::HeartbeatAck(HeartbeatAckChunk { parameters: chunk.parameters }))
                     .build(),
@@ -74,7 +74,7 @@ pub(crate) fn handle_heartbeat_ack(ctx: &mut Context, now: SocketTime, chunk: He
             }
         }
         _ => {
-            ctx.events.borrow_mut().add(SocketEvent::OnError(
+            ctx.events.lock().unwrap().add(SocketEvent::OnError(
                 ErrorKind::ParseFailed,
                 "Failed to parse HEARTBEAT-ACK; Invalid info parameter".into(),
             ));
@@ -99,7 +99,7 @@ pub(crate) fn handle_heartbeat_timeouts(
             ctx.heartbeat_sent_time = now;
             let mut info = vec![0; 4];
             write_u32_be!(&mut info, ctx.heartbeat_counter);
-            ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+            ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                 tcb.new_packet()
                     .add(&Chunk::HeartbeatRequest(HeartbeatRequestChunk {
                         parameters: vec![Parameter::HeartbeatInfo(HeartbeatInfoParameter { info })],

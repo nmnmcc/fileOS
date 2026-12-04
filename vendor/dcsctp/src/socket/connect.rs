@@ -214,7 +214,7 @@ pub(crate) fn handle_init(state: &mut State, ctx: &mut Context, chunk: InitChunk
         parameters,
     };
 
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
         SctpPacketBuilder::new(
             chunk.initiate_tag,
             ctx.options.local_port,
@@ -256,7 +256,7 @@ pub(crate) fn handle_init_ack(
         Parameter::StateCookie(StateCookieParameter { cookie }) => Some(cookie),
         _ => None,
     }) else {
-        ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+        ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
             SctpPacketBuilder::new(
                 chunk.initiate_tag,
                 ctx.options.local_port,
@@ -327,7 +327,8 @@ pub(crate) fn handle_cookie_echo(
         Err(s) => {
             return ctx
                 .events
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .add(SocketEvent::OnError(ErrorKind::ParseFailed, s.into()));
         }
     };
@@ -343,7 +344,7 @@ pub(crate) fn handle_cookie_echo(
     match resolution {
         CookieResolution::Discard => return,
         CookieResolution::InvalidTag => {
-            return ctx.events.borrow_mut().add(SocketEvent::OnError(
+            return ctx.events.lock().unwrap().add(SocketEvent::OnError(
                 ErrorKind::ParseFailed,
                 "Received CookieEcho with invalid verification tag".into(),
             ));
@@ -363,15 +364,15 @@ pub(crate) fn handle_cookie_echo(
                     }))
                     .build();
 
-                ctx.events.borrow_mut().add(SocketEvent::SendPacket(packet));
-                ctx.events.borrow_mut().add(SocketEvent::OnError(
+                ctx.events.lock().unwrap().add(SocketEvent::SendPacket(packet));
+                ctx.events.lock().unwrap().add(SocketEvent::OnError(
                     ErrorKind::WrongSequence,
                     "Received COOKIE-ECHO while shutting down".into(),
                 ));
                 ctx.tx_packets_count += 1;
                 return;
             }
-            ctx.events.borrow_mut().add(SocketEvent::OnConnectionRestarted());
+            ctx.events.lock().unwrap().add(SocketEvent::OnConnectionRestarted());
             establish_new_tcb(state, ctx, now, &cookie, true);
         }
         CookieResolution::SimultaneousInit => {
@@ -386,7 +387,7 @@ pub(crate) fn handle_cookie_echo(
                    State::CookieEchoed(s) => State::Established(s.tcb)
                 );
                 ctx.heartbeat_interval.start(now);
-                ctx.events.borrow_mut().add(SocketEvent::OnConnected());
+                ctx.events.lock().unwrap().add(SocketEvent::OnConnected());
             }
         }
     }
@@ -423,7 +424,7 @@ pub(crate) fn handle_cookie_ack(state: &mut State, ctx: &mut Context, now: Socke
 
     ctx.heartbeat_interval.start(now);
     info!("Socket is connected!");
-    ctx.events.borrow_mut().add(SocketEvent::OnConnected());
+    ctx.events.lock().unwrap().add(SocketEvent::OnConnected());
     ctx.send_buffered_packets(state, now);
 }
 
@@ -498,7 +499,7 @@ fn establish_new_tcb(
     *state = State::Established(new_tcb);
     ctx.heartbeat_interval.start(now);
 
-    ctx.events.borrow_mut().add(SocketEvent::OnConnected());
+    ctx.events.lock().unwrap().add(SocketEvent::OnConnected());
 }
 
 fn send_init(state: &mut State, ctx: &mut Context) {
@@ -507,7 +508,7 @@ fn send_init(state: &mut State, ctx: &mut Context) {
     };
     let support_zero_checksum = ctx.options.zero_checksum_alternate_error_detection_method
         != ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_NONE;
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
         SctpPacketBuilder::new(0, ctx.options.local_port, ctx.options.remote_port, ctx.options.mtu)
             .add(&Chunk::Init(InitChunk {
                 initiate_tag: s.verification_tag,

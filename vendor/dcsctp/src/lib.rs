@@ -25,7 +25,8 @@ pub(crate) mod timer;
 pub(crate) mod tx;
 pub(crate) mod types;
 
-trait EventSink {
+// fileOS fork: `Send`, so that a socket can move to another thread.
+trait EventSink: Send {
     fn add(&mut self, event: api::SocketEvent);
     fn next_event(&mut self) -> Option<api::SocketEvent>;
 }

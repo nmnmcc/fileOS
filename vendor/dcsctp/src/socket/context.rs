@@ -24,8 +24,8 @@ use crate::socket::State;
 use crate::socket::transmission_control_block::CurrentResetRequest;
 use crate::timer::Timer;
 use crate::tx::send_queue::SendQueue;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 pub(crate) struct TxErrorCounter {
     error_counter: u32,
@@ -61,7 +61,8 @@ impl TxErrorCounter {
 
 pub(crate) struct Context {
     pub options: Options,
-    pub events: Rc<RefCell<dyn EventSink>>,
+    // fileOS fork: `Arc<Mutex<..>>` in place of `Rc<RefCell<..>>`, so the socket is `Send`.
+    pub events: Arc<Mutex<dyn EventSink>>,
     pub send_queue: SendQueue,
 
     pub heartbeat_interval: Timer,
@@ -145,7 +146,7 @@ impl Context {
             if builder.is_empty() {
                 break;
             }
-            self.events.borrow_mut().add(SocketEvent::SendPacket(builder.build()));
+            self.events.lock().unwrap().add(SocketEvent::SendPacket(builder.build()));
             self.tx_packets_count += 1;
 
             // From <https://datatracker.ietf.org/doc/html/rfc9260#section-5.1-2.3.2>:
@@ -165,9 +166,9 @@ impl Context {
             self.heartbeat_interval.stop();
             self.heartbeat_timeout.stop();
             if error == ErrorKind::NoError {
-                self.events.borrow_mut().add(SocketEvent::OnClosed());
+                self.events.lock().unwrap().add(SocketEvent::OnClosed());
             } else {
-                self.events.borrow_mut().add(SocketEvent::OnAborted(error, message));
+                self.events.lock().unwrap().add(SocketEvent::OnAborted(error, message));
             }
             *state = State::Closed;
         }

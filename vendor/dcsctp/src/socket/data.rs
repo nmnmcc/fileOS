@@ -42,12 +42,12 @@ pub(crate) fn handle_data(
     immediate_ack: bool,
 ) {
     if data.payload.is_empty() {
-        ctx.events.borrow_mut().add(SocketEvent::OnError(
+        ctx.events.lock().unwrap().add(SocketEvent::OnError(
             ErrorKind::ProtocolViolation,
             "Received DATA chunk with no user data".into(),
         ));
         if let Some(tcb) = state.tcb_mut() {
-            ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+            ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
                 tcb.new_packet()
                     .add(&Chunk::Error(ErrorChunk {
                         error_causes: vec![ErrorCause::NoUserData(NoUserDataErrorCause { tsn })],
@@ -59,7 +59,7 @@ pub(crate) fn handle_data(
         return;
     }
     let Some(tcb) = state.tcb_mut() else {
-        ctx.events.borrow_mut().add(SocketEvent::OnError(
+        ctx.events.lock().unwrap().add(SocketEvent::OnError(
             ErrorKind::NotConnected,
             "Received unexpected commands on socket that is not connected".into(),
         ));
@@ -86,7 +86,10 @@ pub(crate) fn handle_data(
 
 pub(crate) fn handle_sack(state: &mut State, ctx: &mut Context, now: SocketTime, sack: SackChunk) {
     let Some(tcb) = state.tcb_mut() else {
-        ctx.events.borrow_mut().add(SocketEvent::OnError(ErrorKind::NotConnected, "No TCB".into()));
+        ctx.events
+            .lock()
+            .unwrap()
+            .add(SocketEvent::OnError(ErrorKind::NotConnected, "No TCB".into()));
         return;
     };
 
@@ -175,7 +178,7 @@ fn maybe_send_fast_retransmit(state: &mut State, ctx: &mut Context, now: SocketT
     }
 
     debug_assert!(!builder.is_empty());
-    ctx.events.borrow_mut().add(SocketEvent::SendPacket(builder.build()));
+    ctx.events.lock().unwrap().add(SocketEvent::SendPacket(builder.build()));
     ctx.tx_packets_count += 1;
 }
 
@@ -188,9 +191,9 @@ pub(crate) fn validate_send(
     let lifecycle_id = send_options.lifecycle_id;
     let add_error_events = |kind, msg: &str| {
         if let Some(id) = lifecycle_id {
-            ctx.events.borrow_mut().add(SocketEvent::OnLifecycleEnd(id));
+            ctx.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(id));
         }
-        ctx.events.borrow_mut().add(SocketEvent::OnError(kind, msg.to_string()));
+        ctx.events.lock().unwrap().add(SocketEvent::OnError(kind, msg.to_string()));
     };
 
     if message.payload.is_empty() {

@@ -34,10 +34,10 @@ use crate::tx::send_queue::DataToSend;
 use crate::types::OutgoingMessageId;
 use crate::types::SerialNumber;
 use crate::types::Tsn;
-use std::cell::RefCell;
 use std::cmp::max;
 use std::cmp::min;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Debug, PartialEq)]
@@ -97,12 +97,12 @@ pub struct RetransmissionQueue {
 
     t3_rtx: Timer,
 
-    events: Rc<RefCell<dyn EventSink>>,
+    events: Arc<Mutex<dyn EventSink>>,
 }
 
 impl RetransmissionQueue {
     pub fn new(
-        events: Rc<RefCell<dyn EventSink>>,
+        events: Arc<Mutex<dyn EventSink>>,
         my_initial_tsn: Tsn,
         a_rwnd: u32,
         options: &Options,
@@ -355,12 +355,12 @@ impl RetransmissionQueue {
 
         // Add lifecycle events for delivered messages.
         for lid in ack_info.acked_lifecycle_ids {
-            self.events.borrow_mut().add(SocketEvent::OnLifecycleMessageDelivered(lid));
-            self.events.borrow_mut().add(SocketEvent::OnLifecycleEnd(lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageDelivered(lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(lid));
         }
         for lid in ack_info.abandoned_lifecycle_ids {
-            self.events.borrow_mut().add(SocketEvent::OnLifecycleMessageMaybeExpired(lid));
-            self.events.borrow_mut().add(SocketEvent::OnLifecycleEnd(lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageMaybeExpired(lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(lid));
         }
 
         // Update of outstanding_data_ is now done. Congestion control remains.
@@ -593,7 +593,10 @@ impl RetransmissionQueue {
                     chunk.lifecycle_id,
                 ) {
                     if let Some(lid) = chunk.lifecycle_id {
-                        self.events.borrow_mut().add(SocketEvent::OnLifecycleMessageFullySent(lid));
+                        self.events
+                            .lock()
+                            .unwrap()
+                            .add(SocketEvent::OnLifecycleMessageFullySent(lid));
                     }
                     to_be_sent.push((tsn, chunk.data));
                 }
@@ -787,15 +790,15 @@ mod tests {
     const MTU: usize = 1280;
     const START_TIME: SocketTime = SocketTime::zero();
 
-    fn make_events() -> Rc<RefCell<Events>> {
-        Rc::new(RefCell::new(Events::new()))
+    fn make_events() -> Arc<Mutex<Events>> {
+        Arc::new(Mutex::new(Events::new()))
     }
 
     fn create_queue_with_options(
         options: &Options,
         supports_partial_reliability: bool,
         use_message_interleaving: bool,
-        events: Rc<RefCell<Events>>,
+        events: Arc<Mutex<Events>>,
     ) -> RetransmissionQueue {
         RetransmissionQueue::new(
             events,
@@ -810,7 +813,7 @@ mod tests {
     fn create_queue(
         supports_partial_reliability: bool,
         use_message_interleaving: bool,
-        events: Rc<RefCell<Events>>,
+        events: Arc<Mutex<Events>>,
     ) -> RetransmissionQueue {
         create_queue_with_options(
             &Options { enable_handover_with_outstanding_data: true, ..Options::default() },
@@ -854,7 +857,7 @@ mod tests {
 
     #[test]
     fn initial_acked_prev_tsn() {
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
         let rtx = create_queue(false, false, events);
         assert_eq!(rtx.get_chunk_states_for_testing(), vec![(Tsn(9), ChunkState::Acked)]);
     }
@@ -862,10 +865,10 @@ mod tests {
     #[test]
     fn send_one_chunk() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
 
@@ -883,10 +886,10 @@ mod tests {
     #[test]
     fn send_one_chunk_and_ack() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
 
@@ -903,10 +906,10 @@ mod tests {
     #[test]
     fn send_three_chunks_and_ack_two() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
         add_message(&mut sq, now);
@@ -928,10 +931,10 @@ mod tests {
     #[test]
     fn ack_with_gap_blocks_from_rfc9260_section334() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         for _ in 0..8 {
             add_message(&mut sq, now);
@@ -968,10 +971,10 @@ mod tests {
     #[test]
     fn resend_packets_when_nacked_three_times() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         for _ in 0..8 {
             add_message(&mut sq, now);
@@ -1101,10 +1104,10 @@ mod tests {
         // Verifies that if fast retransmit is retransmitting the first outstanding TSN, it will
         // also restart T3-RTX.
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         for _ in 0..3 {
             add_message(&mut sq, now);
@@ -1215,10 +1218,10 @@ mod tests {
         // Verifies that if fast retransmit is retransmitting the first outstanding TSN, it will
         // also restart T3-RTX.
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         for _ in 0..2 {
             add_message(&mut sq, now);
@@ -1241,10 +1244,10 @@ mod tests {
     #[test]
     fn retransmits_on_t3_expiry() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
 
@@ -1287,8 +1290,8 @@ mod tests {
     #[test]
     fn limited_retransmission_only_with_rfc3758_support() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ false, false, events);
 
@@ -1321,8 +1324,8 @@ mod tests {
     #[test]
     fn limits_retransmissions_as_udp() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1356,8 +1359,8 @@ mod tests {
     #[test]
     fn limits_retransmissions_to_three_sends() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1416,8 +1419,8 @@ mod tests {
     #[test]
     fn retransmits_when_send_buffer_is_full_t3_expiry() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
         const CWND: usize = 1200;
@@ -1465,8 +1468,8 @@ mod tests {
     #[test]
     fn produces_valid_forward_tsn() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1525,8 +1528,8 @@ mod tests {
     #[test]
     fn produces_valid_forward_tsn_when_fully_sent() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1585,7 +1588,7 @@ mod tests {
     #[ignore]
     fn produces_valid_i_forward_tsn() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
         let mut sq = SendQueue::new(MTU, &Options::default(), events.clone());
         let mut rtx = create_queue(
             /* supports_partial_reliability */ true, /* use_message_interleaving */ true,
@@ -1690,8 +1693,8 @@ mod tests {
     #[test]
     fn measure_rtt() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1713,7 +1716,7 @@ mod tests {
     #[test]
     fn validate_cum_tsn_at_rest() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
         assert_eq!(handle_sack(&mut rtx, now, Tsn(8)), HandleSackResult::Invalid);
@@ -1727,8 +1730,8 @@ mod tests {
     #[test]
     fn validate_cum_tsn_ack_on_inflight_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1759,7 +1762,7 @@ mod tests {
     #[test]
     fn handle_gap_ack_blocks_matching_no_inflight_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
         let mut sq = SendQueue::new(MTU, &Options::default(), events.clone());
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
@@ -1820,7 +1823,7 @@ mod tests {
     #[test]
     fn handle_invalid_gap_ack_blocks() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
 
         // Nothing produced - nothing in retransmission queue
@@ -1842,8 +1845,8 @@ mod tests {
     #[test]
     fn gap_ack_blocks_do_not_move_cum_tsn_ack() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(false, false, events);
 
@@ -1888,8 +1891,8 @@ mod tests {
     #[test]
     fn stays_within_available_size() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         const MTU: usize = 1191;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(false, false, events);
@@ -1947,8 +1950,8 @@ mod tests {
         // Verifies that unacked_packet_bytes/unacked_items are set correctly for abandoned items,
         // and when acking them.
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(true, false, events);
 
@@ -2040,8 +2043,8 @@ mod tests {
         // Add a 16 byte message, consume 3*4 bytes, leave 4 bytes in the send queue, then expire
         // the message.
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(true, false, events);
 
@@ -2101,8 +2104,8 @@ mod tests {
         // Add two messages, interleaved, and make sure the right one is discarded when expired.
 
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(true, /* use_message_interleaving */ true, events);
 
@@ -2171,8 +2174,8 @@ mod tests {
         // created for both messages
 
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(true, /* use_message_interleaving */ true, events);
 
@@ -2240,10 +2243,10 @@ mod tests {
     #[test]
     fn limits_retransmissions_only_when_nacked_three_times() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(true, false, Rc::clone(&events));
+        let mut rtx = create_queue(true, false, Arc::clone(&events));
 
         for _ in 0..8 {
             sq.add(
@@ -2323,10 +2326,10 @@ mod tests {
         // TSN 10) so that their SACKs produce 3 miss indications per transmission (9 NACKs in
         // total), triggering two retransmissions before abandoning TSN 10 on the 9th NACK.
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(true, false, Rc::clone(&events));
+        let mut rtx = create_queue(true, false, Arc::clone(&events));
 
         let add_messages = |sq: &mut SendQueue, count: usize| {
             for _ in 0..count {
@@ -2414,8 +2417,8 @@ mod tests {
     #[test]
     fn fast_retransmits_loss_detected_while_in_fast_recovery() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(true, false, events);
 
@@ -2478,8 +2481,8 @@ mod tests {
     #[test]
     fn a_t3_during_fast_recovery_lets_slow_start_grow() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(false, false, events);
 
@@ -2538,8 +2541,8 @@ mod tests {
     #[test]
     fn cwnd_recovers_when_acking() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue(/* supports_partial_reliability */ true, false, events);
         const CWND: usize = 1200;
@@ -2566,8 +2569,8 @@ mod tests {
     #[test]
     fn ready_for_handover_when_has_no_outstanding_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
         let mut rtx = create_queue_with_options(
             &Options::default(),
@@ -2595,8 +2598,8 @@ mod tests {
     #[test]
     fn ready_for_handover_with_outstanding_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(
             MTU,
             &Options { enable_handover_with_outstanding_data: true, ..Options::default() },
@@ -2622,10 +2625,10 @@ mod tests {
         // This is a variant of `test_resend_packets_when_nacked_three_times`` that verifies that
         // the queue is not ready for handover in some scenarios.
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         for _ in 0..8 {
             add_message(&mut sq, now);
@@ -2710,7 +2713,7 @@ mod tests {
     fn handover_queue(
         rtx: RetransmissionQueue,
         now: SocketTime,
-        events: Rc<RefCell<Events>>,
+        events: Arc<Mutex<Events>>,
     ) -> RetransmissionQueue {
         assert!(rtx.get_handover_readiness().is_ready());
         let mut state = SocketHandoverState::default();
@@ -2726,10 +2729,10 @@ mod tests {
         // This is a variant of `test_resend_packets_when_nacked_three_times` that verifies that the
         // queue is not ready for handover in some scenarios.
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
         add_message(&mut sq, now);
@@ -2741,7 +2744,7 @@ mod tests {
 
         handle_sack(&mut rtx, now, Tsn(11));
 
-        let mut rtx = handover_queue(rtx, now, Rc::clone(&events));
+        let mut rtx = handover_queue(rtx, now, Arc::clone(&events));
         add_message(&mut sq, now);
         add_message(&mut sq, now);
         add_message(&mut sq, now);
@@ -2761,11 +2764,11 @@ mod tests {
     #[test]
     fn handover_persists_unacked_outstanding_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let options = Options { enable_handover_with_outstanding_data: true, ..Options::default() };
         let mut sq = SendQueue::new(MTU, &options, events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
         add_message(&mut sq, now);
@@ -2776,7 +2779,7 @@ mod tests {
         );
         assert_eq!(rtx.unacked_items(), 2);
 
-        let mut rtx = handover_queue(rtx, now, Rc::clone(&events));
+        let mut rtx = handover_queue(rtx, now, Arc::clone(&events));
         assert_eq!(rtx.unacked_items(), 0);
         assert_eq!(
             rtx.get_chunk_states_for_testing(),
@@ -2795,11 +2798,11 @@ mod tests {
     #[test]
     fn handover_persists_nacked_and_retransmitted_outstanding_data() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let options = Options { enable_handover_with_outstanding_data: true, ..Options::default() };
         let mut sq = SendQueue::new(MTU, &options, events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         add_message(&mut sq, now);
         add_message(&mut sq, now);
@@ -2821,7 +2824,7 @@ mod tests {
             },
         );
 
-        let mut rtx = handover_queue(rtx, now, Rc::clone(&events));
+        let mut rtx = handover_queue(rtx, now, Arc::clone(&events));
         assert_eq!(
             rtx.get_chunk_states_for_testing(),
             [
@@ -2841,8 +2844,8 @@ mod tests {
     fn can_always_retransmit_one_packet() {
         let mut now = START_TIME;
         let options = Options { mtu: MTU, ..Default::default() };
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &options, events_clone);
         let mut rtx = RetransmissionQueue::new(events, Tsn(10), A_RWND, &options, false, false);
 
@@ -2955,8 +2958,8 @@ mod tests {
     #[test]
     fn can_always_send_one_more_packet() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
 
         // Start with 0 RWND to force Zero Window Probe.
@@ -2985,10 +2988,10 @@ mod tests {
     #[test]
     fn adds_lifecycle_fully_sent_event() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         sq.add(
             now,
@@ -2999,21 +3002,21 @@ mod tests {
         // The message is small and will be produced in full.
         rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
 
-        expect_buffered_amount_low!(events.borrow_mut().next_event());
+        expect_buffered_amount_low!(events.lock().unwrap().next_event());
 
-        let event = events.borrow_mut().next_event();
+        let event = events.lock().unwrap().next_event();
         assert_eq!(expect_on_lifecycle_message_fully_sent!(event), LifecycleId::from(1));
 
-        expect_no_event!(events.borrow_mut().next_event());
+        expect_no_event!(events.lock().unwrap().next_event());
     }
 
     #[test]
     fn adds_lifecycle_delivered_event() {
         let now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(false, false, Rc::clone(&events));
+        let mut rtx = create_queue(false, false, Arc::clone(&events));
 
         // Add a message, produce it in full and drain any event.
         sq.add(
@@ -3022,31 +3025,31 @@ mod tests {
             &SendOptions { lifecycle_id: LifecycleId::new(1), ..SendOptions::default() },
         );
         rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         // Ack the message.
         handle_sack(&mut rtx, now, Tsn(10));
 
         assert_eq!(
-            expect_on_lifecycle_message_delivered!(events.borrow_mut().next_event()),
+            expect_on_lifecycle_message_delivered!(events.lock().unwrap().next_event()),
             LifecycleId::from(1)
         );
 
         assert_eq!(
-            expect_on_lifecycle_end!(events.borrow_mut().next_event()),
+            expect_on_lifecycle_end!(events.lock().unwrap().next_event()),
             LifecycleId::from(1)
         );
 
-        expect_no_event!(events.borrow_mut().next_event());
+        expect_no_event!(events.lock().unwrap().next_event());
     }
 
     #[test]
     fn adds_lifecycle_expired_event() {
         let mut now = START_TIME;
-        let events = Rc::new(RefCell::new(Events::new()));
-        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
         let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
-        let mut rtx = create_queue(true, false, Rc::clone(&events));
+        let mut rtx = create_queue(true, false, Arc::clone(&events));
 
         // Add a message (with expiration), produce it in full and drain any event.
         sq.add(
@@ -3059,7 +3062,7 @@ mod tests {
             },
         );
         rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         // Expire the chunk by retransmission timeout.
         now = rtx.next_timeout().unwrap();
@@ -3074,15 +3077,15 @@ mod tests {
         handle_sack(&mut rtx, now, fwd.new_cumulative_tsn);
 
         assert_eq!(
-            expect_on_lifecycle_message_maybe_sent!(events.borrow_mut().next_event()),
+            expect_on_lifecycle_message_maybe_sent!(events.lock().unwrap().next_event()),
             LifecycleId::from(1)
         );
 
         assert_eq!(
-            expect_on_lifecycle_end!(events.borrow_mut().next_event()),
+            expect_on_lifecycle_end!(events.lock().unwrap().next_event()),
             LifecycleId::from(1)
         );
 
-        expect_no_event!(events.borrow_mut().next_event());
+        expect_no_event!(events.lock().unwrap().next_event());
     }
 }

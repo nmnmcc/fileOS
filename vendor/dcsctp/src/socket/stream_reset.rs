@@ -70,7 +70,7 @@ pub(crate) fn handle_reconfig(
     };
 
     if chunk.parameters.is_empty() {
-        ctx.events.borrow_mut().add(SocketEvent::OnError(
+        ctx.events.lock().unwrap().add(SocketEvent::OnError(
             ErrorKind::ProtocolViolation,
             "RE-CONFIG chunk must have at least one parameter".into(),
         ));
@@ -84,7 +84,7 @@ pub(crate) fn handle_reconfig(
         match parameter {
             Parameter::OutgoingSsnResetRequest(req) => {
                 if has_seen_outgoing_reset_request {
-                    ctx.events.borrow_mut().add(SocketEvent::OnError(
+                    ctx.events.lock().unwrap().add(SocketEvent::OnError(
                         ErrorKind::ProtocolViolation,
                         "RE-CONFIG chunk must not have multiple Outgoing SSN Reset Request parameters"
                             .into(),
@@ -106,7 +106,7 @@ pub(crate) fn handle_reconfig(
     }
 
     if !responses.is_empty() {
-        ctx.events.borrow_mut().add(SocketEvent::SendPacket(
+        ctx.events.lock().unwrap().add(SocketEvent::SendPacket(
             tcb.new_packet().add(&Chunk::ReConfig(ReConfigChunk { parameters: responses })).build(),
         ));
         ctx.tx_packets_count += 1;
@@ -178,7 +178,7 @@ fn handle_outgoing_reset_request(
         //   E4: Any queued TSNs (queued at step E2) MUST now be released and
         //   processed normally."
         tcb.reassembly_queue.reset_streams_and_leave_deferred_reset(&req.streams);
-        ctx.events.borrow_mut().add(SocketEvent::OnIncomingStreamReset(req.streams));
+        ctx.events.lock().unwrap().add(SocketEvent::OnIncomingStreamReset(req.streams));
         ReconfigurationResponseResult::SuccessPerformed
     };
     responses.push(Parameter::ReconfigurationResponse(ReconfigurationResponseParameter {
@@ -239,7 +239,8 @@ fn handle_reconfiguration_response(
                 ReconfigurationResponseResult::SuccessNothingToDo
                 | ReconfigurationResponseResult::SuccessPerformed => {
                     ctx.events
-                        .borrow_mut()
+                        .lock()
+                        .unwrap()
                         .add(SocketEvent::OnStreamsResetPerformed(request.streams.clone()));
                     ctx.send_queue.commit_reset_streams();
 
@@ -260,7 +261,8 @@ fn handle_reconfiguration_response(
                 | ReconfigurationResponseResult::ErrorRequestAlreadyInProgress
                 | ReconfigurationResponseResult::ErrorBadSequenceNumber => {
                     ctx.events
-                        .borrow_mut()
+                        .lock()
+                        .unwrap()
                         .add(SocketEvent::OnStreamsResetFailed(request.streams.clone()));
                     ctx.send_queue.rollback_reset_streams();
 
@@ -309,7 +311,7 @@ pub(crate) fn handle_reconfig_timeout(
         tcb.reconfig_timer.set_duration(tcb.rto.rto());
         let mut builder = tcb.new_packet();
         tcb.add_prepared_ssn_reset_request(&mut builder);
-        ctx.events.borrow_mut().add(SocketEvent::SendPacket(builder.build()));
+        ctx.events.lock().unwrap().add(SocketEvent::SendPacket(builder.build()));
         ctx.tx_packets_count += 1;
     }
     true
@@ -356,18 +358,18 @@ mod tests {
     use crate::tx::send_queue::SendQueue;
     use crate::types::Ssn;
     use crate::types::Tsn;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     fn create_test_objects(
         my_initial_tsn: Tsn,
         peer_initial_tsn: Tsn,
-    ) -> (State, Context, Rc<RefCell<Events>>) {
+    ) -> (State, Context, Arc<Mutex<Events>>) {
         let options = Options::default();
         let capabilities = Capabilities { reconfig: true, ..Default::default() };
 
-        let events = Rc::new(RefCell::new(Events::new()));
+        let events = Arc::new(Mutex::new(Events::new()));
 
         let tcb = TransmissionControlBlock::new(
             &options,
@@ -378,16 +380,16 @@ mod tests {
             0,      // tie_tag
             131072, // a_rwnd
             capabilities,
-            Rc::clone(&events) as Rc<RefCell<dyn EventSink>>,
+            Arc::clone(&events) as Arc<Mutex<dyn EventSink>>,
         );
 
         let state = State::Established(tcb);
 
         let send_queue =
-            SendQueue::new(options.mtu, &options, Rc::clone(&events) as Rc<RefCell<dyn EventSink>>);
+            SendQueue::new(options.mtu, &options, Arc::clone(&events) as Arc<Mutex<dyn EventSink>>);
         let context = Context {
             options,
-            events: Rc::clone(&events) as Rc<RefCell<dyn EventSink>>,
+            events: Arc::clone(&events) as Arc<Mutex<dyn EventSink>>,
             send_queue,
             heartbeat_interval: Timer::new(
                 Duration::from_secs(30),
@@ -413,9 +415,9 @@ mod tests {
         (state, context, events)
     }
 
-    fn expect_sent_packet(events: &Rc<RefCell<Events>>, options: &Options) -> SctpPacket {
+    fn expect_sent_packet(events: &Arc<Mutex<Events>>, options: &Options) -> SctpPacket {
         loop {
-            let event = events.borrow_mut().next_event().expect("expected event");
+            let event = events.lock().unwrap().next_event().expect("expected event");
             match event {
                 SocketEvent::SendPacket(packet) => {
                     return SctpPacket::from_bytes(packet, options).expect("valid packet");
@@ -431,10 +433,7 @@ mod tests {
         }
     }
 
-    fn expect_sent_reconfig_chunk(
-        events: &Rc<RefCell<Events>>,
-        options: &Options,
-    ) -> ReConfigChunk {
+    fn expect_sent_reconfig_chunk(events: &Arc<Mutex<Events>>, options: &Options) -> ReConfigChunk {
         expect_sent_packet(events, options)
             .chunks
             .into_iter()
@@ -446,7 +445,7 @@ mod tests {
     }
 
     fn expect_sent_reconfig_response(
-        events: &Rc<RefCell<Events>>,
+        events: &Arc<Mutex<Events>>,
         options: &Options,
     ) -> ReconfigurationResponseParameter {
         let chunk = expect_sent_reconfig_chunk(events, options);
@@ -461,7 +460,7 @@ mod tests {
     }
 
     fn expect_sent_reset_request(
-        events: &Rc<RefCell<Events>>,
+        events: &Arc<Mutex<Events>>,
         options: &Options,
     ) -> OutgoingSsnResetRequestParameter {
         let chunk = expect_sent_reconfig_chunk(events, options);
@@ -476,10 +475,10 @@ mod tests {
     }
 
     fn expect_incoming_stream_reset_event(
-        events: &Rc<RefCell<Events>>,
+        events: &Arc<Mutex<Events>>,
         expected_streams: Vec<StreamId>,
     ) {
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnIncomingStreamReset(streams) = event else {
             panic!("Expected OnIncomingStreamReset, got {:?}", event);
         };
@@ -499,7 +498,7 @@ mod tests {
             ReConfigChunk { parameters: vec![] },
         );
 
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnError(kind, msg) = event else {
             panic!("Expected OnError, got {:?}", event);
         };
@@ -535,7 +534,7 @@ mod tests {
             ReConfigChunk { parameters: vec![param1, param2] },
         );
 
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnError(kind, msg) = event else {
             panic!("Expected OnError, got {:?}", event);
         };
@@ -658,7 +657,7 @@ mod tests {
         let response = expect_sent_reconfig_response(&events, &ctx.options);
         assert_eq!(response.result, ReconfigurationResponseResult::InProgress);
 
-        for event in std::iter::from_fn(|| events.borrow_mut().next_event()) {
+        for event in std::iter::from_fn(|| events.lock().unwrap().next_event()) {
             if let SocketEvent::OnIncomingStreamReset(_) = event {
                 panic!("Unexpected OnIncomingStreamReset event: {:?}", event);
             }
@@ -854,7 +853,7 @@ mod tests {
         assert_eq!(tcb.reassembly_queue.get_next_message().unwrap().payload.as_ref(), b"2222");
 
         // Drain any SACK events emitted earlier.
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         // Peer retransmits the reset request now that TSN 11 has been received.
         handle_reconfig(
@@ -1040,7 +1039,7 @@ mod tests {
         do_reset_streams(&mut state, &mut ctx, SocketTime::zero(), &[StreamId(42)]).unwrap();
 
         // Should NOT send a request yet because stream is pending (has partially sent data).
-        for event in std::iter::from_fn(|| events.borrow_mut().next_event()) {
+        for event in std::iter::from_fn(|| events.lock().unwrap().next_event()) {
             if let SocketEvent::SendPacket(packet) = event {
                 let packet = SctpPacket::from_bytes(packet, &ctx.options).unwrap();
                 if packet.chunks.iter().any(|c| matches!(c, Chunk::ReConfig(_))) {
@@ -1090,7 +1089,7 @@ mod tests {
 
         // Should NOT trigger any new packet (no response to a response)
         // But SHOULD trigger OnStreamsResetPerformed
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnStreamsResetPerformed(streams) = event else {
             panic!("Unexpected event: {:?}", event);
         };
@@ -1126,7 +1125,7 @@ mod tests {
             },
         );
 
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnStreamsResetFailed(streams) = event else {
             panic!("Unexpected event: {:?}", event);
         };
@@ -1163,7 +1162,7 @@ mod tests {
         );
 
         // Should NOT trigger any new reconfig packet immediately. Drain events to be sure.
-        for event in std::iter::from_fn(|| events.borrow_mut().next_event()) {
+        for event in std::iter::from_fn(|| events.lock().unwrap().next_event()) {
             if let SocketEvent::SendPacket(packet) = event {
                 let packet = SctpPacket::from_bytes(packet, &ctx.options).unwrap();
                 if packet.chunks.iter().any(|c| matches!(c, Chunk::ReConfig(_))) {
@@ -1204,7 +1203,7 @@ mod tests {
 
         // Try to send packets. Should NOT produce new ReConfig (because one is in flight).
         ctx.send_buffered_packets(&mut state, SocketTime::zero());
-        for event in std::iter::from_fn(|| events.borrow_mut().next_event()) {
+        for event in std::iter::from_fn(|| events.lock().unwrap().next_event()) {
             if let SocketEvent::SendPacket(packet) = event {
                 let packet = SctpPacket::from_bytes(packet, &ctx.options).unwrap();
                 if packet.chunks.iter().any(|c| matches!(c, Chunk::ReConfig(_))) {
@@ -1231,7 +1230,7 @@ mod tests {
         );
 
         // Expect OnStreamsResetPerformed for the first request
-        let event = events.borrow_mut().next_event().expect("expected event");
+        let event = events.lock().unwrap().next_event().expect("expected event");
         let SocketEvent::OnStreamsResetPerformed(streams) = event else {
             panic!("Unexpected event: {:?}", event);
         };
@@ -1453,7 +1452,7 @@ mod tests {
         tcb.reassembly_queue.add(Tsn(12), seq.ordered("12", "BE"));
 
         // Drain SACKs
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         // Retransmit SAME request (10).
         handle_reconfig(
@@ -1521,7 +1520,7 @@ mod tests {
         tcb.reassembly_queue.add(Tsn(11), seq.ordered("11", "BE"));
 
         // Drain SACKs
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         // New request 11.
         handle_reconfig(
@@ -1640,7 +1639,7 @@ mod tests {
 
         // Retransmit same request 10.
         // Drain any pending events (SACKs)
-        while events.borrow_mut().next_event().is_some() {}
+        while events.lock().unwrap().next_event().is_some() {}
 
         handle_reconfig(
             &mut state,
@@ -1664,7 +1663,7 @@ mod tests {
             ReconfigurationResponseResult::SuccessPerformed
         );
         // Should NOT trigger event again.
-        for event in std::iter::from_fn(|| events.borrow_mut().next_event()) {
+        for event in std::iter::from_fn(|| events.lock().unwrap().next_event()) {
             if let SocketEvent::OnIncomingStreamReset(_) = event {
                 panic!("Unexpected OnIncomingStreamReset event: {:?}", event);
             }
