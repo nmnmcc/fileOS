@@ -982,12 +982,13 @@ impl RetransmissionQueue {
             );
             self.on_sent(now, sent_bytes);
             if probe {
-                // RFC 8985, section 7.3: after a probe, T3-rtx (the RTO) runs again in full.
+                // RFC 8985, section 7.3: after a probe, T3-rtx (the RTO) runs again in full. It
+                // keeps its backoff: a probe in the recovery after T3-rtx is not an ack, and with
+                // the backoff reset, T3-rtx expired at the base RTO all through an outage.
                 let end = self.outstanding_data.next_tsn() - 1;
                 log::debug!("tlp: probe sent, end={end}, resent={probe_resent:?}");
                 self.tlp.episode = Some((end, probe_resent, false));
-                self.t3_rtx.stop();
-                self.t3_rtx.start(now);
+                self.t3_rtx.restart_keeping_backoff(now);
             } else {
                 self.arm_tlp(now);
             }

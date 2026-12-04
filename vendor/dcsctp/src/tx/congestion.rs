@@ -399,6 +399,10 @@ pub(crate) mod sim {
         /// The times (in microseconds) A asked to be woken at, and the time it was then.
         pub wakeups: Vec<(u64, u64)>,
         pub packets_a: u64,
+        /// The packets A sent in the outage, after its first second.
+        pub late_outage_packets_a: u64,
+        /// The bulk bytes B got before the end of the outage.
+        pub bulk_bytes_in_outage: u64,
     }
 
     fn fnv(hash: &mut u64, bytes: &[u8]) {
@@ -460,6 +464,13 @@ pub(crate) mod sim {
                                 fnv(&mut out.trace, &packet);
                                 if from_a {
                                     out.packets_a += 1;
+                                    if line.outage.is_some_and(|(s, e)| (s..e).contains(&now)) {
+                                        // The packets of the first second are the flight of
+                                        // before the outage, and the first expiries of T3-rtx.
+                                        if line.outage.is_some_and(|(s, _)| now >= s + 1_000_000) {
+                                            out.late_outage_packets_a += 1;
+                                        }
+                                    }
                                 }
                                 let loss = rng.f64() < line.loss;
                                 let mut arrival = Some(now + one_way);
@@ -504,6 +515,9 @@ pub(crate) mod sim {
                     match message.stream_id {
                         StreamId(0) => out.pings += 1,
                         _ => out.bulk_bytes += message.payload.len() as u64,
+                    }
+                    if line.outage.is_some_and(|(_, e)| now < e) {
+                        out.bulk_bytes_in_outage = out.bulk_bytes;
                     }
                 }
                 while a.get_next_message().is_some() {}
@@ -623,6 +637,37 @@ mod tests {
                 let early = out.wakeups.iter().filter(|(at, now)| at <= now).count();
                 assert_eq!(early, 0, "line {i} {congestion:?}: {early} of {}", out.wakeups.len());
             }
+        }
+    }
+
+    /// A long outage with the default `max_retransmissions` (10) does not end the association,
+    /// with RACK-TLP on too: T3-rtx backs off (RFC 9260, rule E2), and a tail loss probe does not
+    /// take the backoff away. Before the fix, each probe started T3-rtx again at the base RTO,
+    /// and every outage of 10 s or more ended in "Too many retransmissions". After the outage,
+    /// data goes again within `rto_max` (60 s).
+    #[test]
+    fn a_long_outage_keeps_the_t3_backoff() {
+        for secs in [5, 10, 20, 30, 59] {
+            let line = Line {
+                rate_bps: 10_000_000,
+                outage: Some((1_000_000, (1 + secs) * 1_000_000)),
+                ..Line::new(30)
+            };
+            let mut late = vec![];
+            for congestion in [Congestion::default(), Congestion::fileos()] {
+                let options = Options { congestion: congestion.clone(), ..options() };
+                let out = simulate(&line, &options, 1, 1 + secs + 65, true);
+                println!(
+                    "{secs} s {congestion:?}: {} late packets in the outage, {} then {} bytes",
+                    out.late_outage_packets_a, out.bulk_bytes_in_outage, out.bulk_bytes
+                );
+                assert!(out.errors.is_empty(), "{secs} s {congestion:?}: {:?}", out.errors);
+                assert!(out.bulk_bytes > out.bulk_bytes_in_outage, "{secs} s {congestion:?}");
+                late.push(out.late_outage_packets_a);
+            }
+            // With backoff, the packets grow with the log of the length of the outage. RACK-TLP
+            // sends one probe after each expiry of T3-rtx, so at most twice as many.
+            assert!(late[1] <= 2 * late[0] + 2, "{secs} s: {late:?}");
         }
     }
 }

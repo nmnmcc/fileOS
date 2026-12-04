@@ -170,6 +170,17 @@ Reno, RACK-TLP and pacing (`Congestion::fileos()`).
   cut either: it is the same loss event. (Probes still go out in that
   recovery: with no probes then, `data_channel_flood` got 4348 writes in, not
   9406.)
+- After a probe, T3-rtx runs again in full (RFC 8985, section 7.3), but it
+  keeps its backoff (RFC 9260, rule E2): the new
+  `Timer::restart_keeping_backoff` (`src/timer.rs`). `Timer::start` sets the
+  backoff to 0. With `start`, in an outage each probe after an expiry put T3-rtx
+  back to the base RTO, and with the default `max_retransmissions` (10)
+  every outage of 10 s or more ended the association ("Too many
+  retransmissions"). Now there is one probe after each expiry, and the
+  expiries back off as without RACK. Test:
+  `a_long_outage_keeps_the_t3_backoff` (outages of 5 to 59 s at 30 ms: no
+  errors, and data goes again after the outage; in the last 58 s of a 59 s
+  outage, 15 packets with RACK-TLP and 8 without).
 - The timers of RACK and TLP are in `RetransmissionQueue::next_timeout`,
   and the socket handles them in `advance_time`.
 
@@ -226,7 +237,9 @@ In `src/tx/retransmission_queue.rs`: `upstream_tests_pass_with_the_reno_policy`,
 and `pacing_spreads_a_window_over_the_rtt`. In `src/tx/congestion.rs`:
 `the_reno_policy_gives_the_same_trace_as_before` and
 `pacing_never_busy_loops` (four lines, both settings: every time a socket
-asks to be woken, the time is after now). Unit tests in `src/tx/rack.rs`
+asks to be woken, the time is after now) and
+`a_long_outage_keeps_the_t3_backoff`. In `src/timer.rs`:
+`restart_keeping_backoff_keeps_the_backoff`. Unit tests in `src/tx/rack.rs`
 and `src/tx/pacing.rs`. All upstream tests pass with the default options,
 and the 13 data channel tests of str0m-dc pass with the fileOS default.
 
