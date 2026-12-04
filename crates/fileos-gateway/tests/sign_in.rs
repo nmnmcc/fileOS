@@ -49,6 +49,9 @@ async fn a_person_signs_in_to_an_app_with_a_passkey() {
         assert!(a.headers.contains("script-src 'self'"));
         let c = json(&http(port, "POST", "fileos.localhost", "/setup/challenge", &[], "{}").body);
         let challenge = c["challenge"].as_str().unwrap().to_string();
+        // The user handle is 32 bytes for an account ID of any length.
+        let handle = b64::decode(c["handle"].as_str().unwrap()).unwrap();
+        assert_eq!(handle, fileos_auth::accounts::user_handle(c["user"].as_str().unwrap()));
         let (client, att) = passkey.create(&b64::decode(&challenge).unwrap(), &kernel, "fileos.localhost");
         let body = serde_json::json!({"code": code, "challenge": challenge, "client_data": b64::encode(&client), "attestation": b64::encode(&att)});
         let a = http(port, "POST", "fileos.localhost", "/setup/finish", &[], &body.to_string());
@@ -63,14 +66,20 @@ async fn a_person_signs_in_to_an_app_with_a_passkey() {
         let bad = q.replace(&format!("client_id={app}"), "client_id=http://evil.localhost");
         assert_eq!(http(port, "GET", "fileos.localhost", &bad, &[], "").status, 400);
 
-        // The person signs in with the passkey.
+        // The person signs in with the passkey. The node gives the IDs of
+        // its passkeys, so a passkey that is not discoverable is found. A
+        // passkey made before this node had accounts has a random user
+        // handle: the credential ID says whose passkey it is.
         let c = json(&http(port, "POST", "fileos.localhost", "/authorize/challenge", &[], "{}").body);
+        assert_eq!(c["ids"], serde_json::json!([b64::encode(&passkey.id)]));
         let challenge = c["challenge"].as_str().unwrap().to_string();
+        passkey.user = vec![7; 16];
         let ans = passkey.get(&b64::decode(&challenge).unwrap(), &kernel, "fileos.localhost");
         let body = serde_json::json!({
             "client_id": app, "redirect_uri": redirect, "code_challenge": challenge_pkce, "state": "xyz",
-            "challenge": challenge, "id": c["ids"][0], "client_data": b64::encode(&ans.client_data),
+            "challenge": challenge, "id": b64::encode(&passkey.id), "client_data": b64::encode(&ans.client_data),
             "auth_data": b64::encode(&ans.auth_data), "signature": b64::encode(&ans.signature),
+            "user_handle": b64::encode(ans.user_handle.as_deref().unwrap()),
         });
         let a = http(port, "POST", "fileos.localhost", "/authorize/finish", &[], &body.to_string());
         assert_eq!(a.status, 200, "{}", a.body);
@@ -109,6 +118,30 @@ async fn a_person_signs_in_to_an_app_with_a_passkey() {
         let a = http(port, "POST", "fileos.localhost", "/token", &[("Origin", "http://evil.localhost"), ("DPoP", &proof)], &form.replace(&app, "http://evil.localhost"));
         assert_eq!(a.status, 400);
         assert!(!a.headers.contains("access-control-allow-origin"));
+
+        // A code bound with dpop_jkt (from the query of /authorize, sent on
+        // by the page) is good only with that key. (Another browser key, so
+        // the sign-in of `browser` stays the only one.)
+        let other = Key::new();
+        for (jkt, good, jti) in [(Key::new().jkt(), false, "j1"), (other.jkt(), true, "j2")] {
+            let c = json(&http(port, "POST", "fileos.localhost", "/authorize/challenge", &[], "{}").body);
+            let challenge = c["challenge"].as_str().unwrap().to_string();
+            let ans = passkey.get(&b64::decode(&challenge).unwrap(), &kernel, "fileos.localhost");
+            let body = serde_json::json!({
+                "client_id": app, "redirect_uri": redirect, "code_challenge": challenge_pkce, "state": "xyz",
+                "dpop_jkt": jkt, "challenge": challenge, "id": b64::encode(&passkey.id),
+                "client_data": b64::encode(&ans.client_data), "auth_data": b64::encode(&ans.auth_data),
+                "signature": b64::encode(&ans.signature),
+            });
+            let a = http(port, "POST", "fileos.localhost", "/authorize/finish", &[], &body.to_string());
+            assert_eq!(a.status, 200, "{}", a.body);
+            let to = json(&a.body)["redirect"].as_str().unwrap().to_string();
+            let code = to.split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
+            let form = format!("grant_type=authorization_code&code={code}&code_verifier={verifier}&client_id={app}&redirect_uri={redirect}");
+            let proof = other.proof("POST", &token_url, now(), jti, None);
+            let a = http(port, "POST", "fileos.localhost", "/token", &[("Origin", &app), ("Content-Type", "application/x-www-form-urlencoded"), ("DPoP", &proof)], &form);
+            assert_eq!(a.status == 200, good, "{}", a.body);
+        }
 
         // Taking back the sign-in ends the access token too.
         let refresh = tokens["refresh_token"].as_str().unwrap();

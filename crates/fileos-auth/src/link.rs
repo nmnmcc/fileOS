@@ -82,12 +82,12 @@ pub fn id(jwt: &str) -> String {
     b64::encode(&sha256(signed.as_bytes())[..16])
 }
 
-/// Makes a signed URL for `method` on `url` (an absolute `http` URL with no
-/// fragment), for the person `iss`, from `now` to `exp`.
+/// Makes a signed URL for `method` on `url` (an absolute `http` or `https`
+/// URL with no fragment), for the person `iss`, from `now` to `exp`.
 ///
 /// # Errors
 ///
-/// When `url` is not an absolute `http` URL, already has the parameter, or
+/// When `url` is not an absolute `http` or `https` URL, already has the parameter, or
 /// `exp` is not after `now`.
 pub fn issue(
     key: &SecretKey,
@@ -250,23 +250,27 @@ fn container(url: &str) -> Result<String, Error> {
     ))
 }
 
-/// The normal form of an `http` URL (RFC 3986, sections 6.2.2 and 6.2.3;
-/// RFC 9110, section 4.2.3): the scheme and host in small letters, no port
-/// 80, `/` for an empty path, `%XX` in capitals, and no `%XX` for the
-/// characters that need none.
+/// The normal form of an `http` or `https` URL (RFC 3986, sections 6.2.2
+/// and 6.2.3; RFC 9110, section 4.2.3): the scheme and host in small
+/// letters, no default port (80 for `http`, 443 for `https`), `/` for an
+/// empty path, `%XX` in capitals, and no `%XX` for the characters that need
+/// none.
 fn normal(url: &str) -> Result<String, Error> {
-    let bad = || Error::invalid(format!("{url:?} is not an absolute http URL"));
+    let bad = || Error::invalid(format!("{url:?} is not an absolute http or https URL"));
     let (scheme, rest) = url.split_once("://").ok_or_else(bad)?;
-    if !scheme.eq_ignore_ascii_case("http") {
-        return Err(bad());
-    }
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return Err(bad()),
+    };
     let split = rest.find(['/', '?']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(split);
     let mut authority = authority.to_ascii_lowercase();
     if authority.is_empty() || authority.contains('@') {
         return Err(bad());
     }
-    if let Some(host) = authority.strip_suffix(":80") {
+    if let Some(host) = authority.strip_suffix(default_port) {
         authority = host.to_string();
     }
     let tail = if tail.starts_with('/') {
@@ -274,7 +278,7 @@ fn normal(url: &str) -> Result<String, Error> {
     } else {
         format!("/{tail}")
     };
-    Ok(format!("http://{authority}{}", percent(&tail)))
+    Ok(format!("{scheme}://{authority}{}", percent(&tail)))
 }
 
 fn percent(text: &str) -> String {
@@ -329,7 +333,20 @@ mod tests {
             normal("http://a.localhost?x=%2f").unwrap(),
             "http://a.localhost/?x=%2F"
         );
-        normal("https://a.localhost/").unwrap_err();
+        // https too, with no port 443; the scheme is part of the hash.
+        assert_eq!(
+            normal("HTTPS://A.example:443/x").unwrap(),
+            "https://a.example/x"
+        );
+        assert_eq!(
+            normal("https://a.example:80/").unwrap(),
+            "https://a.example:80/"
+        );
+        assert_ne!(
+            container("https://a.example/x").unwrap(),
+            container("http://a.example/x").unwrap()
+        );
+        normal("ftp://a.example/").unwrap_err();
         normal("http://user@a.localhost/").unwrap_err();
     }
 
@@ -366,6 +383,22 @@ mod tests {
         let (url80, _) = issue(&k, PERSON, "http://photos.localhost/a", "GET", 100, 200).unwrap();
         let other_form = url80.replace("photos.localhost", "PHOTOS.localhost:80");
         check(&other_form, "GET", PERSON, &keys, 150).unwrap();
+    }
+
+    #[test]
+    fn a_good_https_link() {
+        let k = key();
+        let url = "https://photos--ming.apps.example/a.jpg";
+        let (signed, link) = issue(&k, PERSON, url, "GET", 100, 200).unwrap();
+        assert_eq!(
+            check(&signed, "GET", PERSON, &[k.public()], 150).unwrap(),
+            link
+        );
+        // The same with the port 443, but not as http.
+        let with_port = signed.replace(".example/", ".example:443/");
+        check(&with_port, "GET", PERSON, &[k.public()], 150).unwrap();
+        let as_http = signed.replace("https://", "http://");
+        check(&as_http, "GET", PERSON, &[k.public()], 150).unwrap_err();
     }
 
     #[test]

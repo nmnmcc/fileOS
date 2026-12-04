@@ -96,11 +96,23 @@ for them.
 
 ### What is built
 
-- **A passkey for the node.** `fileos identity passkey` gives a one-time link,
-  good for 10 minutes on this machine, to `http://fileos.localhost:7341/setup`.
-  The page adds a passkey (P-256 or Ed25519, with the person verified). The
-  person is the identity of the node (its `did:fos`), or, with no identity,
-  the node key as a `did:key`.
+- **A passkey for the node.** `fileos identity passkey` gives a one-time
+  pairing link, good for 10 minutes on this machine, to
+  `http://fileos.localhost:7341/setup`. The page adds a passkey (P-256 or
+  Ed25519, with the person verified). Passkeys are discoverable: their user
+  handle is a 32-byte BLAKE3 hash of the account ID (WebAuthn takes at
+  most 64 bytes, and an account ID of `fileos-tree` has 66 or more). When
+  the accounts know the handle of a passkey, a sign-in with another handle
+  is refused. A node gives no handle for its passkeys: the ones it made
+  before have a random handle, and the person may change when the node
+  joins an identity, so the credential ID says whose passkey it is. The
+  node has one account, so its sign-in page still gives the browser the
+  IDs of its passkeys, and passkeys that are not discoverable work too; the
+  authority will give none. A passkey answer is taken only from the one origin of
+  sign-in, exactly: `http://fileos.localhost:<port>` on a node today,
+  `https://fileos.app` later. The node has one account: the person, who is
+  the identity of the node (its `did:fos`), or, with no identity, the node
+  key as a `did:key`.
 - **`GET /authorize`** takes `response_type=code`, `client_id` (the origin of
   an app on this node), a `redirect_uri` on that origin, a PKCE challenge
   (`S256`) and `state`. Its page names the app, and signs in with the
@@ -115,7 +127,60 @@ for them.
   `FileOS-User: <DID>`. A token for another app, a proof with another key or a
   proof used before gets `401`.
 - The node keeps the passkeys and the hashes of refresh tokens in
-  `auth.cbor`; what has ended is dropped.
+  `auth.cbor`; what has ended is dropped. The P-256 key that signs `ES256`
+  ID tokens is made the first time and kept there too.
+
+### Accounts, invites, sessions and clients
+
+The sign-in code (`fileos-auth`) is ready for the accounts of the
+authority (see [Self-hosting](../selfhost/#accounts-learn-from-nextcloud-and-synology)).
+It has no I/O and no clock, and it keeps no accounts itself:
+
+- **Accounts come from the authority.** Every flow reads them through one
+  interface: passkeys by credential ID, accounts (with their name, groups,
+  and whether they are off or admins), app passwords, device keys and
+  clients. The account ID is the `sub` of every token. Until the authority
+  has accounts, the node gives one account, the person, so nothing changes
+  for people.
+- **Credentials are records.** When a flow makes a passkey, a device or an
+  app password, it gives back a record for the authority to keep in its
+  journal, with how the person showed who they are: the pairing code, an
+  invite (by the hash of its code), or a passkey. Until then the node keeps
+  them in `auth.cbor`.
+- **Invites and pairing codes** are good for one use and end after a time.
+  An invite makes a new account, or resets the sign-in of one (a new
+  passkey for it). Only the BLAKE3 hash of a code is kept.
+- **Sessions:** each sign-in is a family of refresh tokens, bound to a
+  device key: the thumbprint of its `DPoP` key, or an Ed25519 device key of
+  the account. An account can list its sessions (the client, the device,
+  a label, when it was made and last used) and take one back. A session
+  whose account is off, or whose device was taken back, cannot refresh.
+- **App passwords**, for CalDAV, CardDAV and WebDAV clients: 128 random
+  bits, shown one time, and kept only as a BLAKE3 hash with a label and
+  scopes. They can be taken back.
+- **Clients:** a fileOS app (its origin) and the origin of an outside
+  service are public clients, with PKCE and `DPoP` always. The back end of
+  an outside service is a confidential client: it sends its secret with
+  `client_secret_basic` or `client_secret_post`, its redirect URI must be
+  one of its own exactly, `DPoP` is optional (with no `DPoP` key it gets
+  `Bearer` tokens), and it may be only for some groups.
+- **The grant of a service origin:** the origin of an outside service goes
+  to fileos.app, the person signs in with a passkey there, and the origin
+  comes back with a code (PKCE, and `dpop_jkt` to bind the code to its
+  key; with no `dpop_jkt` there is no code, so no one else's key can
+  become a device of the account). It changes the code with a `DPoP` proof of its own Ed25519 key, and
+  that key becomes a device of the account (a record made by the passkey
+  sign-in). Later the origin proves itself with that key on the `CONTROL`
+  channel of its line.
+- **The session of fileos.app:** fileos.app signs in with a passkey and
+  gets a session, bound to its `DPoP` key. While it is live,
+  `/authorize` with `prompt=none` gives a code with no passkey; with none,
+  it gives `error=login_required`.
+
+Not built yet: a password with a second step (a policy the admin can turn
+on), the routes for accounts, invites and sessions in the gateway, the
+journal records, and the issuer URL for outside services (not decided:
+the issuer comes from the configuration).
 
 ### Signed URLs
 
@@ -127,6 +192,8 @@ parameter, `URISigningPackage`, whose value is a JWT:
 http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERTQSIs…
 ```
 
+- **An `http` or `https` URL.** The scheme is part of the hash, and the
+  default port (80 or 443) is left out.
 - **Signed by a node key**, with `EdDSA` (Ed25519, RFC 8037). The `kid` in
   the header is the node key. `iss` is the person (the DID). Any node of the
   person checks a link that another node of the person signed: the key must
@@ -135,7 +202,7 @@ http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERT
   taken away from the identity stop working.
 - **Bound to the origin, the path and the query**: `cdniuc` is
   `hash:sha-256;…`, the hash of the URL with no package (in normal form:
-  small letters in the scheme and host, no port 80, `%XX` in capitals).
+  small letters in the scheme and host, no default port, `%XX` in capitals).
 - **Bound to the method**: `fileos_method`, named in `cdnicrit`, so that a
   checker that does not know it says no. A link for `GET` is good for `HEAD`
   too.
@@ -187,37 +254,48 @@ its tokens, and so it knows who the person is without asking the gateway.
   port or its key, which would follow the person from site to site.
 - **One issuer for each node**: `iss` is the kernel's origin as the browser
   reaches it, `http://fileos.localhost:<port>`, and the JWK Set has only the
-  key of this node (`OKP`, `Ed25519`). An app signs in at the node of its
+  keys of this node: the node key (`OKP`, `Ed25519`), and, once an outside
+  service is a client, the P-256 key for `ES256` (`EC`, its `kid` is its
+  thumbprint). An app signs in at the node of its
   browser, whose codes and refresh tokens are on that node, so all its ID
   tokens come from that node. With the same port on every node (7341 when
   not changed), the issuer is the same text on every node, but the keys are
   not: an ID token is checked with the JWK Set of the node that made it.
 - **`/authorize`** takes `scope` (with `openid`) and `nonce` as well.
-  `prompt=none` sends the browser back with `error=login_required`: with no
-  sessions, the person always signs in with the passkey, so `prompt=login`
-  and `max_age` are always met. `display`, `ui_locales`, `claims_locales`
+  `prompt=none` with a live session of fileos.app gives a code with no
+  passkey. A page that the browser is sent to has no session with it, so
+  there `prompt=none` sends the browser back with `error=login_required`.
+  Every other sign-in is with the passkey, so `prompt=login` and `max_age`
+  are always met. `display`, `ui_locales`, `claims_locales`
   and `acr_values` are taken and have no effect, as the standard lets them.
-- **The ID token** is a JWT signed with the node key (`EdDSA`, `kid` = the
-  node key) with `iss` (the kernel's origin, as in Discovery), `sub` (the
+- **The ID token** is a JWT signed with the key of the client's algorithm:
+  the node key for apps (`EdDSA`, `kid` = the node key), and the P-256 key
+  for outside services (`ES256`), as many of their libraries do not take
+  `EdDSA`. It has `iss` (the kernel's origin, as in Discovery), `sub` (the
   person's DID: `did:fileos:…`, or the node key as a `did:key` with no
-  identity), `aud` (the app's origin, its `client_id`), `exp` (10 minutes),
+  identity: the account ID), `aud` (the `client_id`: for an app, its
+  origin), `exp` (10 minutes),
   `iat`, `auth_time` and `nonce`. The token answer has `scope: openid` too.
 - **Refresh** gives a new ID token with the same `iss`, `sub`, `aud` and
   `auth_time`, a new `iat`, and no `nonce` (Core, section 12.2).
 - **`GET /userinfo`** (or `POST`), from the app's origin with its DPoP token
-  and a proof, gives `{"sub": …}`. It needs a sign-in with `openid`.
+  and a proof, or from the back end of an outside service with its
+  `Bearer` token, gives `{"sub": …}`. It needs a sign-in with `openid`.
 
 Where we do not follow the standard, and why:
 
 - **No `RS256`.** Core, section 15.1, says an OpenID Provider must sign with
   `RS256`. The kernel signs with the node key (Ed25519), the key that signed
-  URLs use too, so there is no other key to keep. `ring` cannot make RSA
-  keys. Discovery says `EdDSA` is the only algorithm.
+  URLs use too, and with a P-256 key (`ES256`) for the libraries that do not
+  take `EdDSA`. `ring` cannot make RSA keys. Discovery says `EdDSA` and
+  `ES256`.
 - **The issuer is `http://fileos.localhost:<port>`, not `https`.** Browsers
   take `localhost` as a secure context, and the gateway is on this machine
   only (see "One origin for each app").
-- **Clients are not registered.** The `client_id` is the origin of an app on
-  this node, and any `redirect_uri` on that origin is taken.
+- **Apps are not registered as clients.** The `client_id` of an app is its
+  origin on this node, and any `redirect_uri` on that origin is taken.
+  Outside services are clients with a secret and their own redirect URIs
+  (see above).
 - No `id_token` or `token` response types (only `code`), no request
   objects, no `claims` parameter, no pairwise subjects, and no claims other
   than `sub`: the kernel knows nothing more about the person.

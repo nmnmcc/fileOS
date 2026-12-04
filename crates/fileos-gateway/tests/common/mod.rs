@@ -133,7 +133,7 @@ pub fn authorize(
     );
     let mut body = serde_json::json!({
         "client_id": app, "redirect_uri": format!("{app}/callback"), "code_challenge": pkce, "state": "xyz",
-        "challenge": challenge, "id": c["ids"][0], "client_data": b64::encode(&ans.client_data),
+        "challenge": challenge, "id": b64::encode(&passkey.id), "client_data": b64::encode(&ans.client_data),
         "auth_data": b64::encode(&ans.auth_data), "signature": b64::encode(&ans.signature),
     });
     for (k, v) in extra.as_object().into_iter().flatten() {
