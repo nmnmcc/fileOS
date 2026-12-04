@@ -287,6 +287,12 @@ opt-level = 0
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 0
 
+# Vendored forks are workspace members, so the "*" rule above is not for them.
+# Give them the same level as other dependencies: the simulations in their
+# tests send hundreds of MB.
+[profile.dev.package.dcsctp]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 strip = true

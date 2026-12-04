@@ -68,3 +68,26 @@ upstream.
      order in each run, and the send queue gave the streams of a stream reset
      request in that order.
    - Tests: `tests/seed.rs`.
+
+## Tests we added
+
+All upstream tests are kept and pass (548 run, 2 are `#[ignore]` upstream).
+Our tests:
+
+- `a_t3_during_fast_recovery_lets_slow_start_grow` in
+  `src/tx/retransmission_queue.rs` (change 3).
+- `tests/send.rs`: `socket_is_send` (change 4).
+- `tests/seed.rs`: the same seed gives the same packets and the same stream
+  reset (change 5).
+- `tests/link.rs`: two sockets on a simulated line, with no DTLS.
+  - `a_full_queue_at_30ms_and_100_mbit_moves_at_least_10_mb_per_s`: 20
+    simulated seconds into a 100 Mbit bottleneck with a 50 ms queue. Upstream
+    0.1.18 moves 0.22 MB/s here; this fork moves 10.95 MB/s.
+  - `sack_always_fits_the_mtu`: a large window with every second packet lost
+    and every packet sent twice. The SACKs report 20 gap blocks (the limit),
+    and no packet is larger than the MTU (1191, 1200 and 512).
+  - `the_same_seed_gives_the_same_run`: two streams, loss and a bottleneck.
+
+The root `Cargo.toml` builds this crate with `opt-level = 1` in the dev
+profile, as it builds other dependencies, so these tests take about one
+second.
