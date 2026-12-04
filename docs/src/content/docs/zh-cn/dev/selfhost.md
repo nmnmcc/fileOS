@@ -117,7 +117,7 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 
 ### WebSocket 小脚本
 
-Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：Service Worker 在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这是这个开关唯一改动页面的地方，其他什么都不改。脚本把 `WebSocket` 换成一个同样行为的对象，经 `MessagePort` 把帧交给外层的 fileOS 页面，送上 WebRTC 连接。
+Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：权威上的反向代理在页面流过时，在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这件事只在这一个地方做，Service Worker 仍然只是一条管道。这是这个开关唯一改动页面的地方，其他什么都不改。所以，如果页面自己在 `<meta>` 标签里写的 CSP 不允许内联脚本，这段脚本也会被拦下。脚本把 `WebSocket` 换成一个同样行为的对象，经 `MessagePort` 把帧交给外层的 fileOS 页面，送上 WebRTC 连接。
 
 2026 年 12 月在 Chromium、WebKit 和 Firefox 中验证过（本地，用真的 WebSocket 代替 WebRTC 连接）：
 

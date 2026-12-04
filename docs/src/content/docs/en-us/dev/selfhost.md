@@ -219,13 +219,16 @@ So every problem is solved at one end, with the pages as they are:
 ### The WebSocket script
 
 A Service Worker does not see WebSocket. For an outside service that needs
-it, a switch can be turned on: the Service Worker puts one fixed inline
-script (about 9 KB) first in the `<head>` of every HTML page of that
-service, and puts the sha256 of the script in the `script-src` of the CSP
-header. This is the only change the switch makes to pages; nothing else is
-changed. The script puts an object that acts the same in the place of
-`WebSocket`, and sends the frames through a `MessagePort` to the
-outer fileOS page, which puts them on the WebRTC line.
+it, a switch can be turned on: the reverse proxy on the authority puts one
+fixed inline script (about 9 KB) first in the `<head>` of every HTML page
+of that service, as the page streams through, and puts the sha256 of the
+script in the `script-src` of the CSP header. It is done in this one
+place, so the Service Worker stays a plain pipe. This is the only change
+the switch makes to pages; nothing else is changed. So a CSP in a `<meta>`
+tag of the page that stops inline scripts also stops this script. The
+script puts an object that acts the same in the place of `WebSocket`, and
+sends the frames through a `MessagePort` to the outer fileOS page, which
+puts them on the WebRTC line.
 
 It was tested in December 2026 in Chromium, WebKit and Firefox (on one
 machine, with a real WebSocket in the place of the WebRTC line):
