@@ -13,8 +13,8 @@ upstream.
   from upstream commit `7f0984aec82d98539b25d0c7a774cca6d1405bd2`.
 - License: Apache-2.0, the same as upstream. `LICENSE` and `AUTHORS` are the
   upstream files. Upstream source files keep their headers. New files have an
-  `SPDX-License-Identifier: Apache-2.0` header. Every change we made in an
-  upstream file has a comment that starts with `fileOS fork:`.
+  `SPDX-License-Identifier: Apache-2.0` header. Where we added or changed
+  code in an upstream file, a comment that starts with `fileOS fork:` says so.
 
 ## What we left out of the package
 
@@ -32,3 +32,9 @@ upstream.
 1. `Cargo.toml` is ours. It keeps the package name, version, license and
    lints of upstream. Its dependencies come from `[workspace.dependencies]` in
    the fileOS root `Cargo.toml`, with the same features as upstream.
+2. No hex dump of every packet. Upstream `log_packet` wrote each sent and
+   received packet as hex at info level, even with no logger, and that was
+   most of the CPU time in our runs. We took the upstream commit
+   `47da144588680d084d8b3774320d5ac791fbf2be` ("Stop logging packets and
+   socket events", 2026-11-16, after 0.1.18) as it is. It also adds its line
+   to `CHANGELOG.md`.
