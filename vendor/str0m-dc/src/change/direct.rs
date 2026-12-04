@@ -112,6 +112,28 @@ impl<'a> DirectApi<'a> {
         self.rtc.dtls.protocol_version()
     }
 
+    // fileOS fork: what the DTLS server knows of the client before the
+    // handshake.
+    /// Says if the DTLS server read a ClientHello. Anyone can send one from
+    /// any address, so it shows only that the other end speaks DTLS.
+    ///
+    /// Always false for a DTLS client.
+    pub fn dtls_client_hello_read(&self) -> bool {
+        self.rtc.dtls.client_hello_read()
+    }
+
+    // fileOS fork: what the DTLS server knows of the client before the
+    // handshake.
+    /// Says if the DTLS client sent back the cookie of this server (see
+    /// [`RtcConfig::set_dtls_server_cookie`][crate::RtcConfig::set_dtls_server_cookie]).
+    /// The cookie went only to the address of the client, so the client
+    /// gets what is sent there: its address is not a lie.
+    ///
+    /// Always false for a DTLS client, and when the server sends no cookie.
+    pub fn dtls_cookie_returned(&self) -> bool {
+        self.rtc.dtls.cookie_returned()
+    }
+
     /// Sets the remote DTLS fingerprint.
     pub fn set_remote_fingerprint(&mut self, dtls_fingerprint: Fingerprint) {
         self.rtc.remote_fingerprint = Some(dtls_fingerprint);

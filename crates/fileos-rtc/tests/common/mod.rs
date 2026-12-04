@@ -739,9 +739,17 @@ fn sha1_hmac(key: &[u8], payloads: &[&[u8]]) -> [u8; 20] {
 /// `password`: the first check of a browser in WebRTC-direct (where the
 /// password is `ours`), or a check made by someone who read an SDP.
 pub fn check(ours: &str, password: &str) -> Vec<u8> {
+    check_from(ours, "abcd", password)
+}
+
+/// A STUN binding request with the user name `<ours>:<theirs>`, signed
+/// with `password`: a check as the other end of a line sends it. It
+/// nominates the pair (USE-CANDIDATE), as the checks of a browser in
+/// WebRTC-direct do, so the node sends its answers there.
+pub fn check_from(ours: &str, theirs: &str, password: &str) -> Vec<u8> {
     use str0m::ice::{StunMessage, TransId};
-    let username = format!("{ours}:abcd");
-    let message = StunMessage::binding_request(&username, TransId::new(), true, 7, 100, false);
+    let username = format!("{ours}:{theirs}");
+    let message = StunMessage::binding_request(&username, TransId::new(), true, 7, 100, true);
     let mut buf = vec![0; 1500];
     let n = message
         .to_bytes(Some(password.as_bytes()), &mut buf, sha1_hmac)

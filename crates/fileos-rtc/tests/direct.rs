@@ -130,25 +130,68 @@ fn a_direct_session_flood_is_capped() {
     assert_eq!(w.node(node).conns.stats().lines, 0);
 }
 
-/// A flood of spoofed first checks goes on while a real browser connects:
-/// `per_round` new sessions every `every`, from new addresses each time.
-/// Gives whether the browser got in within 5 s, and how many sessions the
-/// flood made.
-fn browser_during_flood(per_round: u32, every: Duration) -> (bool, u32) {
+/// What a spoofed session of a flood sends after its first STUN check.
+#[derive(Clone, Copy, Debug)]
+enum Flood {
+    /// Nothing more: one packet a session.
+    Check,
+    /// One byte that looks like the start of a DTLS record (0x16, a
+    /// handshake record): two packets a session.
+    DtlsByte,
+    /// A real DTLS 1.2 `ClientHello`: two packets a session. Anyone can send
+    /// one from any address.
+    ClientHello,
+}
+
+/// A real `ClientHello` of a DTLS 1.2 client.
+fn client_hello() -> Vec<u8> {
+    use std::sync::Arc;
+    let now = std::time::Instant::now();
+    let cert = dimpl::certificate::generate_self_signed_certificate().unwrap();
+    let mut client = dimpl::Dtls::new_12(Arc::new(dimpl::Config::default()), cert, now);
+    client.set_active(true);
+    client.handle_timeout(now).unwrap();
+    let _ = client.handle_packet(&[]);
+    let mut buf = vec![0; 2048];
+    loop {
+        match client.poll_output(&mut buf) {
+            dimpl::Output::Packet(p) => return p.to_vec(),
+            dimpl::Output::Timeout(_) => panic!("no ClientHello"),
+            _ => {}
+        }
+    }
+}
+
+/// A flood of spoofed sessions goes on while a real browser connects:
+/// `per_round` new sessions every `every`, from new addresses each time,
+/// from `start` after the browser's first check. The cap is full of spoofed
+/// sessions before the browser comes. Gives whether the browser got in
+/// within 5 s, and how many sessions the flood made.
+fn browser_during_flood(
+    kind: Flood,
+    per_round: u32,
+    every: Duration,
+    start: Duration,
+) -> (bool, u32) {
     let policy = ConnPolicy::rendezvous();
     let max_direct = policy.max_direct;
     let mut w = World::new();
     let node = w.add_node(1, identity(0), policy);
     let node_addr = w.node(node).addr;
+    let hello = client_hello();
     let mut sent = 0u32;
     let mut flood = |w: &mut World, n: u32| {
         let now = w.now;
         for _ in 0..n {
             let ours = format!("{UFRAG_PREFIX}{sent:020}");
             let from = SocketAddr::from(([10, 3, (sent >> 8) as u8, sent as u8], 6000));
-            w.node(node)
-                .conns
-                .datagram(now, from, node_addr, false, &check(&ours, &ours));
+            let conns = &mut w.node(node).conns;
+            conns.datagram(now, from, node_addr, false, &check(&ours, &ours));
+            match kind {
+                Flood::Check => {}
+                Flood::DtlsByte => conns.datagram(now, from, node_addr, false, &[0x16]),
+                Flood::ClientHello => conns.datagram(now, from, node_addr, false, &hello),
+            }
             sent += 1;
         }
     };
@@ -164,7 +207,7 @@ fn browser_during_flood(per_round: u32, every: Duration) -> (bool, u32) {
     let now = w.now;
     w.browser(browser)
         .direct(now, node_addr, fingerprint, &ufrag(2));
-    let mut next = w.now + every;
+    let mut next = w.now + start;
     let mut most = 0;
     let welcomed = w.run_until(Duration::from_secs(5), |w| {
         while w.now >= next {
@@ -176,8 +219,8 @@ fn browser_during_flood(per_round: u32, every: Duration) -> (bool, u32) {
     });
     let stats = w.node(node).conns.stats();
     println!(
-        "{per_round} every {every:?}: the browser got in: {welcomed}, after {:?}, \
-         {sent} spoofed sessions; {stats:?}",
+        "{kind:?}, {per_round} every {every:?} from {start:?}: the browser got in: \
+         {welcomed}, after {:?}, {sent} spoofed sessions; {stats:?}",
         w.elapsed()
     );
     assert!(most <= max_direct, "the cap holds: {most}");
@@ -186,14 +229,112 @@ fn browser_during_flood(per_round: u32, every: Duration) -> (bool, u32) {
 
 /// The browser gets in while a flood of spoofed sessions goes on: 32 new
 /// ones every 2 ms (16 000 a second, the whole cap 500 times a second), with
-/// 10 ms each way. The spoofed sessions push each other out; the browser's
-/// session got a DTLS record, so they do not push it out.
+/// 10 ms each way. The spoofed sessions push each other out. DTLS read the
+/// browser's `ClientHello`, and then its cookie came back, so they do not
+/// push it out.
 #[test]
 fn a_browser_gets_in_during_a_steady_direct_flood() {
-    let (welcomed, sent) = browser_during_flood(32, Duration::from_millis(2));
+    let (welcomed, sent) = browser_during_flood(
+        Flood::Check,
+        32,
+        Duration::from_millis(2),
+        Duration::from_millis(2),
+    );
     assert!(welcomed, "the browser gets in during the flood");
     assert!(sent >= 64, "the flood went on: {sent}");
 }
+
+/// The same flood with two packets a session: the STUN check and one byte
+/// that looks like DTLS. Only what DTLS took counts, so the byte does not
+/// make a spoofed session look like the browser's.
+#[test]
+fn a_browser_gets_in_during_a_flood_of_two_packets_a_session() {
+    let (welcomed, sent) = browser_during_flood(
+        Flood::DtlsByte,
+        32,
+        Duration::from_millis(2),
+        Duration::from_millis(2),
+    );
+    assert!(welcomed, "the browser gets in during the flood");
+    assert!(sent >= 64, "the flood went on: {sent}");
+}
+
+/// A flood where every spoofed session also sends a real `ClientHello`.
+/// Their cookies never come back, so they cannot look like a browser whose
+/// cookie came back: once the browser's cookie came back (50 ms after its
+/// first check here: the check, the `ClientHello`, and the one with the
+/// cookie), a flood at the same rate as above does not push it out. Before
+/// that, the browser is one of many sessions with a `ClientHello`, and it
+/// gets in when the flood makes fewer than `max_direct` (32) sessions in a
+/// round trip (20 ms): here 1 a millisecond.
+#[test]
+fn a_browser_gets_in_during_a_flood_of_real_client_hellos() {
+    let (welcomed, _) = browser_during_flood(
+        Flood::ClientHello,
+        32,
+        Duration::from_millis(2),
+        Duration::from_millis(52),
+    );
+    assert!(
+        welcomed,
+        "a flood after the cookie came back does not push it out"
+    );
+    let (welcomed, sent) = browser_during_flood(
+        Flood::ClientHello,
+        1,
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    );
+    assert!(welcomed, "the browser gets in during a slower flood");
+    assert!(sent >= 64, "the flood went on: {sent}");
+    // Measured, not a promise: faster than `max_direct` in a round trip,
+    // from the first check on, the flood can push the browser out before
+    // its cookie comes back.
+    let _ = browser_during_flood(
+        Flood::ClientHello,
+        32,
+        Duration::from_millis(2),
+        Duration::from_millis(2),
+    );
+}
+
+/// A spoofed session (a STUN check and a real `ClientHello` with the
+/// address of someone else) makes the node send to that address no more
+/// bytes than the sender sent, over the whole life of the session: the node
+/// answers the `ClientHello` with a small cookie, not with its large first
+/// flight (its certificate) again and again. So the node is no amplifier
+/// for an attack on that address.
+#[test]
+fn a_spoofed_session_gets_no_more_bytes_than_it_sent() {
+    let mut w = World::new();
+    let node = w.add_node(1, identity(0), ConnPolicy::rendezvous());
+    let node_addr = w.node(node).addr;
+    let victim = SocketAddr::from(([10, 9, 9, 9], 7000));
+    let ours = format!("{UFRAG_PREFIX}{:020}", 1);
+    let stun = check(&ours, &ours);
+    let hello = client_hello();
+    let mut now = w.now;
+    let conns = &mut w.node(node).conns;
+    conns.datagram(now, victim, node_addr, false, &stun);
+    conns.datagram(now, victim, node_addr, false, &hello);
+    let got = stun.len() + hello.len();
+    let mut sent = 0;
+    let end = now + Duration::from_secs(60);
+    while conns.stats().lines > 0 && now < end {
+        while let Some(out) = conns.poll() {
+            if let Out::Transmit { to, bytes, .. } = out {
+                assert_eq!(to, victim);
+                sent += bytes.len();
+            }
+        }
+        now = conns.next_timeout().min(end);
+        conns.timeout(now);
+    }
+    println!("the spoofed address got {sent} bytes for {got}");
+    assert_eq!(conns.stats().lines, 0, "the session closed");
+    assert!(sent <= got, "{sent} bytes sent for {got} that came");
+}
+
 /// A WebRTC-direct check sent with the address of a node line (the
 /// addresses of nodes are public) makes a session, but does not take the
 /// address pair of the node line: that line still works.

@@ -102,6 +102,14 @@ pub struct Server {
 
     /// Data that is sent before we are connected.
     queued_data: Vec<Buf>,
+
+    // fileOS fork: what the server knows of the client before the handshake.
+    /// A ClientHello was read (of DTLS 1.2, with null compression).
+    client_hello_read: bool,
+
+    /// The client sent back the cookie of our HelloVerifyRequest, so it gets
+    /// the packets we send to its address.
+    cookie_returned: bool,
 }
 
 /// Current state of the server.
@@ -180,7 +188,20 @@ impl Server {
             last_now: now,
             local_events: VecDeque::new(),
             queued_data: Vec::new(),
+            client_hello_read: false,
+            cookie_returned: false,
         }
+    }
+
+    /// fileOS fork: a ClientHello was read.
+    pub fn client_hello_read(&self) -> bool {
+        self.client_hello_read
+    }
+
+    /// fileOS fork: the client sent back the cookie of our
+    /// HelloVerifyRequest. Always false when the server sends no cookie.
+    pub fn cookie_returned(&self) -> bool {
+        self.cookie_returned
     }
 
     pub fn into_client(self) -> Client {
@@ -376,6 +397,8 @@ impl State {
             );
         }
 
+        server.client_hello_read = true;
+
         trace!(
             "ClientHello: cookie_len={}, offered_suites={}",
             ch.cookie.len(),
@@ -388,6 +411,7 @@ impl State {
         let retry_cookie = if server.engine.config().use_server_cookie() {
             let secret = server_cookie_secret(&mut server.cookie_secret, &mut server.engine.rng)?;
             if verify_cookie(hmac_provider, &secret, client_random, ch.cookie) {
+                server.cookie_returned = true;
                 None
             } else {
                 Some(compute_cookie(hmac_provider, &secret, client_random)?)
@@ -410,6 +434,17 @@ impl State {
                     hvr.serialize(body);
                     Ok(())
                 })?;
+
+            // fileOS fork: with `resend_cookie_by_timer` off, no timer sends
+            // the HelloVerifyRequest again. The ClientHello may come from a
+            // false address, and the server would send to that address again
+            // and again (RFC 6347, section 4.2.1: the client sends its
+            // ClientHello again when the answer is lost). A ClientHello that
+            // comes again still gets the HelloVerifyRequest again, one for
+            // one.
+            if !server.engine.config().resend_cookie_by_timer() {
+                server.engine.flight_stop_timer();
+            }
 
             // The HelloVerifyRequest exchange is stateless per RFC 6347.
             // Reset all handshake state so the next ClientHello (with cookie) is processed fresh.

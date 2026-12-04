@@ -43,6 +43,7 @@ pub struct RtcConfig {
     pub(crate) channel_priority: Option<Arc<dyn ChannelPriority>>,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) dtls_rng_seed: Option<u64>,
+    pub(crate) dtls_server_cookie: bool,
     pub(crate) mtu: RangeInclusive<usize>,
 }
 
@@ -347,6 +348,32 @@ impl RtcConfig {
         self
     }
 
+    /// Makes the DTLS server send a cookie (HelloVerifyRequest in DTLS 1.2,
+    /// HelloRetryRequest in DTLS 1.3) and go on only when the client sends it
+    /// back. It costs one round trip. The cookie goes once for each
+    /// ClientHello that comes, never again by a timer (the client sends its
+    /// ClientHello again when the cookie is lost), so a ClientHello from a
+    /// false address does not make this end send there again and again.
+    ///
+    /// Defaults to off: ICE has checked the way back before DTLS starts. An
+    /// ICE-lite end does not check it (it sends no checks of its own), so it
+    /// may turn the cookie on; then
+    /// [`DirectApi::dtls_cookie_returned`][crate::change::DirectApi::dtls_cookie_returned]
+    /// says when the client got it.
+    ///
+    /// fileOS fork: not in upstream str0m.
+    pub fn set_dtls_server_cookie(mut self, enabled: bool) -> Self {
+        self.dtls_server_cookie = enabled;
+        self
+    }
+
+    /// Says if the DTLS server sends a cookie.
+    ///
+    /// fileOS fork: not in upstream str0m.
+    pub fn dtls_server_cookie(&self) -> bool {
+        self.dtls_server_cookie
+    }
+
     /// Set which DTLS version to use.
     ///
     /// Defaults to [`DtlsVersion::Dtls12`].
@@ -436,6 +463,7 @@ impl Default for RtcConfig {
             channel_priority: None,
             dtls_version: DtlsVersion::Dtls12,
             dtls_rng_seed: None,
+            dtls_server_cookie: false,
             mtu: DATAGRAM_MTU_TARGET..=DATAGRAM_MTU_WARN,
         }
     }

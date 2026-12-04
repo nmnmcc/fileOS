@@ -14,13 +14,6 @@ use fileos_id::rendezvous::SignalPayload;
 use fileos_rtc::{ConnPolicy, Link, Out, Why};
 use fileos_wire::{Control, Kind, Proof, TREE, close};
 
-fn browsers_may_come() -> ConnPolicy {
-    ConnPolicy {
-        unknown_peers: true,
-        ..ConnPolicy::default()
-    }
-}
-
 /// A node and a browser on a line by signaling. The browser says no hello
 /// by itself.
 fn line(policy: ConnPolicy) -> (World, usize, usize, Link) {
@@ -43,7 +36,7 @@ fn closed_with(w: &mut World, node: usize, link: Link) -> Option<u16> {
 
 #[test]
 fn no_data_passes_before_the_hello_is_admitted() {
-    let (mut w, node, browser, link) = line(browsers_may_come());
+    let (mut w, node, browser, link) = line(ConnPolicy::default());
     // Before any hello: a message on TREE, and an exchange.
     assert!(w.browser(browser).send(TREE, b"too early"));
     w.browser(browser)
@@ -87,10 +80,13 @@ fn no_data_passes_before_the_hello_is_admitted() {
     assert!(!w.node(node).conns.admit(link));
 }
 
+/// The default policy is the one of an authority: a browser (no node key)
+/// connects by signaling, and gets in with the hello of a device key that
+/// the node knows (from pairing or sign-in).
 #[test]
 fn a_device_hello_bound_to_the_fingerprints_is_admitted() {
     let mut w = World::new();
-    let node = w.add_node(1, identity(0), browsers_may_come());
+    let node = w.add_node(1, identity(0), ConnPolicy::default());
     let browser = w.add_browser(2);
     let device = key(7);
     w.node(node).known.push(device.public());
@@ -118,7 +114,7 @@ fn a_device_hello_bound_to_the_fingerprints_is_admitted() {
 #[test]
 fn a_hello_replayed_on_another_line_is_refused() {
     let mut w = World::new();
-    let node = w.add_node(1, identity(0), browsers_may_come());
+    let node = w.add_node(1, identity(0), ConnPolicy::default());
     let first = w.add_browser(2);
     let second = w.add_browser(3);
     let device = key(7);
@@ -157,7 +153,7 @@ fn a_hello_replayed_on_another_line_is_refused() {
 
 #[test]
 fn a_hello_with_an_unknown_key_is_refused_by_the_upper_layer() {
-    let (mut w, node, browser, link) = line(browsers_may_come());
+    let (mut w, node, browser, link) = line(ConnPolicy::default());
     let stranger = key(66);
     let hello = w.browser(browser).device_hello(&stranger);
     assert!(w.browser(browser).send_control(&hello));
@@ -179,7 +175,7 @@ fn a_hello_with_an_unknown_key_is_refused_by_the_upper_layer() {
 
 #[test]
 fn no_hello_in_time_closes_the_line() {
-    let policy = browsers_may_come();
+    let policy = ConnPolicy::default();
     let hello_time = policy.hello;
     let (mut w, node, browser, link) = line(policy);
     let connected = w.elapsed();
@@ -200,8 +196,8 @@ fn no_hello_in_time_closes_the_line() {
 
 #[test]
 fn an_anonymous_hello_is_refused_when_the_policy_says_so() {
-    // An authority (with browsers by signaling) takes no anonymous lines.
-    let (mut w, node, browser, link) = line(browsers_may_come());
+    // An authority (the default policy) takes no anonymous lines.
+    let (mut w, node, browser, link) = line(ConnPolicy::default());
     assert!(w.browser(browser).send_control(&Control::Hello(None)));
     assert!(w.run_until(Duration::from_secs(2), |w| {
         w.browser(browser).got_close().is_some()
@@ -228,7 +224,7 @@ fn an_anonymous_hello_is_refused_when_the_policy_says_so() {
 
 #[test]
 fn a_session_hello_goes_up_with_the_bytes_to_check() {
-    let (mut w, node, browser, link) = line(browsers_may_come());
+    let (mut w, node, browser, link) = line(ConnPolicy::default());
     let challenge = *w.browser(browser).challenges.last().unwrap();
     let expected = w.browser(browser).line().to_sign(Kind::Session, &challenge);
     let proof = Proof::Session {

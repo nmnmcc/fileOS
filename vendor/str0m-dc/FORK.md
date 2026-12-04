@@ -180,6 +180,33 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
 - Test: fileos-rtc `a_node_that_starts_again_on_the_same_port_connects_at_once`
   and `a_second_line_on_the_same_addresses_takes_the_place_of_the_first`.
 
+## 7. A DTLS cookie for ICE-lite, and the checks that fileos-rtc reads
+
+- New `RtcConfig::set_dtls_server_cookie` (and `dtls_server_cookie`), off
+  by default. Upstream always turns dimpl's server cookie off: ICE has
+  checked the way back to the other end before DTLS starts. An ICE-lite
+  end sends no checks of its own, so nothing checked it. fileos-rtc turns
+  the cookie on for its WebRTC-direct sessions (ICE-lite). It costs one
+  round trip. `src/dtls.rs` passes it to dimpl, and always sets dimpl's
+  new `resend_cookie_by_timer(false)`: the cookie goes once for each
+  ClientHello, never again by a timer, so a ClientHello from a false
+  address does not make us send there again and again.
+- New `DirectApi::dtls_client_hello_read` and
+  `DirectApi::dtls_cookie_returned`: what the DTLS server knows of the
+  client before the handshake (dimpl's new `Dtls::client_hello_read` and
+  `Dtls::cookie_returned`). fileos-rtc keeps a WebRTC-direct session whose
+  cookie came back when a flood of sessions comes.
+- New `Rtc::ice_checked(remote)` (in `src/lib.rs`, before `handle_input`):
+  says if ICE has a pair to the address `remote` where a check of this end
+  got its response (the ICE agent's `has_viable_remote_candidate`, which
+  `accepts` already used). fileos-rtc moves the address pair of a line to
+  a newer line of the same node only when this is true for the newer line.
+- Tests: fileos-rtc `a_spoofed_session_gets_no_more_bytes_than_it_sent`,
+  `a_browser_gets_in_during_a_flood_of_two_packets_a_session`,
+  `a_browser_gets_in_during_a_flood_of_real_client_hellos`,
+  `a_line_of_another_node_does_not_take_the_pair_of_a_working_line` and
+  `a_line_of_another_node_does_not_take_the_pair_of_a_browser`.
+
 ## Tests
 
 Upstream `481357da` has unit tests in `src/` and test files in `tests/`.

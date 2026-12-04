@@ -23,7 +23,7 @@ use str0m::{IceCreds, Rtc, RtcConfig};
 
 use crate::direct;
 use crate::dtls::{DtlsIdentity, DtlsVersion};
-use crate::peer::{Ctx, FIXED, Peer, Setup, fixed_config, shield};
+use crate::peer::{Ctx, FIXED, Peer, Setup, Shown, fixed_config, shield};
 use crate::policy::ConnPolicy;
 
 /// A line: the same number as the `Link` of `fileos-net`.
@@ -124,8 +124,9 @@ pub enum Why {
     /// more. This is what happens when the other end started again on the
     /// same port and made a new line.
     Replaced { by: Link },
-    /// A WebRTC-direct session with no DTLS yet gave its place to a newer
-    /// one, at [`ConnPolicy::max_direct`].
+    /// A WebRTC-direct session that had not shown a way back (its DTLS
+    /// cookie did not come back) gave its place to a newer one, at
+    /// [`ConnPolicy::max_direct`].
     Evicted,
 }
 
@@ -149,8 +150,8 @@ pub struct Stats {
     pub unrouted: u64,
     /// Offers and sessions refused by a limit.
     pub refused: u64,
-    /// WebRTC-direct sessions with no DTLS that gave their place to newer
-    /// ones.
+    /// WebRTC-direct sessions that had not shown a way back and gave their
+    /// place to newer ones.
     pub evicted: u64,
     /// Lines that a newer line on the same address pair took the place of.
     pub replaced: u64,
@@ -461,14 +462,14 @@ impl Conns {
         room
     }
 
-    /// Makes room for a new WebRTC-direct session: a session with no DTLS
-    /// yet goes. A session is made from one STUN packet that needs no way
-    /// back, so its sender can lie about its address; if the newest were
-    /// refused, a few such packets would keep every browser out. A session
-    /// with DTLS has shown that it gets packets back, so it stays. Of the
-    /// others, one that got no DTLS record at all goes first (a browser sends
-    /// its `ClientHello` one round trip after its first check), then the
-    /// oldest.
+    /// Makes room for a new WebRTC-direct session: a session that has not
+    /// shown a way back goes. A session is made from one STUN packet that
+    /// needs no way back, so its sender can lie about its address; if the
+    /// newest were refused, a few such packets would keep every browser
+    /// out. A session whose DTLS cookie came back, or with DTLS up, has
+    /// shown that it gets packets back, so it stays. Of the others, one
+    /// where DTLS read no `ClientHello` goes first (a browser sends its own
+    /// one round trip after its first check), then the oldest.
     fn evict_direct(&mut self) -> bool {
         let victim = self
             .peers
@@ -478,8 +479,9 @@ impl Conns {
                     && p.is_open()
                     && !p.gate.admitted()
                     && !p.times.dtls
+                    && p.shown < Shown::WayBack
             })
-            .min_by_key(|p| (p.dtls_seen, p.times.started, p.link))
+            .min_by_key(|p| (p.shown, p.times.started, p.link))
             .map(|p| p.link);
         let Some(victim) = victim else {
             return false;
@@ -593,7 +595,7 @@ impl Conns {
     ) -> Result<SignalPayload, Error> {
         if node.is_none() && !self.policy.unknown_peers {
             return Err(Error::denied(
-                "an offer with no fingerprint proof: this node takes only nodes it knows".into(),
+                "an offer with no fingerprint proof: this node takes lines of nodes only".into(),
             ));
         }
         if !self.room_for_incoming(false) {
@@ -854,44 +856,55 @@ impl Conns {
         if let Some(old) = routed
             && old != link
             && by_credentials
-            && self
-                .peers
-                .get(&link)
-                .is_some_and(|p| p.times.ice_up.is_some())
         {
             self.move_route(route, old, link);
         }
     }
 
     /// STUN with the credentials of the line `new` came on the address pair
-    /// `route` of the line `old`, and ICE of `new` is up. Then the other end
-    /// uses `new` on that pair now, and the datagrams of the pair go to it.
-    /// When `old` has no other pair, it cannot work any more, and it closes
-    /// with [`Why::Replaced`].
+    /// `route` of the line `old`. When `new` may take the pair, the
+    /// datagrams of the pair go to it now. When `old` has no other pair, it
+    /// cannot work any more, and it closes with [`Why::Replaced`].
     ///
-    /// ICE of the new line works on the pair before this (its STUN goes by
-    /// credentials, not by the pair), so the pair moves only when ICE says
-    /// the other end answers there, and before DTLS starts on it. One STUN
-    /// packet that a relay of the signals could make is not enough.
+    /// Taking a pair closes a line, so only the end of `old` itself may do
+    /// it, and STUN alone is not enough: its source address can be a lie,
+    /// and anyone with a line to this node knows the ICE credentials of
+    /// that line. So a line made by signaling takes the pair only when:
     ///
-    /// A line made by signaling may take the pair from any line. A
-    /// WebRTC-direct session is made by anyone who sends one packet, from an
-    /// address that may be a lie, and an ICE-lite end has ICE up when a
-    /// check says so, with no answer back. So a session takes the pair only
-    /// from another direct session with no DTLS yet: never from a line made
-    /// by signaling or from a session that works.
+    /// - it is of the same node as `old` (both proved that node key in
+    ///   signaling): such as the node that started again on the same port
+    ///   and made a new line. A line of another key, or of no key (a
+    ///   browser), never takes the pair of a line that it is not.
+    /// - ICE of `new` checked the address: a check of this end to the
+    ///   source address of the pair got its response, which only the end at
+    ///   that address sees. One STUN packet with a false source address,
+    ///   which a relay of the signals could make, is not enough.
+    ///
+    /// The new line's own STUN goes to it by its credentials, so its ICE
+    /// works on the pair before this, and the pair moves before DTLS starts
+    /// on it.
+    ///
+    /// A WebRTC-direct session is made by anyone who sends one packet, from
+    /// an address that may be a lie, and an ICE-lite end checks nothing. So
+    /// a session takes the pair only from another direct session that has
+    /// not shown a way back (no DTLS, and its DTLS cookie did not come
+    /// back): never from a line made by signaling or from a session that
+    /// works.
     fn move_route(&mut self, route: (SocketAddr, SocketAddr, bool), old: Link, new: Link) {
         let Some(peer) = self.peers.get(&new) else {
             return;
         };
-        if matches!(peer.setup, Setup::Direct) {
-            let old_is_weak = self
-                .peers
-                .get(&old)
-                .is_none_or(|p| matches!(p.setup, Setup::Direct) && !p.times.dtls);
-            if !old_is_weak {
-                return;
-            }
+        let old_peer = self.peers.get(&old);
+        let may = if matches!(peer.setup, Setup::Direct) {
+            old_peer.is_none_or(|p| {
+                matches!(p.setup, Setup::Direct) && !p.times.dtls && p.shown < Shown::WayBack
+            })
+        } else {
+            let same_node = old_peer.is_none_or(|p| p.node.is_some() && p.node == peer.node);
+            same_node && peer.node.is_some() && peer.ice_checked(route.0)
+        };
+        if !may {
+            return;
         }
         self.routes.insert(route, new);
         if !self.routes.values().any(|l| *l == old) && self.peers.contains_key(&old) {

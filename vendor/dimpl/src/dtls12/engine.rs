@@ -551,6 +551,13 @@ impl Engine {
         self.flight_dupe_timeout = Timeout::Disabled;
     }
 
+    /// fileOS fork: stops the timer of the flight, but keeps the flight for
+    /// a resend when the peer sends its last flight again, and keeps the
+    /// deadline of the handshake.
+    pub fn flight_stop_timer(&mut self) {
+        self.timers.stop_flight();
+    }
+
     pub fn flight_stop_resend_timers(&mut self) {
         debug!("Stop connect and flight timeouts");
         self.timers.stop();

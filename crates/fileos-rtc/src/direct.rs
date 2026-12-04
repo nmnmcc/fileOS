@@ -22,14 +22,27 @@
 //! so a flood of STUN packets cannot fill memory.
 //!
 //! That first packet needs no way back, so its address can be a lie, and
-//! a flood of them costs one packet each. So at the limit a new session
-//! takes the place of an old one with no DTLS yet (one that got no DTLS
-//! record at all goes first, then the oldest), and a session with no DTLS
-//! after [`ConnPolicy::direct_dtls`](crate::ConnPolicy::direct_dtls)
-//! closes. A real browser sends its `ClientHello` one round trip after its
-//! first check, so the flood does not push it out. A direct session never
-//! takes the address pair of a line made by signaling, or of a session with
-//! DTLS.
+//! a flood of them costs one packet each. ICE-lite sends no checks, so ICE
+//! never shows that the browser gets the packets sent to its address. DTLS
+//! does: the node sends a cookie (`HelloVerifyRequest` in DTLS 1.2), and
+//! goes on only when the browser sends it back. That costs one round trip,
+//! and it also keeps a false address from getting the large first flight of
+//! the node, again and again. A session whose cookie came back stays until
+//! its own time runs out. At the limit, a new session takes the place of an
+//! old one whose cookie did not come back: first one where DTLS read no
+//! `ClientHello`, then the oldest.
+//!
+//! So a flood of single checks does not push out a browser after its
+//! `ClientHello` (one round trip after its first check), and nothing that
+//! the flood sends pushes it out after its cookie came back (two round
+//! trips). In the time before that, a flood of more sessions than
+//! [`ConnPolicy::max_direct`](crate::ConnPolicy::max_direct) in each round
+//! trip, each with a real `ClientHello`, can still push it out: no end can
+//! tell a browser from a false address before a packet came back. A session
+//! with no DTLS after
+//! [`ConnPolicy::direct_dtls`](crate::ConnPolicy::direct_dtls) closes. A
+//! direct session never takes the address pair of a line made by
+//! signaling, or of a session with DTLS.
 //!
 //! The browser is the DTLS client and opens the SCTP association; the node
 //! is the DTLS server. Both make the four fixed channels, negotiated out of
@@ -111,6 +124,7 @@ pub(crate) fn rtc(
     shield(|| {
         let mut rtc = config
             .set_ice_lite(true)
+            .set_dtls_server_cookie(true)
             .set_fingerprint_verification(false)
             .build(now);
         let ours_candidate = if tcp {

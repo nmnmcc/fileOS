@@ -53,6 +53,24 @@ pub(crate) fn shield<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     })
 }
 
+/// What the other end of a WebRTC-direct session has shown before DTLS is
+/// up, from least to most. A session is made from one STUN packet that
+/// needs no way back, so its address may be a lie; these say how much it is
+/// not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shown {
+    /// Only its first STUN check.
+    #[default]
+    Nothing,
+    /// A `ClientHello` that DTLS read. A sender with a false address can
+    /// send one too, but it costs a real `ClientHello`, and a browser sends
+    /// its own one round trip after its first check.
+    Hello,
+    /// It sent back the DTLS cookie, which went only to its address: it gets
+    /// the packets sent there, so its address is not a lie.
+    WayBack,
+}
+
 /// How the line was made.
 #[derive(Debug)]
 pub(crate) enum Setup {
@@ -105,10 +123,8 @@ pub(crate) struct Peer {
     /// Channels whose last send was refused for lack of room, with the size
     /// of that send. [`Out::Writable`] comes for each when it fits again.
     blocked: BTreeMap<u16, usize>,
-    /// A DTLS record came on this line. For WebRTC-direct, a session that a
-    /// browser really started gets one within a round trip; a spoofed one
-    /// made from one STUN packet does not.
-    pub dtls_seen: bool,
+    /// What the other end has shown before DTLS is up (WebRTC-direct).
+    pub shown: Shown,
     next: Instant,
     state: State,
 }
@@ -147,7 +163,7 @@ impl Peer {
             exchanges: 0,
             gate: Gate::default(),
             blocked: BTreeMap::new(),
-            dtls_seen: false,
+            shown: Shown::Nothing,
             next: now,
             state: State::Open,
         }
@@ -272,8 +288,6 @@ impl Peer {
         let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
             return;
         };
-        // RFC 7983: the first byte of a DTLS record is 20 to 63.
-        self.dtls_seen |= bytes.first().is_some_and(|b| (20..=63).contains(b));
         match self.guard(ctx, |rtc| rtc.handle_input(Input::Receive(now, r))) {
             None => return,
             // A bad datagram (junk, or a DTLS record that does not check)
@@ -285,9 +299,27 @@ impl Peer {
             }
             Some(_) => {}
         }
+        // Only what DTLS took counts, never the first byte of a packet:
+        // anyone can send a byte from any address.
+        if matches!(self.setup, Setup::Direct) && self.shown < Shown::WayBack {
+            let api = self.rtc.direct_api();
+            if api.dtls_cookie_returned() {
+                self.shown = Shown::WayBack;
+            } else if api.dtls_client_hello_read() {
+                self.shown = Shown::Hello;
+            }
+        }
         self.drain(now, ctx);
         self.settle(now, ctx);
         self.wake_writers(ctx);
+    }
+
+    /// Says if a check of this end to `remote` got its response (see
+    /// `Rtc::ice_checked`): the other end of this line gets the packets sent
+    /// to `remote`.
+    pub(crate) fn ice_checked(&self, remote: SocketAddr) -> bool {
+        let rtc = &self.rtc;
+        shield(|| rtc.ice_checked(remote)).unwrap_or(false)
     }
 
     pub(crate) fn timeout(&mut self, now: Instant, ctx: &mut Ctx<'_>) {

@@ -557,6 +557,35 @@ impl Dtls {
         }
     }
 
+    // fileOS fork: what a server knows of the client before the handshake.
+    /// Return true when this server read a ClientHello. Anyone can send one
+    /// from any address, so it shows only that the client speaks DTLS.
+    ///
+    /// Always false for a client.
+    pub fn client_hello_read(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(Inner::Server12(server)) => server.client_hello_read(),
+            Some(Inner::Server13(server)) => server.client_hello_read(),
+            _ => false,
+        }
+    }
+
+    // fileOS fork: what a server knows of the client before the handshake.
+    /// Return true when the client sent back the cookie of this server
+    /// (HelloVerifyRequest in DTLS 1.2, HelloRetryRequest in DTLS 1.3). The
+    /// cookie went only to the address of the client, so the client gets
+    /// what is sent there: its address is not a lie.
+    ///
+    /// Always false for a client, and for a server with
+    /// [`ConfigBuilder::use_server_cookie`] off.
+    pub fn cookie_returned(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(Inner::Server12(server)) => server.cookie_returned(),
+            Some(Inner::Server13(server)) => server.cookie_returned(),
+            _ => false,
+        }
+    }
+
     /// Return true while DTLS shutdown is in progress.
     ///
     /// This becomes true after local shutdown starts, or while a received

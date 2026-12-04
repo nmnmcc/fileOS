@@ -206,38 +206,32 @@ fn a_peer_with_another_certificate_fails_dtls() {
     assert!(w.node(a).connected().is_empty(), "never connected");
 }
 
+/// A browser offer has no proof of a node. A node that takes only nodes
+/// (`unknown_peers: false`) refuses it; the default policy (an authority)
+/// takes it, and the line gives `Connected { node: None }`. The hello
+/// decides who gets in (see `tests/hello.rs`).
 #[test]
 fn a_browser_style_offer_with_no_node_key_gives_connected_with_node_none() {
     let mut w = World::new();
-    let authority = w.add_node(1, identity(0), ConnPolicy::default());
-    let rendezvous = w.add_node(
-        2,
-        identity(1),
+    let nodes_only = w.add_node(
+        1,
+        identity(0),
         ConnPolicy {
-            unknown_peers: true,
+            unknown_peers: false,
             ..ConnPolicy::default()
         },
     );
     let browser = w.add_browser(3);
-    // An authority takes only offers with a proof of a node.
     let offer = w.browser(browser).offer();
     let now = w.now;
-    w.node(authority)
+    w.node(nodes_only)
         .conns
         .on_signal(now, None, offer)
         .unwrap_err();
-    assert_eq!(w.node(authority).conns.stats().lines, 0);
+    assert_eq!(w.node(nodes_only).conns.stats().lines, 0);
 
     let mut w2 = World::new();
-    let _ = rendezvous;
-    let node = w2.add_node(
-        2,
-        identity(1),
-        ConnPolicy {
-            unknown_peers: true,
-            ..ConnPolicy::default()
-        },
-    );
+    let node = w2.add_node(2, identity(1), ConnPolicy::default());
     let browser = w2.add_browser(3);
     let link = browser_by_signaling(&mut w2, node, browser);
     assert_eq!(w2.node(node).connected(), vec![(link, None)]);
@@ -1167,6 +1161,110 @@ fn one_stun_check_does_not_take_the_pair_of_a_working_line() {
     assert!(w.node(a).closed(la).is_none());
     assert!(w.node(a).closed(la2).is_none());
     carries(&mut w, a, la, b, lb);
+}
+
+/// An attacker (node 3, with a key of its own and a good fingerprint proof)
+/// makes a line to node `a` by signaling; `a` does not let it in, but its
+/// ICE and DTLS come up. Gives that line on `a`, and a STUN check that the
+/// attacker can make for it: with the ICE user name and password of `a`
+/// (from the answer) and its own user name (from its offer).
+fn attacker_line(w: &mut World, a: usize) -> (Link, Vec<u8>) {
+    let c = w.add_node(3, identity(2), ConnPolicy::default());
+    let (ka, kc) = (w.node(a).key.public(), key(3).public());
+    let now = w.now;
+    let (_, offer) = w.node(c).conns.connect(now, ka).unwrap();
+    let SignalPayload::Offer { sdp, .. } = &offer else {
+        panic!("an offer");
+    };
+    let (theirs, _) = ice_creds(sdp);
+    let answer = w
+        .node(a)
+        .conns
+        .on_signal(now, Some(kc), offer)
+        .unwrap()
+        .unwrap();
+    let SignalPayload::Answer { sdp, .. } = &answer else {
+        panic!("an answer");
+    };
+    let (ufrag, pwd) = ice_creds(sdp);
+    w.node(c).conns.on_signal(now, Some(ka), answer).unwrap();
+    let up = w.run_until(Duration::from_secs(5), |w| {
+        w.node(a).connected().iter().any(|(_, n)| *n == Some(kc))
+    });
+    assert!(up, "the line of the attacker is up on a");
+    let lc = w
+        .node(a)
+        .connected()
+        .iter()
+        .find(|(_, n)| *n == Some(kc))
+        .unwrap()
+        .0;
+    assert!(!let_in(w.node(a), lc), "a does not know the attacker");
+    (lc, check_from(&ufrag, &theirs, &pwd))
+}
+
+/// The attacker sends one STUN check with the credentials of its own line,
+/// with the address of the line of node B as its source. Its line takes
+/// the check (the credentials are its), but it is of another node and its
+/// ICE never checked that address: the line of B stays, and still works.
+#[test]
+fn a_line_of_another_node_does_not_take_the_pair_of_a_working_line() {
+    let (mut w, a, b, la, lb) = two_nodes(ConnPolicy::default());
+    let (a_addr, b_addr) = (w.node(a).addr, w.node(b).addr);
+    let (lc, spoofed) = attacker_line(&mut w, a);
+    let now = w.now;
+    let before = w.node(a).conns.stats().unrouted;
+    w.node(a)
+        .conns
+        .datagram(now, b_addr, a_addr, false, &spoofed);
+    assert_eq!(
+        w.node(a).conns.stats().unrouted,
+        before,
+        "the line of the attacker took the check"
+    );
+    w.run_for(Duration::from_millis(500));
+    assert_eq!(w.node(a).conns.stats().replaced, 0);
+    assert!(w.node(a).closed(la).is_none(), "{:?}", w.node(a).closed(la));
+    assert!(w.node(a).closed(lc).is_none());
+    carries(&mut w, a, la, b, lb);
+}
+
+/// The same attack on the line of a browser (a device, with no node key):
+/// the line stays, and the browser still sends and gets data.
+#[test]
+fn a_line_of_another_node_does_not_take_the_pair_of_a_browser() {
+    let mut w = World::new();
+    let a = w.add_node(1, identity(0), ConnPolicy::default());
+    let browser = w.add_browser(2);
+    let device = key(7);
+    w.node(a).known.push(device.public());
+    w.browser(browser).device = Some(device);
+    let lb = browser_by_signaling(&mut w, a, browser);
+    assert!(w.run_until(Duration::from_secs(2), |w| w.browser(browser).welcomed()));
+    let (a_addr, b_addr) = (w.node(a).addr, w.browser(browser).addr);
+    let (_, spoofed) = attacker_line(&mut w, a);
+    let now = w.now;
+    let before = w.node(a).conns.stats().unrouted;
+    w.node(a)
+        .conns
+        .datagram(now, b_addr, a_addr, false, &spoofed);
+    assert_eq!(
+        w.node(a).conns.stats().unrouted,
+        before,
+        "the line of the attacker took the check"
+    );
+    w.run_for(Duration::from_millis(500));
+    assert_eq!(w.node(a).conns.stats().replaced, 0);
+    assert!(w.node(a).closed(lb).is_none(), "{:?}", w.node(a).closed(lb));
+    assert!(w.browser(browser).send(TREE, b"from the browser"));
+    assert!(w.node(a).conns.send(lb, TREE, b"from the node"));
+    w.run_for(Duration::from_millis(200));
+    assert_eq!(w.node(a).got(lb, TREE), b"from the browser");
+    assert!(
+        w.browser(browser)
+            .data
+            .contains(&(TREE, b"from the node".to_vec()))
+    );
 }
 
 /// Two bulk channels (CONTENT and an exchange, as a proxy has) fill the

@@ -32,7 +32,9 @@ pub const NORMAL: u16 = 256;
 pub struct ConnPolicy {
     /// Lines may come from ends with no node key (browsers): offers with no
     /// fingerprint proof, and WebRTC-direct sessions. They give
-    /// `Connected { node: None }`.
+    /// `Connected { node: None }`. Such a line gets in only with a hello
+    /// that the upper layer lets in (a device key that it knows, or a
+    /// sign-in session), or with `anonymous`.
     pub unknown_peers: bool,
     /// A hello with no proof ("nobody yet") lets the line in. A rendezvous
     /// lets such lines in; an authority does not.
@@ -82,8 +84,9 @@ pub struct ConnPolicy {
     /// and WebRTC-direct sessions are refused past it.
     pub max_unadmitted: usize,
     /// The most WebRTC-direct sessions that are not let in yet. When there
-    /// are this many, a new session takes the place of the oldest one that
-    /// has no DTLS yet; it is refused only when all of them have DTLS.
+    /// are this many, a new session takes the place of one that has not
+    /// shown a way back (see [`direct`](crate::direct)); it is refused only
+    /// when all of them have (their DTLS cookie came back, or DTLS is up).
     pub max_direct: usize,
     /// Bytes that may come on other channels than CONTROL before the line is
     /// let in. They are held and given after `admit`. A line that sends more
@@ -118,10 +121,12 @@ impl fmt::Debug for ConnPolicy {
 
 impl Default for ConnPolicy {
     /// The policy of an authority: only nodes and devices it knows, no
-    /// anonymous lines, no WebRTC-direct.
+    /// anonymous lines, no WebRTC-direct. Browsers (with no node key) may
+    /// make a line by signaling, but get in only when the upper layer lets
+    /// in their hello: a device key from pairing or sign-in.
     fn default() -> Self {
         Self {
-            unknown_peers: false,
+            unknown_peers: true,
             anonymous: false,
             direct: false,
             checking: Duration::from_secs(30),
