@@ -2,10 +2,13 @@
 
 //! One deterministic scheduler for every simulated world.
 //!
-//! [`Sched`] keeps the time (in virtual milliseconds), a queue of things
-//! that happen at a time, and a random number maker from a seed. The same
-//! seed and the same calls give the same order every time. Things at the
-//! same time come out in the order they were put in.
+//! [`Sched`] keeps the time (in virtual ticks), a queue of things that
+//! happen at a time, and a random number maker from a seed. The same seed
+//! and the same calls give the same order every time. Things at the same
+//! time come out in the order they were put in. A tick is one millisecond,
+//! unless [`Sched::with_tick`] gives another length: the network model in
+//! `net` uses microseconds, as one packet on a fast line takes less than a
+//! millisecond.
 //!
 //! [`Link`] says how a simulated network path works: its delay, jitter,
 //! loss and reorder. [`Sched::send`] uses it to put a packet in the queue
@@ -18,7 +21,9 @@
 //! [`seed_thread`] and [`thread_fill`] give random bytes from a seed for
 //! code that takes a plain `fn(&mut [u8])` for its random numbers, such as
 //! the random fill of a WebRTC library. Every thread has its own seed, so
-//! tests that run at the same time do not change each other's runs.
+//! tests that run at the same time do not change each other's runs. The
+//! same seed also goes to the `fastrand` maker of the thread, which the
+//! SCTP library uses.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -70,16 +75,16 @@ impl Random {
 
 /// How a simulated network path works.
 ///
-/// A packet takes `delay` milliseconds, plus from 0 to `jitter` more. Jitter
+/// A packet takes `delay` ticks, plus from 0 to `jitter` more. Jitter
 /// alone can change the order of packets sent close together. Of all
 /// packets, the share `loss` is lost, and the share `reorder` is held back
 /// for one more `delay + jitter`, so packets sent after it may get there
-/// first.
+/// first. For a line with a top rate and a queue, see `net`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Link {
-    /// Milliseconds a packet takes, at the least.
+    /// Ticks a packet takes, at the least.
     pub delay: u64,
-    /// Most milliseconds a packet may take on top of `delay`.
+    /// Most ticks a packet may take on top of `delay`.
     pub jitter: u64,
     /// The share of packets that are lost, from 0 to 1.
     pub loss: f64,
@@ -135,6 +140,8 @@ pub fn ms(instant: Instant) -> u64 {
 #[derive(Debug)]
 pub struct Sched<T> {
     now: u64,
+    /// The length of one unit of time.
+    tick: Duration,
     /// Things by time, then by the order they were put in.
     queue: BTreeMap<(u64, u64), T>,
     /// How many things were put in, for the order of things at one time.
@@ -143,24 +150,45 @@ pub struct Sched<T> {
 }
 
 impl<T> Sched<T> {
-    /// An empty queue at time 0. All random choices come from `seed`.
+    /// An empty queue at time 0, with a tick of one millisecond. All
+    /// random choices come from `seed`.
     pub fn new(seed: u64) -> Self {
+        Self::with_tick(seed, Duration::from_millis(1))
+    }
+
+    /// Like [`Self::new`], but one unit of time is `tick` long.
+    pub fn with_tick(seed: u64, tick: Duration) -> Self {
         Self {
             now: 0,
+            tick,
             queue: BTreeMap::new(),
             count: 0,
             random: Random::new(seed),
         }
     }
 
-    /// The virtual time now, in milliseconds.
+    /// The virtual time now, in ticks (milliseconds, unless
+    /// [`Self::with_tick`] said another length).
     pub fn now(&self) -> u64 {
         self.now
     }
 
-    /// The virtual time now as an [`Instant`]: [`base`] plus [`Self::now`].
+    /// The length of one tick.
+    pub fn tick(&self) -> Duration {
+        self.tick
+    }
+
+    /// The virtual time now as a [`Duration`] from time 0.
+    pub fn elapsed(&self) -> Duration {
+        let nanos = self.tick.as_nanos().saturating_mul(u128::from(self.now));
+        let secs = u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX);
+        Duration::new(secs, (nanos % 1_000_000_000) as u32)
+    }
+
+    /// The virtual time now as an [`Instant`]: [`base`] plus
+    /// [`Self::elapsed`].
     pub fn instant(&self) -> Instant {
-        base() + Duration::from_millis(self.now)
+        base() + self.elapsed()
     }
 
     /// Puts `item` in the queue at the time `ms`. A time before now is
@@ -254,9 +282,18 @@ thread_local! {
 
 /// Gives this thread its own random bytes from `seed`, for [`thread_fill`].
 /// Call it again to start again from a new seed.
+///
+/// The `fastrand` maker of this thread gets a seed made from `seed` too, so
+/// code that draws from it (such as the SCTP library) gives the same run
+/// every time.
 pub fn seed_thread(seed: u64) {
     THREAD.with(|t| *t.borrow_mut() = Some(Random::new(seed)));
+    fastrand::seed(Random::new(seed ^ FASTRAND).next_u64());
 }
+
+/// Makes the seed of the `fastrand` maker different from the seed of
+/// [`thread_fill`], so the two do not give the same numbers.
+const FASTRAND: u64 = 0x6661_7374_7261_6e64;
 
 /// Fills all of `buf` with random bytes from the seed of this thread. It is
 /// a plain `fn(&mut [u8])`, so it can be given to code that takes one for

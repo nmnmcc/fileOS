@@ -259,3 +259,28 @@ fn a_thread_with_no_seed_stops() {
     let result = std::thread::spawn(|| thread_fill(&mut [0; 4])).join();
     assert!(result.is_err(), "a fill with no seed panics");
 }
+
+#[test]
+fn a_tick_can_be_a_microsecond() {
+    let mut sched = Sched::with_tick(0, Duration::from_micros(1));
+    assert_eq!(sched.tick(), Duration::from_micros(1));
+    sched.at(1_500_001, "x");
+    let _ = sched.next();
+    assert_eq!(sched.elapsed(), Duration::from_micros(1_500_001));
+    assert_eq!(sched.instant() - base(), Duration::from_micros(1_500_001));
+    assert_eq!(ms(sched.instant()), 1_501);
+    assert_eq!(Sched::<()>::new(0).tick(), Duration::from_millis(1));
+}
+
+#[test]
+fn the_seed_of_a_thread_also_seeds_fastrand() {
+    let draw = |seed| {
+        seed_thread(seed);
+        (0..4).map(|_| fastrand::u64(..)).collect::<Vec<_>>()
+    };
+    let a = draw(11);
+    assert_eq!(a, draw(11));
+    assert_ne!(a, draw(12));
+    // Another thread with the same seed draws the same numbers.
+    assert_eq!(Some(a), std::thread::spawn(move || draw(11)).join().ok());
+}
