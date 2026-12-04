@@ -5,23 +5,28 @@
 //! | Request                        | What it does                                        |
 //! | ------------------------------ | --------------------------------------------------- |
 //! | `GET /authorize?…`             | The page where the person lets an app act for them  |
-//! | `POST /authorize/challenge`    | A challenge for a passkey, and the passkey IDs      |
+//! | `POST /authorize/challenge`    | A challenge for a passkey                           |
 //! | `POST /authorize/finish`       | The passkey answer; gives where the browser goes    |
-//! | `GET /setup#<code>`            | The page that adds a passkey, with a setup code     |
-//! | `POST /setup/challenge`        | A challenge for a new passkey                       |
+//! | `GET /setup#<code>`            | The page that adds a passkey, with a pairing code   |
+//! | `POST /setup/challenge`        | A challenge for a new passkey, and its account      |
 //! | `POST /setup/finish`           | The new passkey                                     |
 //! | `POST /token`                  | Codes and refresh tokens for tokens (with `DPoP`)   |
 //! | `POST /revoke`                 | Takes back a sign-in (RFC 7009)                     |
 //! | `GET /signin.js`               | The script of the two pages                         |
 //! | `POST /links`                  | A signed URL for the app (with `DPoP`)              |
 //! | `POST /links/revoke`           | Takes back a signed URL of the app (with `DPoP`)    |
-//! | `GET /userinfo`                | The person, for OpenID Connect (with `DPoP`)        |
+//! | `GET /userinfo`                | The person, for OpenID Connect (`DPoP` or `Bearer`) |
 //! | `GET /.well-known/openid-configuration` | OpenID Connect Discovery            |
 //! | `GET /.well-known/jwks.json`   | The keys that sign ID tokens (a JWK Set)            |
 //!
 //! `/token`, `/revoke`, `/links`, `/userinfo`, Discovery and the JWK Set
 //! take requests from the origins of the apps on this node only (CORS).
-//! The pages and their requests are same-origin.
+//! The pages and their requests are same-origin. The back ends of outside
+//! services (clients with a secret) call `/token`, `/revoke` and
+//! `/userinfo` with no origin.
+//!
+//! The accounts are the one account of the node ([`Node::sign_in_with`]),
+//! until the authority has accounts.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -162,11 +167,10 @@ if (document.body.dataset.page === "authorize") {
   };
   go.onclick = async () => {
     try {
-      const { challenge, ids } = await post("/authorize/challenge", {});
+      const { challenge } = await post("/authorize/challenge", {});
       const cred = await navigator.credentials.get({ publicKey: {
         challenge: dec(challenge),
         rpId: "fileos.localhost",
-        allowCredentials: ids.map((id) => ({ type: "public-key", id: dec(id) })),
         userVerification: "required",
       } });
       const r = cred.response;
@@ -182,6 +186,7 @@ if (document.body.dataset.page === "authorize") {
         client_data: enc(r.clientDataJSON),
         auth_data: enc(r.authenticatorData),
         signature: enc(r.signature),
+        user_handle: r.userHandle ? enc(r.userHandle) : "",
       });
       location.href = redirect;
     } catch (e) { fail(e); }
@@ -190,13 +195,13 @@ if (document.body.dataset.page === "authorize") {
   go.onclick = async () => {
     try {
       const code = location.hash.slice(1);
-      const { challenge, user } = await post("/setup/challenge", {});
+      const { challenge, user, name } = await post("/setup/challenge", { code });
       const cred = await navigator.credentials.create({ publicKey: {
         challenge: dec(challenge),
         rp: { id: "fileos.localhost", name: "fileOS" },
-        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: user, displayName: user },
+        user: { id: new TextEncoder().encode(user), name, displayName: name },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
-        authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
         attestation: "none",
       } });
       await post("/setup/finish", {
@@ -266,6 +271,14 @@ struct Finish {
     client_data: String,
     auth_data: String,
     signature: String,
+    #[serde(default)]
+    user_handle: String,
+}
+
+#[derive(Deserialize)]
+struct SetupChallenge {
+    #[serde(default)]
+    code: String,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +333,53 @@ pub fn handle(node: &Node, req: &Request<'_>) -> Reply {
     answer
 }
 
+/// The `Authorize` request in a query.
+fn authorize_query(query: &std::collections::BTreeMap<String, String>) -> fileos_auth::Authorize {
+    let q = |k: &str| query.get(k).cloned().unwrap_or_default();
+    fileos_auth::Authorize {
+        client_id: q("client_id"),
+        redirect_uri: q("redirect_uri"),
+        code_challenge: q("code_challenge"),
+        state: q("state"),
+        scope: q("scope"),
+        nonce: query.get("nonce").filter(|n| !n.is_empty()).cloned(),
+        dpop_jkt: query.get("dpop_jkt").filter(|n| !n.is_empty()).cloned(),
+    }
+}
+
+/// The account that a pairing code makes on this node: its one account.
+fn the_account(node: &Node) -> fileos_auth::NewAccount {
+    let person = node.person();
+    fileos_auth::NewAccount {
+        id: person.clone(),
+        name: person,
+    }
+}
+
+/// The client of a request to `/token` or `/revoke`: from the form or the
+/// `Authorization: Basic` header (`client_secret_post` or
+/// `client_secret_basic`), the origin, the `DPoP` proof, and the URL.
+fn token_client<'a>(
+    req: &'a Request<'_>,
+    form: &'a [(String, String)],
+    basic: Option<&'a (String, String)>,
+    url: &'a str,
+) -> fileos_auth::TokenClient<'a> {
+    let posted = |name: &str| Some(field(form, name)).filter(|v| !v.is_empty());
+    let client_id = match basic {
+        Some((id, _)) => id.as_str(),
+        // RFC 7009 has no client_id for a public client: its origin is it.
+        None => posted("client_id").or(req.origin).unwrap_or_default(),
+    };
+    fileos_auth::TokenClient {
+        client_id,
+        secret: basic.map(|(_, s)| s.as_str()).or(posted("client_secret")),
+        origin: req.origin,
+        proof: req.dpop,
+        url,
+    }
+}
+
 fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
     let now = now();
     let parse = |body: &[u8]| -> Result<serde_json::Value, Error> {
@@ -336,12 +396,12 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
         }
         (&Method::GET, "/authorize") => {
             let q = |k: &str| req.query.get(k).map_or("", String::as_str);
-            let client_id = q("client_id");
+            let request = authorize_query(req.query);
             let good = q("response_type") == "code"
-                && q("code_challenge_method") == "S256"
-                && q("code_challenge").len() == 43
-                && is_app_origin(node, client_id, req.host)
-                && q("redirect_uri").starts_with(&format!("{client_id}/"));
+                && (q("code_challenge_method") == "S256" || q("code_challenge").is_empty())
+                && node
+                    .sign_in_with(|a, accounts| a.check_authorize(accounts, &request))
+                    .is_ok();
             if !good {
                 return Ok(reply(
                     StatusCode::BAD_REQUEST,
@@ -350,16 +410,13 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                      a redirect_uri on that origin\n",
                 ));
             }
-            // There are no sessions, so the person always signs in with the
-            // passkey: `prompt=none` cannot be done (OpenID Connect Core 1.0,
-            // section 3.1.2.1).
+            // A page that the browser is sent to carries no session of
+            // fileos.app, so `prompt=none` gets `login_required` here
+            // (OpenID Connect Core 1.0, section 3.1.2.1).
             if q("prompt").split(' ').any(|p| p == "none") {
-                let back = q("redirect_uri");
-                let sep = if back.contains('?') { '&' } else { '?' };
-                let to = format!(
-                    "{back}{sep}error=login_required&state={}",
-                    query_text(q("state"))
-                );
+                let to = node.sign_in_with(|a, accounts| {
+                    a.authorize_silently(accounts, &request, None, now)
+                })?;
                 let mut answer = reply(StatusCode::SEE_OTHER, "");
                 if let Ok(value) = HeaderValue::from_str(&to) {
                     answer.headers_mut().insert(header::LOCATION, value);
@@ -369,13 +426,25 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             Ok(page("authorize"))
         }
         (&Method::GET, DISCOVERY) => {
-            let issuer = node.sign_in(|a| Ok(a.issuer().to_string()))?;
-            Ok(json(StatusCode::OK, &discovery(&issuer)))
+            let (issuer, algs) =
+                node.sign_in(|a| Ok((a.issuer().to_string(), a.id_token_algs())))?;
+            Ok(json(StatusCode::OK, &discovery(&issuer, &algs)))
         }
         (&Method::GET, JWKS) => {
-            // Only this node makes ID tokens for the apps that sign in
-            // here: the codes and refresh tokens are on this node.
-            let keys = [fileos_auth::jws::jwk(node.key())];
+            // Only this node makes ID tokens for the clients that sign in
+            // here: the codes and refresh tokens are on this node. The key
+            // of an algorithm is here when a client uses it: `EdDSA` for
+            // the apps, `ES256` once an outside service is a client.
+            let keys = node.sign_in(|a| {
+                let used = |alg: &str| {
+                    alg == fileos_auth::jws::ALG
+                        || a.state().clients.iter().any(|c| c.id_token_alg == alg)
+                };
+                Ok(a.jwks()
+                    .into_iter()
+                    .filter(|k| k["alg"].as_str().is_some_and(used))
+                    .collect::<Vec<_>>())
+            })?;
             let mut answer = json(StatusCode::OK, &serde_json::json!({ "keys": keys }));
             answer.headers_mut().insert(
                 header::CONTENT_TYPE,
@@ -387,8 +456,9 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
         (&Method::GET | &Method::POST, "/userinfo") => Ok(userinfo(node, req, now)),
         (&Method::GET, "/setup") => Ok(page("setup")),
         (&Method::POST, "/authorize/challenge") => {
-            let (challenge, ids) = node.sign_in(|a| Ok((a.challenge(now), a.passkey_ids())))?;
-            if ids.is_empty() {
+            let (challenge, any) =
+                node.sign_in(|a| Ok((a.challenge(now), !a.state().passkeys.is_empty())))?;
+            if !any {
                 return Err(Error::invalid(
                     "this node has no passkey yet: run `fileos identity passkey` and open the link"
                         .into(),
@@ -396,30 +466,39 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             }
             Ok(json(
                 StatusCode::OK,
-                &serde_json::json!({ "challenge": challenge, "ids": ids }),
+                &serde_json::json!({ "challenge": challenge }),
             ))
         }
         (&Method::POST, "/setup/challenge") => {
-            let (challenge, user) =
-                node.sign_in(|a| Ok((a.challenge(now), a.sub().to_string())))?;
+            let s: SetupChallenge = serde_json::from_value(parse(&req.body)?)
+                .map_err(|e| Error::invalid(format!("bad request: {e}")))?;
+            let new = the_account(node);
+            let (challenge, (user, name)) = node.sign_in_with(|a, accounts| {
+                let account = if s.code.is_empty() {
+                    (new.id.clone(), new.name.clone())
+                } else {
+                    a.register_account(accounts, &s.code, &new, now)?
+                };
+                Ok((a.challenge(now), account))
+            })?;
             Ok(json(
                 StatusCode::OK,
-                &serde_json::json!({ "challenge": challenge, "user": user }),
+                &serde_json::json!({ "challenge": challenge, "user": user, "name": name }),
             ))
         }
         (&Method::POST, "/setup/finish") => {
             let s: Setup = serde_json::from_value(parse(&req.body)?)
                 .map_err(|e| Error::invalid(format!("bad request: {e}")))?;
             let (client, att) = (b64(&s.client_data)?, b64(&s.attestation)?);
-            node.sign_in(|a| a.register(&s.code, &s.challenge, &client, &att, now))?;
+            let new = the_account(node);
+            node.sign_in_with(|a, accounts| {
+                a.register(accounts, &s.code, &new, &s.challenge, &client, &att, now)
+            })?;
             Ok(json(StatusCode::OK, &serde_json::json!({})))
         }
         (&Method::POST, "/authorize/finish") => {
             let f: Finish = serde_json::from_value(parse(&req.body)?)
                 .map_err(|e| Error::invalid(format!("bad request: {e}")))?;
-            if !is_app_origin(node, &f.client_id, req.host) {
-                return Err(Error::invalid("no such app on this node".into()));
-            }
             let request = fileos_auth::Authorize {
                 client_id: f.client_id,
                 redirect_uri: f.redirect_uri,
@@ -427,15 +506,23 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                 state: f.state,
                 scope: f.scope,
                 nonce: f.nonce.filter(|n| !n.is_empty()),
+                dpop_jkt: None,
             };
-            let (id, client, data, sig) = (
-                b64(&f.id)?,
-                b64(&f.client_data)?,
-                b64(&f.auth_data)?,
-                b64(&f.signature)?,
-            );
+            let answer = fileos_auth::PasskeyAnswer {
+                credential: b64(&f.id)?,
+                client_data: b64(&f.client_data)?,
+                auth_data: b64(&f.auth_data)?,
+                signature: b64(&f.signature)?,
+                user_handle: if f.user_handle.is_empty() {
+                    None
+                } else {
+                    Some(b64(&f.user_handle)?)
+                },
+            };
             let redirect = node
-                .sign_in(|a| a.authorize(&request, &id, &client, &data, &sig, &f.challenge, now))
+                .sign_in_with(|a, accounts| {
+                    a.authorize(accounts, &request, &answer, &f.challenge, now)
+                })
                 .map_err(|e| {
                     tracing::info!("sign-in: {e}");
                     Error::invalid("the sign-in did not work".into())
@@ -451,29 +538,22 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
         (&Method::POST, "/links" | "/links/revoke") => links(node, req, now),
         (&Method::POST, "/token") => {
             let form = form(&req.body);
-            let client_id = field(&form, "client_id");
-            if req.origin != Some(client_id) || !is_app_origin(node, client_id, req.host) {
-                return Ok(oauth_error(
-                    "invalid_client",
-                    &Error::invalid("not an app of this node".into()),
-                ));
-            }
-            let proof = req.dpop.unwrap_or_default();
+            let basic = req.authorization.and_then(fileos_auth::clients::basic);
             let url = format!("http://{}/token", req.host);
+            let client = token_client(req, &form, basic.as_ref(), &url);
             let result = match field(&form, "grant_type") {
-                "authorization_code" => node.sign_in(|a| {
+                "authorization_code" => node.sign_in_with(|a, accounts| {
                     a.token_from_code(
+                        accounts,
+                        &client,
                         field(&form, "code"),
                         field(&form, "code_verifier"),
-                        client_id,
                         field(&form, "redirect_uri"),
-                        proof,
-                        &url,
                         now,
                     )
                 }),
-                "refresh_token" => node.sign_in(|a| {
-                    a.token_from_refresh(field(&form, "refresh_token"), client_id, proof, &url, now)
+                "refresh_token" => node.sign_in_with(|a, accounts| {
+                    a.token_from_refresh(accounts, &client, field(&form, "refresh_token"), now)
                 }),
                 other => {
                     return Ok(oauth_error(
@@ -487,35 +567,29 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                     StatusCode::OK,
                     &serde_json::to_value(&tokens).map_err(|e| Error::invalid(e.to_string()))?,
                 )),
+                Err(e) if e.is_denied() => Ok(oauth_error("invalid_client", &e)),
                 Err(e) => Ok(oauth_error("invalid_grant", &e)),
             }
         }
         (&Method::POST, "/revoke") => {
             let form = form(&req.body);
-            if !req.origin.is_some_and(|o| is_app_origin(node, o, req.host)) {
-                return Ok(oauth_error(
-                    "invalid_client",
-                    &Error::invalid("not an app of this node".into()),
-                ));
+            let basic = req.authorization.and_then(fileos_auth::clients::basic);
+            let url = format!("http://{}/revoke", req.host);
+            let client = token_client(req, &form, basic.as_ref(), &url);
+            match node
+                .sign_in_with(|a, accounts| a.revoke_as(accounts, &client, field(&form, "token")))
+            {
+                Ok(()) => Ok(reply(StatusCode::OK, "")),
+                Err(e) => Ok(oauth_error("invalid_client", &e)),
             }
-            node.sign_in(|a| {
-                a.revoke(field(&form, "token"));
-                Ok(())
-            })?;
-            Ok(reply(StatusCode::OK, ""))
         }
         _ => Ok(reply(StatusCode::METHOD_NOT_ALLOWED, "")),
     }
 }
 
-/// Percent-encodes text for a query.
-fn query_text(text: &str) -> String {
-    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
-}
-
 /// The metadata of the OpenID Provider (OpenID Connect Discovery 1.0,
 /// section 3).
-fn discovery(issuer: &str) -> serde_json::Value {
+fn discovery(issuer: &str, algs: &[&str]) -> serde_json::Value {
     serde_json::json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/authorize"),
@@ -528,9 +602,9 @@ fn discovery(issuer: &str) -> serde_json::Value {
         "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": [fileos_auth::jws::ALG],
-        "token_endpoint_auth_methods_supported": ["none"],
-        "revocation_endpoint_auth_methods_supported": ["none"],
+        "id_token_signing_alg_values_supported": algs,
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_basic", "client_secret_post"],
+        "revocation_endpoint_auth_methods_supported": ["none", "client_secret_basic", "client_secret_post"],
         "code_challenge_methods_supported": ["S256"],
         "dpop_signing_alg_values_supported": ["ES256", "EdDSA"],
         "claims_supported": ["iss", "sub", "aud", "exp", "iat", "auth_time", "nonce"],
@@ -541,23 +615,30 @@ fn discovery(issuer: &str) -> serde_json::Value {
     })
 }
 
-/// The `UserInfo` endpoint: the person, for an app that signed in with the
-/// `openid` scope, with its `DPoP` token.
+/// The `UserInfo` endpoint: the person, for a client that signed in with
+/// the `openid` scope: an app with its `DPoP` token and a proof, or the
+/// back end of an outside service with its bearer token.
 fn userinfo(node: &Node, req: &Request<'_>, now: u64) -> Reply {
     let url = format!("http://{}/userinfo", req.host);
-    let sub = req
-        .authorization
-        .and_then(|a| a.strip_prefix("DPoP "))
-        .zip(req.origin)
-        .ok_or_else(|| Error::invalid("a DPoP token from an app is needed".into()))
-        .and_then(|(token, origin)| {
-            node.sign_in(|a| {
+    let token = req.authorization.and_then(|a| {
+        a.strip_prefix("DPoP ")
+            .map(|t| (t, req.dpop))
+            .or_else(|| a.strip_prefix("Bearer ").map(|t| (t, None)))
+    });
+    let sub = token
+        .ok_or_else(|| Error::invalid("a token is needed".into()))
+        .and_then(|(token, proof)| {
+            if proof.is_some() && req.origin.is_none() {
+                return Err(Error::invalid("a DPoP token from an app is needed".into()));
+            }
+            node.sign_in_with(|a, accounts| {
                 a.userinfo(
+                    accounts,
                     token,
-                    req.dpop.unwrap_or_default(),
+                    proof,
                     req.method.as_str(),
                     &url,
-                    origin,
+                    req.origin,
                     now,
                 )
             })
@@ -598,8 +679,9 @@ fn links(node: &Node, req: &Request<'_>, now: u64) -> Result<Reply, Error> {
         .and_then(|a| a.strip_prefix("DPoP "))
         .ok_or_else(|| Error::invalid("a DPoP token is needed".into()))
         .and_then(|token| {
-            node.sign_in(|a| {
+            node.sign_in_with(|a, accounts| {
                 a.check(
+                    accounts,
                     token,
                     req.dpop.unwrap_or_default(),
                     "POST",
@@ -666,6 +748,6 @@ pub fn person(
     let proof = dpop.ok_or_else(|| Error::invalid("a DPoP proof is needed".into()))?;
     let url = format!("http://{host}{path_and_query}");
     let origin = format!("http://{host}");
-    node.sign_in(|a| a.check(token, proof, method, &url, &origin, now()))
+    node.sign_in_with(|a, accounts| a.check(accounts, token, proof, method, &url, &origin, now()))
         .map(Some)
 }

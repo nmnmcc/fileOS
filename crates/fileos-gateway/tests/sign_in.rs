@@ -69,7 +69,7 @@ async fn a_person_signs_in_to_an_app_with_a_passkey() {
         let ans = passkey.get(&b64::decode(&challenge).unwrap(), &kernel, "fileos.localhost");
         let body = serde_json::json!({
             "client_id": app, "redirect_uri": redirect, "code_challenge": challenge_pkce, "state": "xyz",
-            "challenge": challenge, "id": c["ids"][0], "client_data": b64::encode(&ans.client_data),
+            "challenge": challenge, "id": b64::encode(&passkey.id), "client_data": b64::encode(&ans.client_data),
             "auth_data": b64::encode(&ans.auth_data), "signature": b64::encode(&ans.signature),
         });
         let a = http(port, "POST", "fileos.localhost", "/authorize/finish", &[], &body.to_string());

@@ -2,10 +2,15 @@
 
 //! Passkeys (WebAuthn Level 2): registering one, and checking a sign-in.
 //!
-//! The relying party is the kernel at `fileos.localhost`. Keys may be P-256
-//! (`ES256`, COSE algorithm -7) or Ed25519 (`EdDSA`, -8). Attestation is not
-//! asked for: a passkey is registered only with a one-time setup code that
-//! the owner of the node made, so who made the key does not matter.
+//! The relying party ID and the one origin that is taken come from
+//! [`AuthConfig`](crate::AuthConfig): `fileos.app` and `https://fileos.app`
+//! by default. The origin in the client data must be that origin exactly,
+//! so a page of an app (`<app>--<family>.<app domain>`) or of any other
+//! site cannot use a passkey of fileOS. Keys may be P-256 (`ES256`, COSE
+//! algorithm -7) or Ed25519 (`EdDSA`, -8). Passkeys are discoverable: their
+//! user handle is the account ID. Attestation is not asked for: a passkey
+//! is registered only with a one-time pairing code or invite, so who made
+//! the key does not matter.
 
 use cbor4ii::core::Value;
 use ring::signature::{ECDSA_P256_SHA256_ASN1, ED25519, UnparsedPublicKey};
@@ -225,12 +230,16 @@ pub mod testing {
         key: EcdsaKeyPair,
         pub id: Vec<u8>,
         pub count: u32,
+        /// The user handle it gives back (`user.id` when it was made); none
+        /// when empty.
+        pub user: Vec<u8>,
     }
 
     pub struct Answer {
         pub client_data: Vec<u8>,
         pub auth_data: Vec<u8>,
         pub signature: Vec<u8>,
+        pub user_handle: Option<Vec<u8>>,
     }
 
     impl Authenticator {
@@ -247,6 +256,7 @@ pub mod testing {
                 .unwrap(),
                 id: b"credential-1".to_vec(),
                 count: 0,
+                user: Vec::new(),
             }
         }
 
@@ -313,6 +323,7 @@ pub mod testing {
                 client_data,
                 auth_data,
                 signature,
+                user_handle: (!self.user.is_empty()).then(|| self.user.clone()),
             }
         }
     }
