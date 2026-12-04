@@ -28,7 +28,9 @@ use crate::types::Mid;
 use crate::types::SerialNumber;
 use crate::types::StreamKey;
 use crate::types::Tsn;
-use std::collections::HashMap;
+// fileOS fork: a BTreeMap in place of a HashMap, so the order of streams is the same in every
+// run (a HashMap is in a random order). Simulations must give the same result for a seed.
+use std::collections::BTreeMap;
 
 /// A key used to sort chunks in the interleaved reassembly queue.
 ///
@@ -191,14 +193,14 @@ impl UnorderedStream {
 }
 
 pub struct InterleavedReassemblyStreams {
-    ordered: HashMap<StreamId, OrderedStream>,
-    unordered: HashMap<StreamId, UnorderedStream>,
+    ordered: BTreeMap<StreamId, OrderedStream>,
+    unordered: BTreeMap<StreamId, UnorderedStream>,
     queued_bytes: usize,
 }
 
 impl InterleavedReassemblyStreams {
     pub fn new() -> Self {
-        Self { ordered: HashMap::new(), unordered: HashMap::new(), queued_bytes: 0 }
+        Self { ordered: BTreeMap::new(), unordered: BTreeMap::new(), queued_bytes: 0 }
     }
 }
 

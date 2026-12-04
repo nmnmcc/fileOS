@@ -56,3 +56,15 @@ upstream.
    `Send`, so `Box<dyn DcSctpSocket>` is `Send`. str0m checks that its `Rtc`
    is `Send`. The lock is never held across a call, so it is never taken
    twice. Test: `tests/send.rs` (`socket_is_send`).
+5. Runs that give the same result for a seed, for fileos-sim.
+   - The new `dcsctp::seed_thread_rng(seed)` (`src/lib.rs`) seeds the
+     fastrand generator of the calling thread. Sockets take their
+     verification tags, initial TSNs and tie-tags from it. Without a call,
+     each thread has a random seed, as before.
+   - The maps of streams are `BTreeMap` and `BTreeSet` in place of `HashMap`
+     and `HashSet` (`src/tx/send_queue.rs`, `src/rx/reassembly_queue.rs`,
+     `src/rx/traditional_reassembly_streams.rs`,
+     `src/rx/interleaved_reassembly_streams.rs`). A `HashMap` has a random
+     order in each run, and the send queue gave the streams of a stream reset
+     request in that order.
+   - Tests: `tests/seed.rs`.

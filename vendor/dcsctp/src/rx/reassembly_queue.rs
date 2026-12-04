@@ -22,7 +22,8 @@ use crate::rx::reassembly_streams::ReassemblyStreams;
 use crate::rx::traditional_reassembly_streams::TraditionalReassemblyStreams;
 use crate::types::SerialNumber;
 use crate::types::Tsn;
-use std::collections::HashSet;
+// fileOS fork: a BTreeSet in place of a HashSet, so the order is the same in every run.
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::ops::Deref;
 use std::ops::DerefMut;
@@ -36,7 +37,7 @@ enum DeferredOperation {
 
 struct DeferredResetStreams {
     sender_last_assigned_tsn: Tsn,
-    streams: HashSet<StreamId>,
+    streams: BTreeSet<StreamId>,
     deferred_operations: Vec<DeferredOperation>,
 }
 

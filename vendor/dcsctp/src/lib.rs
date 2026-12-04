@@ -39,6 +39,19 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Seeds the random numbers that sockets use on the calling thread.
+///
+/// A socket picks its verification tags, initial TSNs and tie-tags at random, from the random
+/// number generator of the thread that it runs on. With no seed, each thread gets a random seed.
+/// A simulation that runs all its sockets on one thread calls this first, so that every run with
+/// the same seed gives the same packets. It is not for real connections: there the tags must be
+/// hard to guess.
+///
+/// fileOS fork: this function is not in upstream dcsctp.
+pub fn seed_thread_rng(seed: u64) {
+    fastrand::seed(seed);
+}
+
 /// Creates a new `Socket`.
 ///
 /// The provided `name` is only used for logging to identify this socket.

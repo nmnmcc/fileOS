@@ -32,7 +32,9 @@ use crate::types::Mid;
 use crate::types::OutgoingMessageId;
 use crate::types::Ssn;
 use crate::types::StreamKey;
-use std::collections::HashMap;
+// fileOS fork: a BTreeMap in place of a HashMap, so the order of streams is the same in every
+// run (a HashMap is in a random order). Simulations must give the same result for a seed.
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::ops::AddAssign;
 use std::ops::SubAssign;
@@ -192,7 +194,7 @@ pub struct SendQueue {
     buffered_amount: ThresholdWatcher<'static>,
     current_message_id: OutgoingMessageId,
     scheduler: StreamScheduler,
-    streams: HashMap<StreamId, OutgoingStream<'static>>,
+    streams: BTreeMap<StreamId, OutgoingStream<'static>>,
     events: Arc<Mutex<dyn EventSink>>,
 }
 
@@ -219,7 +221,7 @@ impl SendQueue {
                 },
             ),
             current_message_id: OutgoingMessageId(0),
-            streams: HashMap::new(),
+            streams: BTreeMap::new(),
             scheduler: StreamScheduler::new(max_payload_bytes),
             events: Arc::clone(&events),
         }
