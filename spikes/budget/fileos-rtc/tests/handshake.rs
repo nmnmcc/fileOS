@@ -1,46 +1,59 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Two str0m peers in memory, on virtual time: ICE, DTLS, SCTP, a data
-//! channel and 1 MiB through it. Run with both back ends on:
+//! channel and 1 MiB through it. Run it once per back end alone, and once
+//! with both:
 //!
 //! ```sh
+//! cargo test --features fileos-rtc/ring
+//! cargo test --features fileos-rtc/rust-crypto
 //! cargo test --features fileos-rtc/rust-crypto,fileos-rtc/ring
 //! ```
 //!
-//! The ring and RustCrypto providers are checked against each other, in both
-//! roles and with DTLS 1.2 and 1.3.
-
-#![cfg(all(feature = "rust-crypto", feature = "ring"))]
+//! The run with ring alone is the build that would ship with ring: there
+//! dimpl is built without its `_crypto-common` feature. When the RustCrypto
+//! back end is on too, dimpl has that feature, so it is a different dimpl.
+//! With both on, the ring and RustCrypto providers are checked against each
+//! other, in both roles and with DTLS 1.2 and 1.3.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "ring")]
+use fileos_rtc::ring;
+#[cfg(feature = "rust-crypto")]
+use fileos_rtc::rust_crypto;
 use fileos_rtc::str0m::change::SdpOffer;
 use fileos_rtc::str0m::channel::ChannelId;
 use fileos_rtc::str0m::config::{CryptoProvider, DtlsCert, DtlsVersion};
 use fileos_rtc::str0m::crypto::dtls::ProtocolVersion;
 use fileos_rtc::str0m::net::{Protocol, Receive};
 use fileos_rtc::str0m::{Candidate, Event, Input, Output, Rtc};
-use fileos_rtc::{ring, rust_crypto};
 
 #[derive(Clone, Copy, Debug)]
 enum Back {
+    #[cfg(feature = "ring")]
     Ring,
+    #[cfg(feature = "rust-crypto")]
     RustCrypto,
 }
 
 impl Back {
     fn provider(self) -> CryptoProvider {
         match self {
+            #[cfg(feature = "ring")]
             Back::Ring => ring::provider(),
+            #[cfg(feature = "rust-crypto")]
             Back::RustCrypto => rust_crypto::provider(),
         }
     }
 
-    fn cert(self, seed: u8) -> DtlsCert {
+    fn cert(self, #[allow(unused_variables)] seed: u8) -> DtlsCert {
         match self {
+            #[cfg(feature = "ring")]
             Back::Ring => ring::new_dtls_cert(),
+            #[cfg(feature = "rust-crypto")]
             Back::RustCrypto => rust_crypto::dtls_cert_from_seed(&[seed; 32]),
         }
     }
@@ -196,33 +209,45 @@ fn run(offerer: Back, answerer: Back, version: DtlsVersion) -> Duration {
     now - t0
 }
 
+#[cfg(feature = "rust-crypto")]
 #[test]
-fn rust_crypto_to_rust_crypto() {
+fn rust_crypto_to_rust_crypto_dtls12() {
     run(Back::RustCrypto, Back::RustCrypto, DtlsVersion::Dtls12);
 }
 
+#[cfg(feature = "rust-crypto")]
+#[test]
+fn rust_crypto_to_rust_crypto_dtls13() {
+    run(Back::RustCrypto, Back::RustCrypto, DtlsVersion::Dtls13);
+}
+
+#[cfg(feature = "ring")]
 #[test]
 fn ring_to_ring_dtls12() {
     run(Back::Ring, Back::Ring, DtlsVersion::Dtls12);
 }
 
+#[cfg(feature = "ring")]
 #[test]
 fn ring_to_ring_dtls13() {
     run(Back::Ring, Back::Ring, DtlsVersion::Dtls13);
 }
 
+#[cfg(all(feature = "ring", feature = "rust-crypto"))]
 #[test]
 fn ring_and_rust_crypto_talk_dtls12() {
     run(Back::Ring, Back::RustCrypto, DtlsVersion::Dtls12);
     run(Back::RustCrypto, Back::Ring, DtlsVersion::Dtls12);
 }
 
+#[cfg(all(feature = "ring", feature = "rust-crypto"))]
 #[test]
 fn ring_and_rust_crypto_talk_dtls13() {
     run(Back::Ring, Back::RustCrypto, DtlsVersion::Dtls13);
     run(Back::RustCrypto, Back::Ring, DtlsVersion::Dtls13);
 }
 
+#[cfg(feature = "rust-crypto")]
 #[test]
 fn the_same_seed_gives_the_same_rust_crypto_certificate() {
     let a = rust_crypto::dtls_cert_from_seed(&[9; 32]);
@@ -234,6 +259,7 @@ fn the_same_seed_gives_the_same_rust_crypto_certificate() {
     );
 }
 
+#[cfg(feature = "ring")]
 #[test]
 fn a_kept_ring_certificate_loads_again() {
     // With ring the node keeps the key and the certificate; a new

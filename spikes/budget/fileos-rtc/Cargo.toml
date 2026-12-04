@@ -10,6 +10,11 @@
 #   rustls and fileos-auth.
 #
 # Turn on one of them. Tests turn on both, to check that the two talk.
+#
+# "ring-curve-check" is "ring" plus dimpl's `_crypto-common`. Only with
+# `_crypto-common` does dimpl's DTLS 1.3 code check that the curve of a
+# CertificateVerify scheme is the curve of the certificate key (RFC 8446).
+# It brings x509-cert and der back, but not p256, p384 or crypto-bigint.
 
 [package]
 name = "fileos-rtc"
@@ -31,6 +36,7 @@ rust-crypto = [
   "dep:ctr",
 ]
 ring = ["dep:ring"]
+ring-curve-check = ["ring", "dimpl/_crypto-common"]
 
 [dependencies]
 str0m = { version = "0.26.0", default-features = false }
