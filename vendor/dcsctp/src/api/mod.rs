@@ -26,6 +26,18 @@ pub mod handover;
 
 pub use crate::socket::Socket;
 
+// fileOS fork: congestion control is a policy that can be replaced (see `Options::congestion`).
+pub use crate::tx::congestion::AckSample;
+pub use crate::tx::congestion::CongestionControl;
+pub use crate::tx::congestion::CongestionPolicy;
+pub use crate::tx::congestion::CongestionStart;
+pub use crate::tx::congestion::CongestionState;
+pub use crate::tx::congestion::LossEvent;
+pub use crate::tx::congestion::Reno;
+pub use crate::tx::congestion::RenoPolicy;
+pub use crate::tx::congestion::TimeoutEvent;
+use std::sync::Arc;
+
 /// Represents a point in time relative to the creation of the socket.
 ///
 /// This is an absolute timestamp within the "Socket Epoch".
@@ -433,6 +445,62 @@ pub struct Options {
 
     /// If true, allows handover even if there is outstanding data on the connection.
     pub enable_handover_with_outstanding_data: bool,
+
+    /// fileOS fork: the congestion control policy, how loss is found, and pacing. The default is
+    /// upstream's: Reno, the 3-dupack rule and no pacing.
+    pub congestion: Congestion,
+}
+
+/// fileOS fork: how a socket finds loss and how fast it sends.
+#[derive(Clone, Debug, Default)]
+pub struct Congestion {
+    /// Makes the congestion control of each association. `None` is [`Reno`].
+    pub policy: Option<Arc<dyn CongestionPolicy>>,
+    /// How lost DATA chunks are found.
+    pub loss_detection: LossDetection,
+    /// Pacing: packets go out spread over the round trip time, not in bursts. `None` sends as
+    /// soon as the window allows.
+    pub pacing: Option<Pacing>,
+}
+
+impl Congestion {
+    /// The settings of fileOS: Reno, RACK-TLP and pacing with the default gains.
+    pub fn fileos() -> Self {
+        Self { policy: None, loss_detection: LossDetection::Rack, pacing: Some(Pacing::default()) }
+    }
+}
+
+/// fileOS fork: how lost DATA chunks are found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LossDetection {
+    /// RFC 9260 section 7.2.4: a chunk is lost when three SACKs report it missing. A tail loss
+    /// waits for T3-rtx.
+    #[default]
+    ThreeDupacks,
+    /// RACK-TLP (RFC 8985), on TSNs: a chunk is lost when a chunk sent later was acked and a
+    /// reordering window has gone by. A tail loss probe takes the place of T3-rtx for a lost
+    /// tail, and a window cut for a loss that was only reordering is undone.
+    Rack,
+}
+
+/// fileOS fork: pacing settings. The rate is `gain * cwnd / srtt`, or the rate of the policy if
+/// it has one ([`CongestionControl::pacing_rate`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pacing {
+    /// The gain in slow start, when cwnd grows each round trip.
+    pub slow_start_gain: f64,
+    /// The gain at other times.
+    pub gain: f64,
+    /// How many MTUs may go out at once, at the least. At high rates, a millisecond of the rate
+    /// may go at once, so the pacing timer does not fire for each packet.
+    pub burst_mtus: usize,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        // As Linux TCP: 200 % in slow start and 120 % in congestion avoidance.
+        Self { slow_start_gain: 2.0, gain: 1.2, burst_mtus: 2 }
+    }
 }
 
 impl Default for Options {
@@ -489,6 +557,7 @@ impl Default for Options {
             zero_checksum_alternate_error_detection_method:
                 ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_NONE,
             enable_handover_with_outstanding_data: false,
+            congestion: Congestion::default(),
         }
     }
 }

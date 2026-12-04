@@ -537,6 +537,9 @@ impl DcSctpSocket for Socket {
                 if rtx_timer_expired {
                     self.ctx.tx_error_counter.increment();
                 }
+                // fileOS fork: the timers of RACK, the tail loss probe and pacing. They let the
+                // socket send, and are not errors.
+                let send_timer_expired = tcb.retransmission_queue.handle_send_timers(now);
 
                 let heartbeat_timer_expired =
                     handle_heartbeat_timeouts(&mut self.state, &mut self.ctx, now);
@@ -547,6 +550,7 @@ impl DcSctpSocket for Socket {
 
                 ack_timer_expired
                     || rtx_timer_expired
+                    || send_timer_expired
                     || heartbeat_timer_expired
                     || reconfig_timer_expired
                     || shutdown_timer_expired

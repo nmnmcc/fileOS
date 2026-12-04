@@ -346,4 +346,6 @@ fn below(random: &mut Random, n: u64) -> u64 {
 #[cfg(test)]
 mod congestion_tests;
 #[cfg(test)]
+mod rack_tests;
+#[cfg(test)]
 mod tests;

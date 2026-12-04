@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use crate::EventSink;
+use crate::api::LossDetection;
 use crate::api::Options;
 use crate::api::SocketEvent;
 use crate::api::SocketTime;
@@ -28,23 +29,26 @@ use crate::packet::idata_chunk;
 use crate::packet::sack_chunk::SackChunk;
 use crate::timer::Timer;
 use crate::timer::{self};
+use crate::tx::congestion::AckSample;
+use crate::tx::congestion::CongestionControl;
+use crate::tx::congestion::CongestionStart;
+use crate::tx::congestion::CongestionState;
+use crate::tx::congestion::LossEvent;
+use crate::tx::congestion::Reno;
+use crate::tx::congestion::TimeoutEvent;
 use crate::tx::outstanding_data::ChunkState;
 use crate::tx::outstanding_data::OutstandingData;
+use crate::tx::pacing::Pacer;
+use crate::tx::rack::Rack;
+use crate::tx::rack::RttSamples;
 use crate::tx::send_queue::DataToSend;
 use crate::types::OutgoingMessageId;
 use crate::types::SerialNumber;
 use crate::types::Tsn;
-use std::cmp::max;
 use std::cmp::min;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
-
-#[derive(Debug, PartialEq)]
-enum CongestionAlgorithmPhase {
-    SlowStart,
-    CongestionAvoidance,
-}
 
 #[derive(Debug, PartialEq)]
 pub enum HandleSackResult {
@@ -52,10 +56,15 @@ pub enum HandleSackResult {
     Valid { rtt: Option<Duration>, reset_error_counter: bool },
 }
 
+/// fileOS fork: the most gap ack blocks that dcsctp (Rust and C++, so Chrome too) reports in one
+/// SACK. A SACK with this many may leave out chunks that the peer has.
+const MAX_GAP_ACK_BLOCKS: usize = 20;
+
+/// fileOS fork: the smallest probe timeout of TLP.
+const MIN_PTO: Duration = Duration::from_millis(2);
+
 pub struct RetransmissionQueue {
     mtu: usize,
-
-    cwnd_mtus_min: usize,
 
     avoid_fragmentation_cwnd_mtus: usize,
 
@@ -68,17 +77,12 @@ pub struct RetransmissionQueue {
     /// If RFC 8260 message interleaving is active.
     use_message_interleaving: bool,
 
-    /// Congestion Window. Number of bytes that may be in-flight (sent, not acked).
-    cwnd: usize,
+    /// fileOS fork: the congestion control policy. It has cwnd, ssthresh and partial_bytes_acked
+    /// (RFC 9260), and how they change.
+    cc: Box<dyn CongestionControl + Send + Sync>,
 
     /// The peer's last "Advertised Receiver Window", as indicated in inbound SACKs.
     a_rwnd: usize,
-
-    /// Slow start threshold. See RFC 9260.
-    ssthresh: usize,
-
-    /// Partial bytes acked. See RFC 9260.
-    partial_bytes_acked: usize,
 
     /// See [`crate::api::Metrics::rtx_packets_count`].
     rtx_packets_count: usize,
@@ -92,6 +96,48 @@ pub struct RetransmissionQueue {
     /// fileOS fork: what to put back if the last T3-rtx expiry was spurious.
     rto_undo: Option<RtoUndo>,
 
+    /// fileOS fork: RACK-TLP, when `Options::congestion.loss_detection` is `Rack`.
+    rack: Option<Rack>,
+
+    /// fileOS fork: with RACK, after T3-rtx expired, the highest TSN sent then. Until it is
+    /// acked, the sender is in loss recovery (as TCP after an RTO): RACK sends lost chunks again,
+    /// and cwnd keeps growing from one MTU, with no more cuts (RFC 8985, section 6.2 step 5 and
+    /// RFC 5681 section 3.1).
+    rto_recovery_tsn: Option<Tsn>,
+
+    /// fileOS fork: the highest TSN that the last SACK said something about, when the SACK had
+    /// as many gap ack blocks as a peer may report. Above it, the peer may have chunks it did not
+    /// report, so RACK does not take them as lost.
+    rack_limit: Option<Tsn>,
+
+    /// fileOS fork: the tail loss probe of RACK-TLP.
+    tlp: Tlp,
+
+    /// fileOS fork: the chunks found lost in this Fast Recovery, to undo the cut of cwnd if
+    /// every loss was spurious. Only with RACK.
+    loss_undo: Option<Vec<LossUndo>>,
+
+    /// fileOS fork: pacing, when `Options::congestion.pacing` is set.
+    pacer: Option<Pacer>,
+
+    /// fileOS fork: RTT samples from newly acked chunks that were sent once (for RACK and
+    /// pacing).
+    rtt: RttSamples,
+
+    /// fileOS fork: all packet bytes ever acked, and when the last ones were.
+    delivered: u64,
+    delivered_time: SocketTime,
+
+    /// fileOS fork: the last time chunks were asked for, the send queue had less than the window
+    /// allowed.
+    app_limited: bool,
+
+    /// fileOS fork: since the last SACK, the pacer held back a packet that the window allowed.
+    paced_since_ack: bool,
+
+    /// fileOS fork: the longest time the peer may wait before it sends a SACK.
+    delayed_ack_max: Duration,
+
     /// All the outstanding data chunks that are in-flight and that have not been cumulative acked.
     /// Note that it also contains chunks that have been acked in gap ack blocks.
     outstanding_data: OutstandingData,
@@ -103,17 +149,45 @@ pub struct RetransmissionQueue {
     events: Arc<Mutex<dyn EventSink>>,
 }
 
-/// fileOS fork: the state before a T3-rtx expiry, see `RetransmissionQueue::maybe_undo_rto`.
+/// fileOS fork: a spurious T3-rtx expiry, see `RetransmissionQueue::maybe_undo_rto`. The policy
+/// keeps the state before the expiry.
 #[derive(Debug, Clone, Copy)]
 struct RtoUndo {
     /// The TSN that T3-rtx expired for.
     tsn: Tsn,
-    cwnd: usize,
-    ssthresh: usize,
     /// How many times T3-rtx sent the TSN again.
     resends: usize,
     /// How many times the peer reported that it got the TSN again.
     duplicates: usize,
+}
+
+/// fileOS fork: a chunk that RACK found lost in this Fast Recovery. The loss was spurious when
+/// the first send arrived: when the chunk is acked before it is sent again, or when the peer
+/// reports it again (as a duplicate TSN) once for each time it was sent again.
+#[derive(Debug, Clone, Copy)]
+struct LossUndo {
+    tsn: Tsn,
+    resends: usize,
+    duplicates: usize,
+    acked_before_resend: bool,
+}
+
+impl LossUndo {
+    fn spurious(&self) -> bool {
+        if self.resends == 0 { self.acked_before_resend } else { self.duplicates >= self.resends }
+    }
+}
+
+/// fileOS fork: the tail loss probe (RFC 8985, section 7).
+#[derive(Debug, Default)]
+struct Tlp {
+    /// When the probe timeout (PTO) expires.
+    timer: Option<SocketTime>,
+    /// The PTO expired: the next packet is a probe, which cwnd and pacing do not hold back.
+    pending: bool,
+    /// The probe that was sent: the highest TSN sent with it, the TSN it sent again if it was a
+    /// retransmission, and if the peer reported that TSN as a duplicate.
+    episode: Option<(Tsn, Option<Tsn>, bool)>,
 }
 
 impl RetransmissionQueue {
@@ -130,22 +204,46 @@ impl RetransmissionQueue {
         } else {
             data_chunk::HEADER_SIZE
         };
+        let start = CongestionStart {
+            mtu: options.mtu,
+            initial_cwnd: options.cwnd_mtus_initial * options.mtu,
+            min_cwnd: options.cwnd_mtus_min * options.mtu,
+            peer_rwnd: a_rwnd as usize,
+        };
+        let cc = match &options.congestion.policy {
+            Some(policy) => policy.start(&start),
+            None => Box::new(Reno::new(&start)),
+        };
+        let rack = options.congestion.loss_detection == LossDetection::Rack;
+        let pacer = options.congestion.pacing.map(|p| Pacer::new(p, options.mtu));
+        let mut outstanding_data = OutstandingData::new(data_chunk_header_size, my_initial_tsn - 1);
+        outstanding_data.set_rack(rack);
+        outstanding_data.set_track_acked(rack || pacer.is_some());
         Self {
             mtu: options.mtu,
-            cwnd_mtus_min: options.cwnd_mtus_min,
             avoid_fragmentation_cwnd_mtus: options.avoid_fragmentation_cwnd_mtus,
             partial_reliability: supports_partial_reliability,
             data_chunk_header_size,
             use_message_interleaving,
-            cwnd: options.cwnd_mtus_initial * options.mtu,
+            cc,
             a_rwnd: a_rwnd as usize,
-            ssthresh: a_rwnd as usize,
-            partial_bytes_acked: 0,
             rtx_packets_count: 0,
             rtx_bytes_count: 0,
             fast_recovery_exit_tsn: None,
             rto_undo: None,
-            outstanding_data: OutstandingData::new(data_chunk_header_size, my_initial_tsn - 1),
+            rack: rack.then(Rack::new),
+            rack_limit: None,
+            rto_recovery_tsn: None,
+            tlp: Tlp::default(),
+            loss_undo: None,
+            pacer,
+            rtt: RttSamples::default(),
+            delivered: 0,
+            delivered_time: SocketTime::zero(),
+            app_limited: false,
+            paced_since_ack: false,
+            delayed_ack_max: options.delayed_ack_max_timeout,
+            outstanding_data,
             enable_handover_with_outstanding_data: options.enable_handover_with_outstanding_data,
             t3_rtx: Timer::new(
                 options.rto_initial,
@@ -181,7 +279,16 @@ impl RetransmissionQueue {
     }
 
     pub fn next_timeout(&self) -> Option<SocketTime> {
-        self.t3_rtx.next_expiry()
+        // fileOS fork: also the timers of RACK, the tail loss probe and pacing.
+        [
+            self.t3_rtx.next_expiry(),
+            self.rack.as_ref().and_then(|r| r.timer),
+            self.tlp.timer,
+            self.pacer.as_ref().and_then(|p| p.timer),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn is_sack_valid(&self, sack: &SackChunk) -> bool {
@@ -205,6 +312,11 @@ impl RetransmissionQueue {
         if let Some(fast_recovery_exit_tsn) = self.fast_recovery_exit_tsn {
             if cumulative_tsn_ack.greater_than_or_equal(fast_recovery_exit_tsn) {
                 self.fast_recovery_exit_tsn = None;
+                // fileOS fork: RACK makes a grown reordering window small again after some
+                // recoveries.
+                if let Some(rack) = &mut self.rack {
+                    rack.on_recovery_end();
+                }
             }
         }
     }
@@ -213,113 +325,16 @@ impl RetransmissionQueue {
         self.fast_recovery_exit_tsn.is_some()
     }
 
-    fn phase(&self) -> CongestionAlgorithmPhase {
-        if self.cwnd <= self.ssthresh {
-            CongestionAlgorithmPhase::SlowStart
-        } else {
-            CongestionAlgorithmPhase::CongestionAvoidance
-        }
-    }
+    // fileOS fork: the growth of cwnd on an ack (slow start and congestion avoidance) is in the
+    // policy now (`Reno::on_ack` in `src/tx/congestion.rs`).
 
-    fn handle_increased_cumulative_tsn_ack(
-        &mut self,
-        unacked_packet_bytes: usize,
-        total_packet_bytes_acked: usize,
-    ) {
-        // Allow some margin for classifying as fully utilized, due to e.g. that too small packets
-        // are not sent + overhead.
-        let is_fully_utilized = unacked_packet_bytes + self.mtu >= self.cwnd;
-        let old_cwnd = self.cwnd;
-
-        // TODO: Make the implementation compliant with RFC 9260.
-        match self.phase() {
-            CongestionAlgorithmPhase::SlowStart => {
-                if is_fully_utilized && !self.is_in_fast_recovery() {
-                    // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.1>:
-                    //
-                    //   When cwnd is less than or equal to ssthresh, an SCTP endpoint MUST use the
-                    //   slow-start algorithm to increase cwnd only if the current congestion window
-                    //   is being fully utilized and the data sender is not in Fast Recovery. Only
-                    //   when these two conditions are met can the cwnd be increased; otherwise, the
-                    //   cwnd MUST NOT be increased. If these conditions are met, then cwnd MUST be
-                    //   increased by, at most, the lesser of
-                    //
-                    //   1. the total size of the previously outstanding DATA chunk(s) acknowledged
-                    //      and
-                    //
-                    //   2. L times the destination's PMDCS.
-                    self.cwnd += min(total_packet_bytes_acked, self.mtu);
-                    log::debug!("SS increase cwnd={} ({})", self.cwnd, old_cwnd);
-                }
-            }
-            CongestionAlgorithmPhase::CongestionAvoidance => {
-                // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.2>:
-                //
-                //   Whenever cwnd is greater than ssthresh, upon each SACK chunk arrival, increase
-                //   partial_bytes_acked by the total number of bytes (including the chunk header
-                //   and the padding) of all new DATA chunks acknowledged in that SACK chunk,
-                //   including chunks acknowledged by the new Cumulative TSN Ack, by Gap Ack Blocks,
-                //   and by the number of bytes of duplicated chunks reported in Duplicate TSNs.
-                let old_pba = self.partial_bytes_acked;
-                self.partial_bytes_acked += total_packet_bytes_acked;
-                if self.partial_bytes_acked >= self.cwnd && is_fully_utilized {
-                    // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.2>:
-                    //
-                    //   When (1) partial_bytes_acked is equal to or greater than cwnd and (2)
-                    //   before the arrival of the SACK chunk the sender had cwnd or more bytes of
-                    //   data outstanding (i.e., before the arrival of the SACK chunk, flightsize
-                    //   was greater than or equal to cwnd), partial_bytes_acked is reset to
-                    //   (partial_bytes_acked - cwnd). Next, cwnd is increased by PMDCS.
-                    //
-                    // Errata: <https://datatracker.ietf.org/doc/html/rfc8540#section-3.12>
-                    self.partial_bytes_acked -= self.cwnd;
-                    self.cwnd += self.mtu;
-                    log::debug!(
-                        "CA increase cwnd={} ({}), ssthresh={}, pba={} ({})",
-                        self.cwnd,
-                        old_cwnd,
-                        self.ssthresh,
-                        self.partial_bytes_acked,
-                        old_pba
-                    );
-                } else {
-                    log::debug!(
-                        "CA unchanged cwnd={} ({}), ssthresh={}, pba={} ({})",
-                        self.cwnd,
-                        old_cwnd,
-                        self.ssthresh,
-                        self.partial_bytes_acked,
-                        old_pba
-                    );
-                }
-            }
-        }
-    }
-
-    fn handle_packet_loss(&mut self, _highest_tsn_acked: Tsn) {
+    fn handle_packet_loss(&mut self, now: SocketTime) {
         // fileOS fork: there is real loss now, so a T3-rtx reduction is not undone.
         self.rto_undo = None;
-        // TODO: Why is `highest_tsn_acked` not used.
-        if !self.is_in_fast_recovery() {
-            // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.4-5.2.1>:
-            //
-            //   If not in Fast Recovery, adjust the ssthresh and cwnd of the destination
-            //   address(es) to which the missing DATA chunks were last sent, according to the
-            //   formula described in Section 7.2.3.
-            let old_cwnd = self.cwnd;
-            let old_pba = self.partial_bytes_acked;
-            self.ssthresh = max(self.cwnd / 2, self.cwnd_mtus_min * self.mtu);
-            self.cwnd = self.ssthresh;
-            self.partial_bytes_acked = 0;
-            log::debug!(
-                "packet loss detected (not fast recovery). cwnd={} ({}), ssthresh={}, pba={} ({})",
-                self.cwnd,
-                old_cwnd,
-                self.ssthresh,
-                self.partial_bytes_acked,
-                old_pba
-            );
-
+        // fileOS fork: the change of cwnd and ssthresh is in the policy (`Reno::on_loss`).
+        let new_recovery = !self.is_in_fast_recovery();
+        self.cc.on_loss(&LossEvent { now, in_flight: self.unacked_packet_bytes(), new_recovery });
+        if new_recovery {
             // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.4-5.6.1>:
             //
             //   If not in Fast Recovery, enter Fast Recovery and mark the highest outstanding TSN
@@ -329,13 +344,10 @@ impl RetransmissionQueue {
                 "fast recovery initiated with exit_point={}",
                 self.fast_recovery_exit_tsn.unwrap()
             );
-        } else {
-            // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.4-5.6.1>:
-            //
-            //   While in Fast Recovery, the ssthresh and cwnd SHOULD NOT change for any
-            //   destinations due to a subsequent Fast Recovery event (i.e., one SHOULD NOT reduce
-            //   the cwnd further due to a subsequent Fast Retransmit).
-            log::debug!("packet loss detected (fast recovery). No changes.");
+            // fileOS fork: a new episode for the undo of RACK.
+            if self.rack.is_some() {
+                self.loss_undo = Some(vec![]);
+            }
         }
     }
 
@@ -344,28 +356,172 @@ impl RetransmissionQueue {
     /// The peer reports a TSN each time it gets it again (RFC 9260, section 6.2). When the TSN
     /// that T3-rtx expired for is reported as many times as T3-rtx sent it again, every copy
     /// arrived, the first one too. Then nothing was lost: the SACK was only late, for example
-    /// because the round trip time went up suddenly. A lost report only means no undo. This is the undo of RFC 3708 (with D-SACK in TCP) for SCTP. Without it, a jump
-    /// in the round trip time puts cwnd at one MTU and ssthresh at half of cwnd, and congestion
-    /// avoidance then needs a round trip for each MTU to get back.
+    /// because the round trip time went up suddenly. A lost report only means no undo. This is
+    /// the undo of RFC 3708 (with D-SACK in TCP) for SCTP. Without it, a jump in the round trip
+    /// time puts cwnd at one MTU and ssthresh at half of cwnd, and congestion avoidance then
+    /// needs a round trip for each MTU to get back.
     fn maybe_undo_rto(&mut self, duplicate_tsns: &[Tsn]) {
         let Some(undo) = &mut self.rto_undo else {
             return;
         };
         undo.duplicates += duplicate_tsns.iter().filter(|t| **t == undo.tsn).count();
         if undo.duplicates >= undo.resends {
-            let undo = *undo;
-            let old_cwnd = self.cwnd;
-            self.cwnd = max(self.cwnd, undo.cwnd);
-            self.ssthresh = max(self.ssthresh, undo.ssthresh);
-            log::debug!(
-                "t3-rtx expiry for tsn={} was spurious. cwnd={} ({}), ssthresh={}",
-                undo.tsn,
-                self.cwnd,
-                old_cwnd,
-                self.ssthresh
-            );
+            log::debug!("t3-rtx expiry for tsn={} was spurious", undo.tsn);
+            self.cc.on_spurious();
             self.rto_undo = None;
         }
+    }
+
+    /// fileOS fork: undoes the cut of cwnd for the losses that RACK found in this Fast Recovery,
+    /// when every one of them was spurious (see `LossUndo`). The line reorders more than the
+    /// reordering window allowed for, so RACK grows the window.
+    fn maybe_undo_loss(&mut self, duplicate_tsns: &[Tsn], newly_acked: &[(Tsn, SocketTime, bool)]) {
+        let Some(undo) = &mut self.loss_undo else {
+            return;
+        };
+        for lost in undo.iter_mut() {
+            lost.duplicates += duplicate_tsns.iter().filter(|t| **t == lost.tsn).count();
+            if lost.resends == 0 && newly_acked.iter().any(|(tsn, ..)| *tsn == lost.tsn) {
+                lost.acked_before_resend = true;
+            }
+        }
+        if !undo.is_empty() && undo.iter().all(LossUndo::spurious) {
+            // Nothing was lost, so there is nothing to recover from: leave Fast Recovery too.
+            self.fast_recovery_exit_tsn = None;
+            log::debug!("the losses of this recovery were spurious: {} chunks", undo.len());
+            self.loss_undo = None;
+            self.cc.on_spurious();
+            if let Some(rack) = &mut self.rack {
+                rack.on_spurious();
+            }
+        }
+    }
+
+    /// fileOS fork: counts chunks sent again for the undo of RACK.
+    fn count_resends(&mut self, chunks: &[(Tsn, Data)]) {
+        if let Some(undo) = &mut self.loss_undo {
+            for (tsn, _) in chunks {
+                if let Some(lost) = undo.iter_mut().find(|l| l.tsn == *tsn) {
+                    lost.resends += 1;
+                }
+            }
+        }
+    }
+
+    /// fileOS fork: RACK loss detection. `fast` when a SACK found the loss. Gives `true` when it
+    /// found a loss.
+    fn rack_detect_loss(&mut self, now: SocketTime, sacked: usize, fast: bool) -> bool {
+        let Some(rack) = &mut self.rack else {
+            return false;
+        };
+        let reo_wnd = rack.reo_wnd(self.fast_recovery_exit_tsn.is_some(), sacked, &self.rtt);
+        let (lost, timer) =
+            self.outstanding_data.rack_detect_loss(now, rack, reo_wnd, fast, self.rack_limit);
+        rack.timer = timer;
+        if lost.is_empty() {
+            return false;
+        }
+        log::debug!("rack: lost tsn {:?}, reo_wnd={:?}", lost, reo_wnd);
+        if self.rto_recovery_tsn.is_some() {
+            // In loss recovery after T3-rtx: send again, no new cut of cwnd.
+            return true;
+        }
+        self.handle_packet_loss(now);
+        if self.is_in_fast_recovery() {
+            if let Some(undo) = &mut self.loss_undo {
+                for tsn in &lost {
+                    if !undo.iter().any(|l| l.tsn == *tsn) {
+                        undo.push(LossUndo {
+                            tsn: *tsn,
+                            resends: 0,
+                            duplicates: 0,
+                            acked_before_resend: false,
+                        });
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// fileOS fork: the end of a tail loss probe episode (RFC 8985, section 7.4). When the probe
+    /// sent a chunk again, and the peer did not report it as a duplicate, the first send was
+    /// lost, and the probe repaired it: that is a loss for congestion control too.
+    fn tlp_process_ack(&mut self, now: SocketTime, sack: &SackChunk) {
+        let Some((end, resent, duplicate)) = &mut self.tlp.episode else {
+            return;
+        };
+        if let Some(resent) = resent {
+            *duplicate |= sack.duplicate_tsns.contains(resent);
+        }
+        if sack.cumulative_tsn_ack.less_than(*end) {
+            return;
+        }
+        let repaired = resent.is_some() && !*duplicate;
+        self.tlp.episode = None;
+        if repaired {
+            log::debug!("tlp: the probe repaired a loss");
+            self.rto_undo = None;
+            self.cc.on_loss(&LossEvent {
+                now,
+                in_flight: self.unacked_packet_bytes(),
+                new_recovery: !self.is_in_fast_recovery(),
+            });
+        }
+    }
+
+    /// fileOS fork: arms the probe timeout (RFC 8985, section 7.2) if a tail loss probe may be
+    /// sent: with RACK, data in flight, no probe out, and not in Fast Recovery. The PTO is two
+    /// smoothed RTTs, plus the delayed ack time of the peer with one chunk in flight. If T3-rtx
+    /// expires first, there is no probe.
+    fn arm_tlp(&mut self, now: SocketTime) {
+        self.tlp.timer = None;
+        if self.rack.is_none()
+            || self.tlp.episode.is_some()
+            || self.is_in_fast_recovery()
+            || self.outstanding_data.unacked_items() == 0
+        {
+            return;
+        }
+        let mut pto = self.rtt.srtt.map_or(Duration::from_secs(1), |srtt| srtt * 2);
+        if self.outstanding_data.unacked_items() == 1 {
+            pto += self.delayed_ack_max;
+        }
+        // Never 0, also when the RTT is very small (as Linux does, with 2 ms).
+        pto = pto.max(MIN_PTO);
+        let at = now + pto;
+        if self.t3_rtx.next_expiry().is_some_and(|t3| at >= t3) {
+            return;
+        }
+        self.tlp.timer = Some(at);
+    }
+
+    /// fileOS fork: the timers of RACK, the tail loss probe and pacing. Gives `true` when one
+    /// expired, so the socket sends what it now may. Unlike T3-rtx, they are not errors.
+    pub fn handle_send_timers(&mut self, now: SocketTime) -> bool {
+        let mut expired = false;
+        if let Some(pacer) = &mut self.pacer {
+            if pacer.timer.is_some_and(|t| t <= now) {
+                pacer.timer = None;
+                expired = true;
+            }
+        }
+        if self.rack.as_ref().and_then(|r| r.timer).is_some_and(|t| t <= now) {
+            expired = true;
+            self.rack_detect_loss(now, 0, false);
+        }
+        if self.tlp.timer.is_some_and(|t| t <= now) {
+            self.tlp.timer = None;
+            expired = true;
+            if self.tlp.episode.is_none()
+                && !self.is_in_fast_recovery()
+                && self.outstanding_data.unacked_items() > 0
+            {
+                log::debug!("tlp: probe timeout");
+                self.tlp.pending = true;
+            }
+        }
+        expired
     }
 
     pub fn update_rto(&mut self, rto: Duration) {
@@ -393,6 +549,10 @@ impl RetransmissionQueue {
         // Exit fast recovery before continuing processing, in case it needs to go into fast
         // recovery again due to new reported packet loss.
         self.maybe_exit_fast_recovery(sack.cumulative_tsn_ack);
+        // fileOS fork: and the loss recovery after T3-rtx of RACK.
+        if self.rto_recovery_tsn.is_some_and(|t| sack.cumulative_tsn_ack.greater_than_or_equal(t)) {
+            self.rto_recovery_tsn = None;
+        }
 
         let ack_info = self.outstanding_data.handle_sack(
             now,
@@ -401,20 +561,47 @@ impl RetransmissionQueue {
             self.is_in_fast_recovery(),
         );
 
-        // Add lifecycle events for delivered messages.
-        for lid in ack_info.acked_lifecycle_ids {
-            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageDelivered(lid));
-            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(lid));
+        // Add lifecycle events for delivered messages. fileOS fork: by reference, as `ack_info`
+        // is used below.
+        for lid in &ack_info.acked_lifecycle_ids {
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageDelivered(*lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(*lid));
         }
-        for lid in ack_info.abandoned_lifecycle_ids {
-            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageMaybeExpired(lid));
-            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(lid));
+        for lid in &ack_info.abandoned_lifecycle_ids {
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleMessageMaybeExpired(*lid));
+            self.events.lock().unwrap().add(SocketEvent::OnLifecycleEnd(*lid));
         }
 
         // Update of outstanding_data_ is now done. Congestion control remains.
         self.a_rwnd = sack.a_rwnd as usize;
 
         self.maybe_undo_rto(&sack.duplicate_tsns);
+
+        // fileOS fork: RTT samples and RACK. The sample is from the highest TSN that the SACK
+        // reports: the chunk whose arrival made the peer send it. Not when it was sent more than
+        // once (Karn's rule), and not when the SACK has as many gap ack blocks as a peer
+        // reports: then chunks the peer got long ago may only now be reported.
+        let highest_reported = sack
+            .gap_ack_blocks
+            .last()
+            .map_or(sack.cumulative_tsn_ack, |b| sack.cumulative_tsn_ack.add_to(u32::from(b.end)));
+        let truncated = sack.gap_ack_blocks.len() >= MAX_GAP_ACK_BLOCKS;
+        let mut rtt_sample = None;
+        for (tsn, time_sent, retransmitted) in &ack_info.newly_acked {
+            if !retransmitted && !truncated && *tsn == highest_reported {
+                rtt_sample = Some(now - *time_sent);
+            }
+            if let Some(rack) = &mut self.rack {
+                rack.on_acked(now, *tsn, *time_sent, *retransmitted);
+            }
+        }
+        if let Some(sample) = rtt_sample {
+            self.rtt.add(sample);
+        }
+        self.delivered += ack_info.packet_bytes_acked as u64;
+        if ack_info.packet_bytes_acked > 0 {
+            self.delivered_time = now;
+        }
 
         log::debug!(
             "Received SACK, cum_tsn_ack={} ({}), unacked_payload_bytes={} ({}), rwnd={} ({})",
@@ -426,7 +613,9 @@ impl RetransmissionQueue {
             old_rwnd
         );
 
-        if sack.cumulative_tsn_ack.greater_than(old_last_cumulative_tsn_ack) {
+        let cumulative_ack_advanced =
+            sack.cumulative_tsn_ack.greater_than(old_last_cumulative_tsn_ack);
+        if cumulative_ack_advanced {
             // From <https://datatracker.ietf.org/doc/html/rfc9260#section-6.3.2-2.3.1>:
             //
             //   Whenever a SACK chunk is received that acknowledges the DATA chunk with the
@@ -435,15 +624,47 @@ impl RetransmissionQueue {
             //
             // Note: It may be started again in a bit further down.
             self.t3_rtx.stop();
-
-            self.handle_increased_cumulative_tsn_ack(
-                old_unacked_packet_bytes,
-                ack_info.packet_bytes_acked,
-            );
         }
 
+        // fileOS fork: the policy grows cwnd (`Reno::on_ack` only when the cumulative TSN ack
+        // went up, as upstream).
+        self.cc.on_ack(&AckSample {
+            now,
+            bytes_acked: ack_info.packet_bytes_acked,
+            cumulative_ack_advanced,
+            in_flight_before: old_unacked_packet_bytes,
+            in_flight: self.outstanding_data.unacked_packet_bytes(),
+            // Upstream's test, and with pacing also: the pacer held back data.
+            cwnd_limited: old_unacked_packet_bytes + self.mtu >= self.cc.cwnd()
+                || (self.paced_since_ack && !self.app_limited),
+            rtt: rtt_sample,
+            min_rtt: self.rtt.min,
+            srtt: self.rtt.srtt,
+            delivered: self.delivered,
+            delivered_time: self.delivered_time,
+            app_limited: self.app_limited,
+            in_recovery: self.is_in_fast_recovery(),
+        });
+        self.paced_since_ack = false;
+
         if ack_info.has_packet_loss {
-            self.handle_packet_loss(ack_info.highest_tsn_acked);
+            self.handle_packet_loss(now);
+        }
+
+        // fileOS fork: RACK-TLP.
+        if self.rack.is_some() {
+            self.maybe_undo_loss(&sack.duplicate_tsns, &ack_info.newly_acked);
+            self.tlp_process_ack(now, sack);
+            let sacked: usize = sack
+                .gap_ack_blocks
+                .iter()
+                .map(|b| usize::from(b.end).saturating_sub(usize::from(b.start)) + 1)
+                .sum();
+            self.rack_limit = (sack.gap_ack_blocks.len() >= MAX_GAP_ACK_BLOCKS)
+                .then(|| sack.gap_ack_blocks.last())
+                .flatten()
+                .map(|b| sack.cumulative_tsn_ack.add_to(u32::from(b.end)));
+            self.rack_detect_loss(now, sacked, true);
         }
 
         // From <https://datatracker.ietf.org/doc/html/rfc9260#section-8.2-3>:
@@ -453,6 +674,7 @@ impl RetransmissionQueue {
         let reset_error_counter = ack_info.payload_bytes_acked > 0;
 
         self.start_t3_rtx_if_outstanding_data(now);
+        self.arm_tlp(now);
 
         HandleSackResult::Valid { rtt, reset_error_counter }
     }
@@ -467,33 +689,32 @@ impl RetransmissionQueue {
             return false;
         }
 
-        let old_cwnd = self.cwnd;
+        let old_cwnd = self.cwnd();
         let old_unacked_packet_bytes = self.unacked_packet_bytes();
 
         // fileOS fork: keep what to put back if the expiry turns out to be spurious (see
         // `maybe_undo_rto`). The timer is for the earliest outstanding TSN, and each expiry sends
         // it one more time.
         let timed_tsn = self.outstanding_data.last_cumulative_acked_tsn() + 1;
-        match &mut self.rto_undo {
-            Some(undo) if undo.tsn == timed_tsn => undo.resends += 1,
-            _ => {
-                self.rto_undo = Some(RtoUndo {
-                    tsn: timed_tsn,
-                    cwnd: self.cwnd,
-                    ssthresh: self.ssthresh,
-                    resends: 1,
-                    duplicates: 0,
-                });
+        let first = match &mut self.rto_undo {
+            Some(undo) if undo.tsn == timed_tsn => {
+                undo.resends += 1;
+                false
             }
-        }
+            _ => {
+                self.rto_undo = Some(RtoUndo { tsn: timed_tsn, resends: 1, duplicates: 0 });
+                true
+            }
+        };
 
         // From <https://datatracker.ietf.org/doc/html/rfc9260#section-6.3.3>:
         //
         //   E1)  For the destination address for which the timer expires, adjust its ssthresh with
         //        rules defined in Section 7.2.3 and set cwnd = PMDCS.
-        self.ssthresh = max(self.cwnd / 2, 4 * self.mtu);
-
-        self.cwnd = self.mtu;
+        //
+        // fileOS fork: the policy does it (`Reno::on_timeout`), with the errata of
+        // <https://datatracker.ietf.org/doc/html/rfc8540#section-3.11>.
+        self.cc.on_timeout(&TimeoutEvent { now, in_flight: old_unacked_packet_bytes, first });
 
         // fileOS fork: leave Fast Recovery when T3-rtx expires, as TCP does on an RTO (RFC 5681
         // section 3.1 and RFC 6582 section 4). All outstanding data is now marked for
@@ -503,8 +724,16 @@ impl RetransmissionQueue {
         // sender on a link with a full queue stalled for many seconds.
         self.fast_recovery_exit_tsn = None;
 
-        // Errata: <https://datatracker.ietf.org/doc/html/rfc8540#section-3.11>
-        self.partial_bytes_acked = 0;
+        // fileOS fork: everything is sent again now, so RACK-TLP starts over, in loss recovery
+        // until all that was sent before is acked.
+        self.loss_undo = None;
+        if self.rack.is_some() {
+            self.rto_recovery_tsn = Some(self.outstanding_data.highest_outstanding_tsn());
+        }
+        self.tlp = Tlp::default();
+        if let Some(rack) = &mut self.rack {
+            rack.timer = None;
+        }
 
         // From <https://datatracker.ietf.org/doc/html/rfc9260#section-6.3.3>:
         //
@@ -531,9 +760,9 @@ impl RetransmissionQueue {
 
         log::debug!(
             "t3-rtx expired. new cwnd={} ({}), ssthresh={}, unacked_packet_bytes {} ({})",
-            self.cwnd,
+            self.cwnd(),
             old_cwnd,
-            self.ssthresh,
+            self.cc.state().ssthresh,
             self.unacked_packet_bytes(),
             old_unacked_packet_bytes
         );
@@ -584,6 +813,9 @@ impl RetransmissionQueue {
 
         self.rtx_packets_count += 1;
         self.rtx_bytes_count += packet_bytes_retransmitted as u64;
+        // fileOS fork: for the undo of RACK, pacing and the policy.
+        self.count_resends(&to_be_sent);
+        self.on_sent(now, packet_bytes_retransmitted);
 
         log::debug!(
             "Fast-retransmitting TSN {} - {} bytes. unacked_packet_bytes={} ({})",
@@ -623,8 +855,20 @@ impl RetransmissionQueue {
         let old_unacked_packet_bytes = self.unacked_packet_bytes();
         let old_rwnd = self.rwnd();
 
-        let mut max_bytes =
-            round_down_to_4!(min(self.max_bytes_to_send(), bytes_remaining_in_packet));
+        // fileOS fork: a tail loss probe goes out whatever cwnd and pacing say (RFC 8985, section
+        // 7.3). Other packets wait for the pacer.
+        let probe = std::mem::take(&mut self.tlp.pending);
+        let allowed = if probe {
+            if self.unacked_items() == 0 { bytes_remaining_in_packet } else { self.rwnd() }
+        } else {
+            self.max_bytes_to_send()
+        };
+        if !probe && allowed > self.data_chunk_header_size && !self.pacer_ready(now) {
+            self.paced_since_ack = true;
+            return vec![];
+        }
+
+        let mut max_bytes = round_down_to_4!(min(allowed, bytes_remaining_in_packet));
         let mut to_be_sent = self.outstanding_data.get_chunks_to_be_retransmitted(now, max_bytes);
         let packet_bytes_retransmitted: usize = to_be_sent
             .iter()
@@ -635,8 +879,10 @@ impl RetransmissionQueue {
         if !to_be_sent.is_empty() {
             self.rtx_packets_count += 1;
             self.rtx_bytes_count += packet_bytes_retransmitted as u64;
+            self.count_resends(&to_be_sent);
         }
 
+        let mut app_limited = false;
         while max_bytes > self.data_chunk_header_size {
             debug_assert!(is_divisible_by_4!(max_bytes));
 
@@ -668,7 +914,33 @@ impl RetransmissionQueue {
                     to_be_sent.push((tsn, chunk.data));
                 }
             } else {
+                app_limited = true;
                 break;
+            }
+        }
+        // fileOS fork: the window had room that the application did not fill.
+        self.app_limited = app_limited && !self.outstanding_data.has_data_to_be_retransmitted();
+
+        // fileOS fork: a probe with no new data to send sends the last chunk in flight again.
+        let mut probe_resent = None;
+        if probe && to_be_sent.is_empty() {
+            if let Some(tsn) = self.outstanding_data.mark_tail_for_probe(now) {
+                let resent = self.outstanding_data.get_chunks_to_be_retransmitted(
+                    now,
+                    round_down_to_4!(bytes_remaining_in_packet),
+                );
+                if !resent.is_empty() {
+                    let bytes: usize = resent
+                        .iter()
+                        .map(|(_, data)| {
+                            round_up_to_4!(self.data_chunk_header_size + data.payload.len())
+                        })
+                        .sum();
+                    self.rtx_packets_count += 1;
+                    self.rtx_bytes_count += bytes as u64;
+                    probe_resent = Some(tsn);
+                    to_be_sent = resent;
+                }
             }
         }
 
@@ -686,13 +958,51 @@ impl RetransmissionQueue {
                 sent_bytes,
                 self.unacked_packet_bytes(),
                 old_unacked_packet_bytes,
-                self.cwnd,
+                self.cwnd(),
                 self.rwnd(),
                 old_rwnd
             );
+            self.on_sent(now, sent_bytes);
+            if probe {
+                // RFC 8985, section 7.3: after a probe, T3-rtx (the RTO) runs again in full.
+                let end = self.outstanding_data.next_tsn() - 1;
+                log::debug!("tlp: probe sent, end={end}, resent={probe_resent:?}");
+                self.tlp.episode = Some((end, probe_resent, false));
+                self.t3_rtx.stop();
+                self.t3_rtx.start(now);
+            } else {
+                self.arm_tlp(now);
+            }
         }
 
         to_be_sent
+    }
+
+    /// fileOS fork: the pacing rate, in bytes per second: the rate of the policy, or `gain *
+    /// cwnd / srtt`. `None` with no pacing, or with no RTT sample yet.
+    fn pacing_rate(&self) -> Option<f64> {
+        let pacer = self.pacer.as_ref()?;
+        self.cc.pacing_rate().or_else(|| {
+            self.rtt.srtt.map(|srtt| pacer.rate(self.cc.cwnd(), srtt, self.cc.in_slow_start()))
+        })
+    }
+
+    /// fileOS fork: may a packet go now? If not, the pacer's timer says when.
+    fn pacer_ready(&mut self, now: SocketTime) -> bool {
+        let rate = self.pacing_rate();
+        match (&mut self.pacer, rate) {
+            (Some(pacer), Some(rate)) => pacer.ready(now, rate),
+            _ => true,
+        }
+    }
+
+    /// fileOS fork: packet bytes went out now.
+    fn on_sent(&mut self, now: SocketTime, bytes: usize) {
+        let rate = self.pacing_rate();
+        if let Some(pacer) = &mut self.pacer {
+            pacer.on_sent(now, rate, bytes);
+        }
+        self.cc.on_sent(now, bytes);
     }
 
     pub fn can_send_data(&self) -> bool {
@@ -724,12 +1034,13 @@ impl RetransmissionQueue {
     /// Returns the size of the congestion window, in bytes. This is the number of bytes that may be
     /// in-flight.
     pub fn cwnd(&self) -> usize {
-        self.cwnd
+        self.cc.cwnd()
     }
 
     /// Overrides the current congestion window size.
     pub fn set_cwnd(&mut self, cwnd: usize) {
-        self.cwnd = cwnd;
+        let state = self.cc.state();
+        self.cc.restore(CongestionState { cwnd, ..state });
     }
 
     /// Returns the current receiver window size.
@@ -758,7 +1069,8 @@ impl RetransmissionQueue {
     /// Returns the number of bytes that may be sent in a single packet according to the congestion
     /// control algorithm.
     fn max_bytes_to_send(&self) -> usize {
-        let left = self.cwnd.saturating_sub(self.unacked_packet_bytes());
+        // fileOS fork: the policy says how much may go.
+        let left = self.cc.send_allowance(self.unacked_packet_bytes());
         if self.unacked_items() == 0 {
             // TODO: Make the implementation compliant with RFC 9260.
             //
@@ -809,19 +1121,22 @@ impl RetransmissionQueue {
     }
 
     pub(crate) fn add_to_handover_state(&self, now: SocketTime, state: &mut SocketHandoverState) {
+        let cc = self.cc.state();
         state.tx.next_tsn = self.next_tsn().0;
-        state.tx.cwnd = self.cwnd as u32;
+        state.tx.cwnd = cc.cwnd as u32;
         state.tx.rwnd = self.a_rwnd as u32;
-        state.tx.ssthresh = self.ssthresh as u32;
-        state.tx.partial_bytes_acked = self.partial_bytes_acked as u32;
+        state.tx.ssthresh = cc.ssthresh as u32;
+        state.tx.partial_bytes_acked = cc.partial_bytes_acked as u32;
         self.outstanding_data.add_to_handover_state(now, state);
     }
 
     pub(crate) fn restore_from_state(&mut self, now: SocketTime, state: &SocketHandoverState) {
-        self.cwnd = state.tx.cwnd as usize;
+        self.cc.restore(CongestionState {
+            cwnd: state.tx.cwnd as usize,
+            ssthresh: state.tx.ssthresh as usize,
+            partial_bytes_acked: state.tx.partial_bytes_acked as usize,
+        });
         self.a_rwnd = state.tx.rwnd as usize;
-        self.ssthresh = state.tx.ssthresh as usize;
-        self.partial_bytes_acked = state.tx.partial_bytes_acked as usize;
         if self.enable_handover_with_outstanding_data {
             self.outstanding_data.restore_from_state(now, state);
             self.start_t3_rtx_if_outstanding_data(now);
@@ -3257,5 +3572,305 @@ mod tests {
         );
 
         expect_no_event!(events.lock().unwrap().next_event());
+    }
+
+    // fileOS fork: tests of the congestion seam, RACK-TLP and pacing.
+
+    use crate::api::Congestion;
+    use crate::api::LossDetection;
+    use crate::api::Pacing;
+
+    fn ms(ms: u64) -> SocketTime {
+        SocketTime::zero() + Duration::from_millis(ms)
+    }
+
+    fn rack_options() -> Options {
+        Options {
+            congestion: Congestion { loss_detection: LossDetection::Rack, ..Congestion::default() },
+            ..Options::default()
+        }
+    }
+
+    /// A queue and a send queue with `messages` small messages in it.
+    fn queue_with(options: &Options, messages: usize) -> (RetransmissionQueue, SendQueue) {
+        let events = make_events();
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
+        let mut sq = SendQueue::new(MTU, options, events_clone);
+        for _ in 0..messages {
+            add_message(&mut sq, START_TIME);
+        }
+        (create_queue_with_options(options, false, false, events), sq)
+    }
+
+    fn sack(cumulative_tsn_ack: u32, gaps: &[(u16, u16)], duplicates: &[u32]) -> SackChunk {
+        SackChunk {
+            cumulative_tsn_ack: Tsn(cumulative_tsn_ack),
+            a_rwnd: A_RWND,
+            gap_ack_blocks: gaps.iter().map(|(s, e)| GapAckBlock::new(*s, *e)).collect(),
+            duplicate_tsns: duplicates.iter().map(|t| Tsn(*t)).collect(),
+        }
+    }
+
+    fn state_of(rtx: &RetransmissionQueue, tsn: u32) -> ChunkState {
+        rtx.get_chunk_states_for_testing().into_iter().find(|(t, _)| *t == Tsn(tsn)).unwrap().1
+    }
+
+    fn in_fast_recovery(rtx: &RetransmissionQueue) -> bool {
+        rtx.get_handover_readiness().contains(HandoverReadiness::RETRANSMISSION_QUEUE_FAST_RECOVERY)
+    }
+
+    /// The upstream suite runs with the default options, and they are upstream's congestion
+    /// control: Reno, the 3-dupack rule and no pacing. `the_reno_policy_gives_the_same_trace_as_
+    /// before` (in `congestion.rs`) shows that this is the code of before the seam.
+    #[test]
+    fn upstream_tests_pass_with_the_reno_policy() {
+        let options = Options::default();
+        assert!(options.congestion.policy.is_none());
+        assert_eq!(options.congestion.loss_detection, LossDetection::ThreeDupacks);
+        assert_eq!(options.congestion.pacing, None);
+        let (rtx, _) = queue_with(&options, 0);
+        assert!(rtx.rack.is_none() && rtx.pacer.is_none());
+        assert_eq!(
+            rtx.cc.state(),
+            CongestionState {
+                cwnd: options.cwnd_mtus_initial * options.mtu,
+                ssthresh: A_RWND as usize,
+                partial_bytes_acked: 0
+            }
+        );
+    }
+
+    #[test]
+    fn rack_finds_a_lost_chunk_without_three_dupacks() {
+        for detection in [LossDetection::ThreeDupacks, LossDetection::Rack] {
+            let options = Options {
+                congestion: Congestion { loss_detection: detection, ..Congestion::default() },
+                ..Options::default()
+            };
+            let (mut rtx, mut sq) = queue_with(&options, 4);
+            let now = START_TIME;
+            assert_eq!(
+                get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes))),
+                [Tsn(10), Tsn(11), Tsn(12), Tsn(13)]
+            );
+            // TSN 10 is lost. One SACK reports TSN 11.
+            rtx.handle_sack(ms(30), &sack(9, &[(2, 2)], &[]));
+            if detection == LossDetection::ThreeDupacks {
+                // One miss indication: the 3-dupack rule waits for two more SACKs, and as no more
+                // data is sent, for T3-rtx.
+                assert_eq!(state_of(&rtx, 10), ChunkState::Nacked);
+                assert_eq!(rtx.next_timeout(), Some(ms(500)));
+                continue;
+            }
+            // RACK: TSN 10 was sent before TSN 11, which was delivered after 30 ms. It is lost when
+            // a quarter of the RTT more has gone by with no SACK for it.
+            assert_eq!(state_of(&rtx, 10), ChunkState::InFlight);
+            let at = rtx.next_timeout().unwrap();
+            assert_eq!(at, ms(30) + Duration::from_micros(7500));
+            let cwnd = rtx.cwnd();
+            assert!(rtx.handle_send_timers(at));
+            assert_eq!(state_of(&rtx, 10), ChunkState::ToBeRetransmitted);
+            assert!(rtx.cwnd() < cwnd);
+            assert!(in_fast_recovery(&rtx));
+            assert_eq!(
+                get_tsns(&rtx.get_chunks_to_send(at, MTU, |bytes, _| sq.produce(at, bytes))),
+                [Tsn(10)]
+            );
+        }
+    }
+
+    #[test]
+    fn rack_does_not_take_reordering_for_loss() {
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 12);
+        let now = START_TIME;
+        let sent = get_tsns(&rtx.get_chunks_to_send(now, MTU * 4, |b, _| sq.produce(now, b)));
+        assert_eq!(sent.len(), 12);
+        let cwnd = rtx.cwnd();
+
+        // TSN 10 comes 2 ms after TSN 11. The SACK for 11 comes first.
+        rtx.handle_sack(ms(30), &sack(9, &[(2, 2)], &[]));
+        rtx.handle_sack(ms(32), &sack(11, &[], &[]));
+        // That was reordering: no loss, and RACK has seen it.
+        assert!(rtx.rack.as_ref().unwrap().timer.is_none());
+        assert_eq!(rtx.rtx_packets_count(), 0);
+        assert_eq!(rtx.cwnd(), cwnd);
+
+        // Now four chunks come before TSN 12, which is 2 ms late. Before reordering was seen,
+        // three chunks acked above a hole was a loss at once (RFC 8985 keeps the 3-dupack rule
+        // then). Now the reordering window (a quarter of the RTT) holds.
+        rtx.handle_sack(ms(33), &sack(11, &[(2, 5)], &[]));
+        assert_eq!(state_of(&rtx, 12), ChunkState::InFlight);
+        assert!(rtx.next_timeout().unwrap() > ms(35));
+        rtx.handle_sack(ms(35), &sack(16, &[], &[]));
+        assert_eq!(rtx.rtx_packets_count(), 0);
+        assert!(!in_fast_recovery(&rtx));
+        assert!(rtx.cwnd() >= cwnd);
+    }
+
+    #[test]
+    fn no_rtt_sample_from_a_retransmitted_chunk() {
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 2);
+        let mut now = START_TIME;
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b))),
+            [Tsn(10), Tsn(11)]
+        );
+        // Both are lost. T3-rtx sends them again.
+        now = rtx.next_timeout().unwrap();
+        assert!(rtx.handle_timeout(now));
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b))),
+            [Tsn(10), Tsn(11)]
+        );
+        // The SACK may be for the first send or for the second: no sample (Karn's rule).
+        let result = rtx.handle_sack(now + Duration::from_millis(30), &sack(11, &[], &[]));
+        assert_eq!(result, HandleSackResult::Valid { rtt: None, reset_error_counter: true });
+        assert_eq!(rtx.rtt.min, None);
+        assert_eq!(rtx.rtt.srtt, None);
+
+        // A chunk sent once gives a sample.
+        add_message(&mut sq, now);
+        now = now + Duration::from_millis(40);
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b))),
+            [Tsn(12)]
+        );
+        rtx.handle_sack(now + Duration::from_millis(30), &sack(12, &[], &[]));
+        assert_eq!(rtx.rtt.min, Some(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_spurious_loss_is_undone() {
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 4);
+        let now = START_TIME;
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b))),
+            [Tsn(10), Tsn(11), Tsn(12), Tsn(13)]
+        );
+        let cwnd = rtx.cwnd();
+        let reo_wnd_before = rtx.rack.as_ref().unwrap().reo_wnd(false, 0, &rtx.rtt);
+
+        // TSN 10 is late. Three chunks after it are acked, and RACK (with no reordering seen
+        // yet) takes it as lost at once: a fast retransmission, and cwnd is cut.
+        rtx.handle_sack(ms(30), &sack(9, &[(2, 4)], &[]));
+        assert!(rtx.has_data_to_be_fast_retransmitted());
+        assert_eq!(get_tsns(&rtx.get_chunks_for_fast_retransmit(ms(30), MTU)), [Tsn(10)]);
+        assert!(rtx.cwnd() < cwnd);
+        assert!(in_fast_recovery(&rtx));
+
+        // The first TSN 10 comes, then the second: the peer reports it as a duplicate.
+        rtx.handle_sack(ms(32), &sack(13, &[], &[]));
+        assert!(rtx.cwnd() < cwnd);
+        rtx.handle_sack(ms(60), &sack(13, &[], &[10]));
+        assert!(rtx.cwnd() >= cwnd, "cwnd {} not put back to {}", rtx.cwnd(), cwnd);
+        assert!(!in_fast_recovery(&rtx));
+        // RACK now knows that the line reorders, and waits longer.
+        let rack = rtx.rack.as_ref().unwrap();
+        assert!(rack.reo_wnd(true, 3, &rtx.rtt) > reo_wnd_before);
+    }
+
+    #[test]
+    fn a_real_loss_is_not_undone() {
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 4);
+        let now = START_TIME;
+        rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b));
+        let cwnd = rtx.cwnd();
+        rtx.handle_sack(ms(30), &sack(9, &[(2, 4)], &[]));
+        assert_eq!(get_tsns(&rtx.get_chunks_for_fast_retransmit(ms(30), MTU)), [Tsn(10)]);
+        // Only the retransmission comes: no duplicate.
+        rtx.handle_sack(ms(60), &sack(13, &[], &[]));
+        assert!(rtx.cwnd() < cwnd);
+    }
+
+    #[test]
+    fn a_tail_loss_probe_ends_a_tail_loss_before_t3() {
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 10);
+        let now = START_TIME;
+        let sent = get_tsns(&rtx.get_chunks_to_send(now, MTU * 4, |b, _| sq.produce(now, b)));
+        assert_eq!(sent.len(), 10);
+        // TSN 10 to 14 come; 15 to 19 (the tail) are lost. Nothing is sent after them, so no
+        // SACK will report them missing.
+        rtx.handle_sack(ms(30), &sack(14, &[], &[]));
+        let t3 = rtx.t3_rtx.next_expiry().unwrap();
+        assert_eq!(t3, ms(530));
+
+        // The probe timeout is two RTTs: TSN 19 is sent again then, not at T3-rtx.
+        let pto = rtx.next_timeout().unwrap();
+        assert_eq!(pto, ms(90));
+        assert!(rtx.handle_send_timers(pto));
+        assert!(!rtx.handle_timeout(pto));
+        let probe = get_tsns(&rtx.get_chunks_to_send(pto, MTU, |b, _| sq.produce(pto, b)));
+        assert_eq!(probe, [Tsn(19)]);
+
+        // The SACK for the probe shows a hole of 15 to 18. They were sent with TSN 19, a copy
+        // of which was delivered. As the SACK may be for its first send (at 0 ms, an RTT of 120
+        // ms), RACK gives them that RTT and a quarter of the smallest RTT: they are lost at
+        // 127.5 ms.
+        rtx.handle_sack(ms(120), &sack(14, &[(5, 5)], &[]));
+        assert_eq!(state_of(&rtx, 15), ChunkState::InFlight);
+        let at = rtx.next_timeout().unwrap();
+        assert_eq!(at, ms(120) + Duration::from_micros(7500));
+        assert!(rtx.handle_send_timers(at));
+        for tsn in 15..=18 {
+            assert_eq!(state_of(&rtx, tsn), ChunkState::ToBeRetransmitted, "tsn {tsn}");
+        }
+        assert!(at < t3);
+        // Found by the RACK timer, not by a SACK: a normal retransmission.
+        assert!(!rtx.has_data_to_be_fast_retransmitted());
+        let mut resent = vec![];
+        resent.extend(get_tsns(&rtx.get_chunks_to_send(at, MTU * 4, |b, _| sq.produce(at, b))));
+        assert_eq!(resent, [Tsn(15), Tsn(16), Tsn(17), Tsn(18)]);
+        rtx.handle_sack(ms(150), &sack(19, &[], &[]));
+        assert!(rtx.next_timeout().is_none());
+    }
+
+    #[test]
+    fn pacing_spreads_a_window_over_the_rtt() {
+        let options = Options {
+            congestion: Congestion {
+                pacing: Some(Pacing { slow_start_gain: 1.0, gain: 1.0, burst_mtus: 2 }),
+                ..Congestion::default()
+            },
+            ..Options::default()
+        };
+        let (mut rtx, mut sq) = queue_with(&options, 1);
+        let mut now = START_TIME;
+        rtx.get_chunks_to_send(now, MTU, |b, _| sq.produce(now, b));
+        // The first RTT sample: 100 ms.
+        now = ms(100);
+        rtx.handle_sack(now, &sack(10, &[], &[]));
+        assert_eq!(rtx.rtt.srtt, Some(Duration::from_millis(100)));
+
+        // A window of large messages: the rate is cwnd per 100 ms.
+        let cwnd = rtx.cwnd();
+        for _ in 0..20 {
+            sq.add(
+                now,
+                Message::new(StreamId(1), PpId(53), vec![0; 1100].into()),
+                &SendOptions::default(),
+            );
+        }
+        let mut times = vec![];
+        // One message in each packet.
+        let packet = data_chunk::HEADER_SIZE + 1100;
+        while rtx.unacked_packet_bytes() + packet <= cwnd {
+            let sent = rtx.get_chunks_to_send(now, packet, |b, _| sq.produce(now, b));
+            if sent.is_empty() {
+                let next = rtx.next_timeout().unwrap();
+                assert!(next > now);
+                now = next;
+                assert!(rtx.handle_send_timers(now));
+            } else {
+                times.push((now - ms(100)).as_millis());
+            }
+        }
+        // Two at once (the burst), then one each 9.4 ms (1116 bytes at 119.1 kB/s): the window
+        // goes out over most of the round trip, not at once.
+        assert_eq!(times.len(), 10);
+        assert_eq!(&times[..2], [0, 0]);
+        assert!((70..=100).contains(times.last().unwrap()), "{times:?}");
+        for pair in times[1..].windows(2) {
+            assert!((8..=10).contains(&(pair[1] - pair[0])), "{times:?}");
+        }
     }
 }

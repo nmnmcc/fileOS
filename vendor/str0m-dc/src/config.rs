@@ -12,6 +12,7 @@ use crate::io::DATAGRAM_MTU_TARGET_MAX;
 use crate::io::DATAGRAM_MTU_TARGET_MIN;
 use crate::io::DATAGRAM_MTU_WARN;
 use crate::sctp::ChannelPriority;
+use crate::sctp::SctpCongestion;
 
 /// Customized config for creating an [`Rtc`] instance.
 ///
@@ -41,6 +42,7 @@ pub struct RtcConfig {
     pub(crate) sctp_max_retransmissions: Option<u32>,
     pub(crate) sctp_max_init_retransmits: Option<u32>,
     pub(crate) channel_priority: Option<Arc<dyn ChannelPriority>>,
+    pub(crate) sctp_congestion: Option<SctpCongestion>,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) dtls_rng_seed: Option<u64>,
     pub(crate) dtls_server_cookie: bool,
@@ -433,6 +435,19 @@ impl RtcConfig {
     pub fn build(self, start: Instant) -> Rtc {
         Rtc::new_from_config(self, start).expect("Failed to create Rtc from config")
     }
+
+    /// Sets the congestion control of the SCTP sender: the policy, how lost
+    /// chunks are found, and pacing.
+    ///
+    /// The default is [`SctpCongestion::fileos`]: Reno, RACK-TLP (RFC 8985) and
+    /// pacing. [`SctpCongestion::default`] is upstream dcsctp's: Reno, the
+    /// 3-dupack rule and no pacing.
+    ///
+    /// fileOS fork: not in upstream str0m.
+    pub fn set_sctp_congestion(mut self, congestion: SctpCongestion) -> Self {
+        self.sctp_congestion = Some(congestion);
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -461,6 +476,7 @@ impl Default for RtcConfig {
             sctp_max_retransmissions: None,
             sctp_max_init_retransmits: None,
             channel_priority: None,
+            sctp_congestion: None,
             dtls_version: DtlsVersion::Dtls12,
             dtls_rng_seed: None,
             dtls_server_cookie: false,
