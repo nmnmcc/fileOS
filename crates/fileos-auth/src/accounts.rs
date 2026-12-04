@@ -10,7 +10,9 @@
 //! [`AuthState`](crate::AuthState) before it.
 //!
 //! An account ID is the one text form of an ID of `fileos-tree` (the hash,
-//! `-`, and the index). Here it is an opaque string.
+//! `-`, and the index). Here it is an opaque string. A passkey does not
+//! carry it: its user handle is [`user_handle`], 32 bytes for an ID of any
+//! length (WebAuthn takes at most 64).
 
 use fileos_core::{Bytes, Hash, PublicKey};
 use serde::{Deserialize, Serialize};
@@ -51,6 +53,13 @@ pub struct StoredPasskey {
     /// counters of later sign-ins are kept by [`Auth`](crate::Auth) only:
     /// they are not records.
     pub count: u32,
+    /// The user handle that the passkey gives back, when the accounts know
+    /// it: [`user_handle`] of the account it was made for. A sign-in whose
+    /// user handle is another one is refused. `None` when it is not known,
+    /// as for the passkeys that a node made before it had accounts (their
+    /// handles were random). Then the credential ID alone says whose
+    /// passkey it is, which is enough: the user handle is not signed.
+    pub handle: Option<[u8; 32]>,
 }
 
 /// An account, as sign-in sees it.
@@ -150,6 +159,15 @@ pub struct AppPassword {
     pub scopes: Vec<String>,
 }
 
+/// The user handle of the passkeys of `account` (WebAuthn `user.id`): a
+/// BLAKE3 hash of the account ID, 32 bytes. An account ID of `fileos-tree`
+/// has 66 bytes or more, and WebAuthn takes at most 64.
+pub fn user_handle(account: &str) -> [u8; 32] {
+    let mut data = b"fileOS passkey user handle\0".to_vec();
+    data.extend_from_slice(account.as_bytes());
+    Hash::of(&data).0
+}
+
 /// The hash that is kept for an app password: BLAKE3 of its text.
 pub fn secret_hash(secret: &str) -> Hash {
     Hash::of(secret.as_bytes())
@@ -169,6 +187,7 @@ pub mod testing {
 
     use super::{
         AccountView, Accounts, Act, AppPassword, Device, Registered, StoredPasskey, secret_hash,
+        user_handle,
     };
     use crate::clients::Client;
 
@@ -216,6 +235,7 @@ pub mod testing {
                     } => {
                         self.passkeys.retain(|p| p.credential != credential);
                         self.passkeys.push(StoredPasskey {
+                            handle: Some(user_handle(&account)),
                             account,
                             credential,
                             alg,

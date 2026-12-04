@@ -58,7 +58,7 @@ http://<plugin-id>.localhost:<端口>/    带界面的插件
 
 ### 已经实现的部分
 
-- **节点的 passkey。** `fileos identity passkey` 给出一个一次性的配对链接，10 分钟内在本机打开，指向 `http://fileos.localhost:7341/setup`。页面会添加一个 passkey（P-256 或 Ed25519，要求验证用户）。passkey 是可发现的：它的 user handle 是账号 ID，所以登录页面不用把 passkey 列表交给浏览器。只接受来自唯一的登录 origin 的 passkey 回答，必须完全相同：现在节点上是 `http://fileos.localhost:<port>`，以后是 `https://fileos.app`。节点只有一个账号：这个人，也就是节点的身份（它的 `did:fos`）；没有身份时，是以 `did:key` 表示的节点密钥。
+- **节点的 passkey。** `fileos identity passkey` 给出一个一次性的配对链接，10 分钟内在本机打开，指向 `http://fileos.localhost:7341/setup`。页面会添加一个 passkey（P-256 或 Ed25519，要求验证用户）。passkey 是可发现的：它的 user handle 是账号 ID 的 32 字节 BLAKE3 哈希（WebAuthn 最多接受 64 字节，而 `fileos-tree` 的账号 ID 有 66 字节或更多）。账号知道某个 passkey 的 handle 时，带别的 handle 的登录会被拒绝。节点不为它的 passkey 给出 handle：以前生成的 passkey 的 handle 是随机的，节点加入身份时这个人也可能改变，所以由凭据 ID 说明这是谁的 passkey。节点只有一个账号，所以它的登录页面仍然把它的 passkey ID 交给浏览器，不可发现的 passkey 也能用；权威节点不会给出这些 ID。只接受来自唯一的登录 origin 的 passkey 回答，必须完全相同：现在节点上是 `http://fileos.localhost:<port>`，以后是 `https://fileos.app`。节点只有一个账号：这个人，也就是节点的身份（它的 `did:fos`）；没有身份时，是以 `did:key` 表示的节点密钥。
 - **`GET /authorize`** 接受 `response_type=code`、`client_id`（本节点上某个 App 的 origin）、这个 origin 上的 `redirect_uri`、PKCE challenge（`S256`）和 `state`。页面写明是哪个 App，并用 passkey 登录。授权码 60 秒内有效，只能用一次。
 - **`POST /token`**（只接受来自 App 自己 origin 的请求，通过 CORS）接受 `grant_type=authorization_code` 或 `refresh_token`，并要求 `DPoP` 证明。访问令牌 10 分钟内有效，绑定在证明所用的密钥上；刷新令牌不使用时 30 天有效，每用一次就换新，同一个刷新令牌被用第二次时，整次登录都会被收回。**`POST /revoke`** 收回一次登录。
 - **发给 App 的请求**带上 `Authorization: DPoP <token>` 和针对这个方法与 URL 的 `DPoP` 证明（`ES256` 或 `EdDSA`）时，App 会收到 `FileOS-User: <DID>`。给别的 App 的令牌、用别的密钥签的证明、或用过的证明，都得到 `401`。
@@ -74,7 +74,7 @@ http://<plugin-id>.localhost:<端口>/    带界面的插件
 - **会话：**每次登录是一组刷新令牌，绑定到一把设备密钥上：它的 `DPoP` 密钥的指纹，或账号的一把 Ed25519 设备密钥。账号可以列出自己的会话（客户端、设备、标签、创建时间和最后使用时间），并收回其中一个。账号被停用或设备被收回的会话，不能再刷新。
 - **应用密码**，给 CalDAV、CardDAV 和 WebDAV 客户端用：128 位随机数，只显示一次，只保存它的 BLAKE3 哈希，以及标签和 scope。可以收回。
 - **客户端：**fileOS App（它的 origin）和外部服务的 origin 是公开客户端，总是需要 PKCE 和 `DPoP`。外部服务的后端是机密客户端：用 `client_secret_basic` 或 `client_secret_post` 发送它的密钥，`redirect_uri` 必须和它自己的某一个完全相同，`DPoP` 可选（没有 `DPoP` 密钥时得到 `Bearer` 令牌），也可以只给某些组用。
-- **服务 origin 的授权：**外部服务的 origin 转到 fileos.app，用户在那里用 passkey 登录，origin 带着授权码回来（使用 PKCE，并用 `dpop_jkt` 把授权码绑定到它的密钥上）。它用自己的 Ed25519 密钥做 `DPoP` 证明来换取令牌，这把密钥就成为账号的一个设备（由这次 passkey 登录生成的记录）。之后这个 origin 在它的线路的 `CONTROL` 通道上用这把密钥证明自己。
+- **服务 origin 的授权：**外部服务的 origin 转到 fileos.app，用户在那里用 passkey 登录，origin 带着授权码回来（使用 PKCE，并用 `dpop_jkt` 把授权码绑定到它的密钥上；没有 `dpop_jkt` 就没有授权码，所以别人的密钥不能成为账号的设备）。它用自己的 Ed25519 密钥做 `DPoP` 证明来换取令牌，这把密钥就成为账号的一个设备（由这次 passkey 登录生成的记录）。之后这个 origin 在它的线路的 `CONTROL` 通道上用这把密钥证明自己。
 - **fileos.app 的会话：**fileos.app 用 passkey 登录，得到一个绑定到它的 `DPoP` 密钥的会话。会话有效时，带 `prompt=none` 的 `/authorize` 不用 passkey 就给出授权码；没有会话时，给出 `error=login_required`。
 
 还没有实现的：带第二步验证的密码（管理员可以打开的策略）、网关中账号、邀请和会话的路由、日志记录，以及外部服务的 issuer URL（还没有决定：issuer 来自配置）。

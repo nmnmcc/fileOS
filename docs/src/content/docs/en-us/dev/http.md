@@ -100,8 +100,15 @@ for them.
   pairing link, good for 10 minutes on this machine, to
   `http://fileos.localhost:7341/setup`. The page adds a passkey (P-256 or
   Ed25519, with the person verified). Passkeys are discoverable: their user
-  handle is the account ID, so the sign-in page gives the browser no list
-  of passkeys. A passkey answer is taken only from the one origin of
+  handle is a 32-byte BLAKE3 hash of the account ID (WebAuthn takes at
+  most 64 bytes, and an account ID of `fileos-tree` has 66 or more). When
+  the accounts know the handle of a passkey, a sign-in with another handle
+  is refused. A node gives no handle for its passkeys: the ones it made
+  before have a random handle, and the person may change when the node
+  joins an identity, so the credential ID says whose passkey it is. The
+  node has one account, so its sign-in page still gives the browser the
+  IDs of its passkeys, and passkeys that are not discoverable work too; the
+  authority will give none. A passkey answer is taken only from the one origin of
   sign-in, exactly: `http://fileos.localhost:<port>` on a node today,
   `https://fileos.app` later. The node has one account: the person, who is
   the identity of the node (its `did:fos`), or, with no identity, the node
@@ -160,7 +167,8 @@ It has no I/O and no clock, and it keeps no accounts itself:
 - **The grant of a service origin:** the origin of an outside service goes
   to fileos.app, the person signs in with a passkey there, and the origin
   comes back with a code (PKCE, and `dpop_jkt` to bind the code to its
-  key). It changes the code with a `DPoP` proof of its own Ed25519 key, and
+  key; with no `dpop_jkt` there is no code, so no one else's key can
+  become a device of the account). It changes the code with a `DPoP` proof of its own Ed25519 key, and
   that key becomes a device of the account (a record made by the passkey
   sign-in). Later the origin proves itself with that key on the `CONTROL`
   channel of its line.

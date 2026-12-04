@@ -8,7 +8,8 @@
 //! so a page of an app (`<app>--<family>.<app domain>`) or of any other
 //! site cannot use a passkey of fileOS. Keys may be P-256 (`ES256`, COSE
 //! algorithm -7) or Ed25519 (`EdDSA`, -8). Passkeys are discoverable: their
-//! user handle is the account ID. Attestation is not asked for: a passkey
+//! user handle is [`user_handle`](crate::accounts::user_handle) of the
+//! account, 32 bytes. Attestation is not asked for: a passkey
 //! is registered only with a one-time pairing code or invite, so who made
 //! the key does not matter.
 

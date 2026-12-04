@@ -87,6 +87,12 @@ impl Accounts for OneAccount {
                 alg: k.alg,
                 public_key: k.public.clone(),
                 count: k.count,
+                // Not checked here. The passkeys made before this node had
+                // accounts have a random user handle, and the person can
+                // change (from the `did:key` of the node to its identity)
+                // after a passkey was made. All passkeys here are of the
+                // one account, so the credential ID is enough.
+                handle: None,
             })
     }
 

@@ -141,7 +141,8 @@ pub struct PasskeyAnswer {
     pub client_data: Vec<u8>,
     pub auth_data: Vec<u8>,
     pub signature: Vec<u8>,
-    /// `userHandle`: the account ID, for a discoverable passkey.
+    /// `userHandle`, for a discoverable passkey: see
+    /// [`user_handle`](crate::accounts::user_handle).
     pub user_handle: Option<Vec<u8>>,
 }
 
@@ -600,10 +601,11 @@ impl Auth {
         let stored = accounts
             .by_credential(&answer.credential)
             .ok_or_else(|| invalid("no such passkey"))?;
-        if answer
-            .user_handle
-            .as_deref()
-            .is_some_and(|h| h != stored.account.as_bytes())
+        // WebAuthn Level 2, section 7.2, step 6: the user handle must be of
+        // the owner of the passkey. It is checked when the accounts know the
+        // handle of this passkey.
+        if let (Some(h), Some(want)) = (answer.user_handle.as_deref(), stored.handle.as_ref())
+            && h != want
         {
             return Err(invalid("the passkey is of another account"));
         }
@@ -655,6 +657,19 @@ impl Auth {
         }
         if req.nonce.as_ref().is_some_and(|n| n.len() > MAX_NONCE) {
             return Err(invalid("the nonce is too long"));
+        }
+        // The code of a service origin makes its key a device of the
+        // account, so it must be bound to that key from the start (RFC
+        // 9449, section 10): one who gets the code and the verifier cannot
+        // use it with a key of their own.
+        let jkt_ok = req.dpop_jkt.as_ref().is_some_and(|j| j.len() == 43);
+        if matches!(client.kind, ClientKind::ServiceOrigin { .. }) && !jkt_ok {
+            return Err(invalid(
+                "a service origin binds its code to its key with dpop_jkt",
+            ));
+        }
+        if req.dpop_jkt.as_ref().is_some_and(|j| j.len() != 43) {
+            return Err(invalid("dpop_jkt is not a SHA-256 thumbprint"));
         }
         Ok(client)
     }
@@ -1342,6 +1357,7 @@ fn percent(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::accounts::testing::Memory;
+    use crate::accounts::user_handle;
     use crate::dpop::testing::Key;
     use crate::jws;
     use crate::signer::{EdDsa, Es256, SystemRandom};
@@ -1799,8 +1815,8 @@ mod tests {
         lan.id = b"credential-2".to_vec();
         register(&mut t, &mut ming);
         invite_lan(&mut t, &mut lan);
-        ming.user = PERSON.as_bytes().to_vec();
-        lan.user = b"lan-id".to_vec();
+        ming.user = user_handle(PERSON).to_vec();
+        lan.user = user_handle("lan-id").to_vec();
         let browser = Key::new();
         for (a, who, jti) in [(&mut ming, PERSON, "m"), (&mut lan, "lan-id", "l")] {
             let (code, verifier) = sign_in(&mut t, a);
@@ -1830,21 +1846,93 @@ mod tests {
                 who
             );
         }
-        // A passkey that says it is of another account is refused.
-        ming.user = b"lan-id".to_vec();
+        // A passkey that says it is of another account is refused, and so
+        // is one with the account ID as its handle: the handle is the hash.
+        ming.user = user_handle("lan-id").to_vec();
+        let c = t.auth.challenge(100);
+        let ans = answer(&mut ming, &c, KERNEL, RP);
+        t.auth
+            .authorize(&t.acc, &request("", None), &ans, &c, 100)
+            .unwrap_err();
+        ming.user = PERSON.as_bytes().to_vec();
         let c = t.auth.challenge(100);
         let ans = answer(&mut ming, &c, KERNEL, RP);
         t.auth
             .authorize(&t.acc, &request("", None), &ans, &c, 100)
             .unwrap_err();
         // An account that is off cannot sign in.
-        lan.user = b"lan-id".to_vec();
+        lan.user = user_handle("lan-id").to_vec();
         t.acc.accounts.get_mut("lan-id").unwrap().off = true;
         let c = t.auth.challenge(100);
         let ans = answer(&mut lan, &c, KERNEL, RP);
         t.auth
             .authorize(&t.acc, &request("", None), &ans, &c, 100)
             .unwrap_err();
+    }
+
+    #[test]
+    fn an_account_id_of_fileos_tree_fits_in_a_user_handle() {
+        // The text form of an ID of fileos-tree: 64 hex digits, `-`, and
+        // the index. WebAuthn takes a user handle of 64 bytes at most.
+        let id = format!("{}-12", "ab".repeat(32));
+        assert!(id.len() >= 66);
+        assert_eq!(user_handle(&id).len(), 32);
+        assert_ne!(
+            user_handle(&id),
+            user_handle(&format!("{}-13", "ab".repeat(32)))
+        );
+
+        let mut t = auth();
+        let (mut ming, mut lan) = (Authenticator::new(), Authenticator::new());
+        lan.id = b"credential-2".to_vec();
+        register(&mut t, &mut ming);
+        let code = t
+            .auth
+            .invite(&t.acc, 0, 600, &[8; 16], None, false)
+            .unwrap();
+        let new = NewAccount {
+            id: id.clone(),
+            name: "lan".into(),
+        };
+        assert_eq!(register_with(&mut t, &mut lan, &code, &new).unwrap(), id);
+        lan.user = user_handle(&id).to_vec();
+        let (code, verifier) = sign_in(&mut t, &mut lan);
+        let browser = Key::new();
+        let p = browser.proof("POST", TOKEN_URL, 100, "l", None);
+        let tokens = t
+            .token_from_code(
+                &code,
+                &verifier,
+                APP,
+                &format!("{APP}/callback"),
+                &p,
+                TOKEN_URL,
+                100,
+            )
+            .unwrap();
+        let url = format!("{APP}/x");
+        let p = browser.proof("GET", &url, 100, "l2", Some(&tokens.access_token));
+        assert_eq!(
+            t.check(&tokens.access_token, &p, "GET", &url, APP, 100)
+                .unwrap(),
+            id
+        );
+    }
+
+    #[test]
+    fn a_passkey_whose_handle_is_not_known_signs_in_by_its_credential() {
+        // The passkeys that a node made before it had accounts have a
+        // random user handle, and the node's one account gives no handle
+        // for them: the credential ID says whose passkey it is.
+        let (mut t, mut a) = (auth(), Authenticator::new());
+        register(&mut t, &mut a);
+        for p in &mut t.acc.passkeys {
+            p.handle = None;
+        }
+        a.user = vec![9; 16];
+        sign_in(&mut t, &mut a);
+        a.user = Vec::new();
+        sign_in(&mut t, &mut a);
     }
 
     #[test]
@@ -2409,9 +2497,35 @@ mod tests {
         let req = Authorize {
             client_id: SERVICE.into(),
             redirect_uri: format!("{SERVICE}/.fileos/back"),
+            dpop_jkt: Some(ed_jkt(&device)),
             ..Authorize::default()
         };
         t.auth.check_authorize(&t.acc, &req).unwrap_err();
+
+        // The code must be bound to a key (dpop_jkt): with none, there is
+        // no code, so one who gets the verifier cannot make their own
+        // Ed25519 key a device of the account.
+        let verifier = "v".repeat(43);
+        let unbound = Authorize {
+            client_id: SERVICE.into(),
+            redirect_uri: format!("{SERVICE}/.fileos/back"),
+            code_challenge: pkce::challenge(&verifier),
+            ..Authorize::default()
+        };
+        t.auth.check_authorize(&t.acc, &unbound).unwrap_err();
+        let c = t.auth.challenge(100);
+        let ans = answer(&mut a, &c, KERNEL, RP);
+        t.auth
+            .authorize(&t.acc, &unbound, &ans, &c, 100)
+            .unwrap_err();
+        let silent = t.auth.authorize_silently(&t.acc, &unbound, None, 100);
+        assert!(silent.is_err(), "{silent:?}");
+        let short = Authorize {
+            dpop_jkt: Some("x".into()),
+            ..unbound.clone()
+        };
+        t.auth.check_authorize(&t.acc, &short).unwrap_err();
+        assert_eq!(t.keep(), []);
 
         // A wrong verifier, another key than the code is bound to, or a
         // P-256 key that cannot be a device key: no grant.
@@ -2422,16 +2536,18 @@ mod tests {
         let other = SecretKey::from_seed(&[43; 32]);
         let p = ed_proof(&other, "POST", TOKEN_URL, 100, "s2");
         service_tokens(&mut t, &code, &verifier, &p).unwrap_err();
+        let p256 = Key::new();
         let req = Authorize {
             client_id: SERVICE.into(),
             redirect_uri: format!("{SERVICE}/.fileos/back"),
             code_challenge: pkce::challenge(&verifier),
+            dpop_jkt: Some(p256.jkt()),
             ..Authorize::default()
         };
         let c = t.auth.challenge(100);
         let ans = answer(&mut a, &c, KERNEL, RP);
         let url = t.auth.authorize(&t.acc, &req, &ans, &c, 100).unwrap();
-        let p = Key::new().proof("POST", TOKEN_URL, 100, "s3", None);
+        let p = p256.proof("POST", TOKEN_URL, 100, "s3", None);
         service_tokens(&mut t, &code_of(&url), &verifier, &p).unwrap_err();
         assert_eq!(t.keep(), []);
 

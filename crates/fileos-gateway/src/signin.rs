@@ -5,7 +5,7 @@
 //! | Request                        | What it does                                        |
 //! | ------------------------------ | --------------------------------------------------- |
 //! | `GET /authorize?…`             | The page where the person lets an app act for them  |
-//! | `POST /authorize/challenge`    | A challenge for a passkey                           |
+//! | `POST /authorize/challenge`    | A challenge for a passkey, and the passkey IDs      |
 //! | `POST /authorize/finish`       | The passkey answer; gives where the browser goes    |
 //! | `GET /setup#<code>`            | The page that adds a passkey, with a pairing code   |
 //! | `POST /setup/challenge`        | A challenge for a new passkey, and its account      |
@@ -167,10 +167,11 @@ if (document.body.dataset.page === "authorize") {
   };
   go.onclick = async () => {
     try {
-      const { challenge } = await post("/authorize/challenge", {});
+      const { challenge, ids } = await post("/authorize/challenge", {});
       const cred = await navigator.credentials.get({ publicKey: {
         challenge: dec(challenge),
         rpId: "fileos.localhost",
+        allowCredentials: ids.map((id) => ({ type: "public-key", id: dec(id) })),
         userVerification: "required",
       } });
       const r = cred.response;
@@ -181,6 +182,7 @@ if (document.body.dataset.page === "authorize") {
         state: q.get("state") || "",
         scope: q.get("scope") || "",
         nonce: q.get("nonce") || "",
+        dpop_jkt: q.get("dpop_jkt") || "",
         challenge,
         id: enc(cred.rawId),
         client_data: enc(r.clientDataJSON),
@@ -195,11 +197,11 @@ if (document.body.dataset.page === "authorize") {
   go.onclick = async () => {
     try {
       const code = location.hash.slice(1);
-      const { challenge, user, name } = await post("/setup/challenge", { code });
+      const { challenge, handle, name } = await post("/setup/challenge", { code });
       const cred = await navigator.credentials.create({ publicKey: {
         challenge: dec(challenge),
         rp: { id: "fileos.localhost", name: "fileOS" },
-        user: { id: new TextEncoder().encode(user), name, displayName: name },
+        user: { id: dec(handle), name, displayName: name },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
         attestation: "none",
@@ -273,6 +275,8 @@ struct Finish {
     signature: String,
     #[serde(default)]
     user_handle: String,
+    #[serde(default)]
+    dpop_jkt: String,
 }
 
 #[derive(Deserialize)]
@@ -456,9 +460,16 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
         (&Method::GET | &Method::POST, "/userinfo") => Ok(userinfo(node, req, now)),
         (&Method::GET, "/setup") => Ok(page("setup")),
         (&Method::POST, "/authorize/challenge") => {
-            let (challenge, any) =
-                node.sign_in(|a| Ok((a.challenge(now), !a.state().passkeys.is_empty())))?;
-            if !any {
+            // The node has one account, so it gives the IDs of all its
+            // passkeys: the passkeys it made before they were discoverable
+            // are found too. The authority, which has many accounts, gives
+            // none.
+            let (challenge, ids) = node.sign_in(|a| {
+                let ids = a.state().passkeys.iter();
+                let ids: Vec<_> = ids.map(|k| fileos_auth::b64::encode(&k.id.0)).collect();
+                Ok((a.challenge(now), ids))
+            })?;
+            if ids.is_empty() {
                 return Err(Error::invalid(
                     "this node has no passkey yet: run `fileos identity passkey` and open the link"
                         .into(),
@@ -466,7 +477,7 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             }
             Ok(json(
                 StatusCode::OK,
-                &serde_json::json!({ "challenge": challenge }),
+                &serde_json::json!({ "challenge": challenge, "ids": ids }),
             ))
         }
         (&Method::POST, "/setup/challenge") => {
@@ -483,7 +494,12 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
             })?;
             Ok(json(
                 StatusCode::OK,
-                &serde_json::json!({ "challenge": challenge, "user": user, "name": name }),
+                &serde_json::json!({
+                    "challenge": challenge,
+                    "user": user,
+                    "handle": fileos_auth::b64::encode(&fileos_auth::accounts::user_handle(&user)),
+                    "name": name,
+                }),
             ))
         }
         (&Method::POST, "/setup/finish") => {
@@ -506,7 +522,7 @@ fn handle_inner(node: &Node, req: &Request<'_>) -> Result<Reply, Error> {
                 state: f.state,
                 scope: f.scope,
                 nonce: f.nonce.filter(|n| !n.is_empty()),
-                dpop_jkt: None,
+                dpop_jkt: Some(f.dpop_jkt).filter(|j| !j.is_empty()),
             };
             let answer = fileos_auth::PasskeyAnswer {
                 credential: b64(&f.id)?,
