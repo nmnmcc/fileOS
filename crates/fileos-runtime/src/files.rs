@@ -36,7 +36,7 @@ use wasmtime_wasi::p2::{
 
 use crate::bindings::app::wasi::clocks::wall_clock::Datetime;
 use crate::bindings::app::wasi::filesystem::{preopens, types};
-use crate::{APP_MEMORY, AppCtx, AppHost, FsError, Hash, Host, Meta, Stat};
+use crate::{APP_MEMORY, AppCtx, AppHost, FsError, Hash, Host, Meta, Stat, Who};
 use types::{
     Advice, DescriptorFlags, DescriptorStat, DescriptorType, DirectoryEntry, ErrorCode, Filesize,
     MetadataHashValue, NewTimestamp, OpenFlags, PathFlags,
@@ -150,7 +150,7 @@ impl Files {
 /// it, if it changed.
 pub struct OpenFile {
     path: String,
-    app: String,
+    who: Arc<Who>,
     host: Host,
     files: Arc<Files>,
     state: Mutex<FileState>,
@@ -224,7 +224,10 @@ impl OpenFile {
     ) -> Result<T, ErrorCode> {
         let mut state = self.state();
         if state.data.is_none() {
-            let size = match self.files.call(|| self.host().stat(&self.app, &self.path)) {
+            let size = match self
+                .files
+                .call(|| self.host().stat(&self.who.caller(), &self.path))
+            {
                 Ok(Stat::File(meta)) => meta.size,
                 Ok(Stat::Directory) => return Err(ErrorCode::IsDirectory),
                 Err(FsError::NotFound) => 0,
@@ -234,7 +237,10 @@ impl OpenFile {
                 return Err(ErrorCode::FileTooLarge);
             }
             state.hold(&self.files, size)?;
-            let bytes = match self.files.call(|| self.host().read(&self.app, &self.path)) {
+            let bytes = match self
+                .files
+                .call(|| self.host().read(&self.who.caller(), &self.path))
+            {
                 Ok(bytes) => bytes,
                 Err(FsError::NotFound) => Vec::new(),
                 Err(e) => {
@@ -263,8 +269,10 @@ impl OpenFile {
             return Ok(());
         }
         let data = state.data.as_deref().unwrap_or_default();
-        self.files
-            .call(|| self.host().write_bytes(&self.app, &self.path, data))?;
+        self.files.call(|| {
+            self.host()
+                .write_bytes(&self.who.caller(), &self.path, data)
+        })?;
         state.dirty = false;
         Ok(())
     }
@@ -333,7 +341,8 @@ impl Drop for OpenFile {
             && let Err(e) = self.commit()
         {
             let message = format!("{} was not written: {e}", self.path);
-            self.files.call(|| self.host().log(&self.app, &message));
+            self.files
+                .call(|| self.host().log(&self.who.caller(), &message));
         }
         let held = self.state().held;
         self.files.closed(held);
@@ -477,7 +486,7 @@ fn hash_of(path: &str) -> MetadataHashValue {
 impl AppCtx {
     fn stat_path(&self, path: &str) -> Result<Stat, ErrorCode> {
         self.files
-            .call(|| self.host.0.stat(&self.app, path))
+            .call(|| self.host.0.stat(&self.who.caller(), path))
             .map_err(code)
     }
 
@@ -631,7 +640,7 @@ impl types::HostDescriptor for AppCtx {
         let dir = self.dir(&self_)?;
         let names = self
             .files
-            .call(|| self.host.0.list(&self.app, &dir))
+            .call(|| self.host.0.list(&self.who.caller(), &dir))
             .map_err(code)?;
         let mut entries = VecDeque::new();
         for name in names {
@@ -667,7 +676,11 @@ impl types::HostDescriptor for AppCtx {
             // keep until a file is made in it.
             Err(ErrorCode::NoEntry) => self
                 .files
-                .call(|| self.host.0.check_write(&self.app, &format!("{path}/.")))
+                .call(|| {
+                    self.host
+                        .0
+                        .check_write(&self.who.caller(), &format!("{path}/."))
+                })
                 .map_err(code),
             Err(e) => Err(e),
         }
@@ -771,7 +784,7 @@ impl types::HostDescriptor for AppCtx {
                 let made = stat.is_none();
                 if write || made || truncate {
                     self.files
-                        .call(|| self.host.0.check_write(&self.app, &path))
+                        .call(|| self.host.0.check_write(&self.who.caller(), &path))
                         .map_err(code)?;
                 }
                 // A new or emptied file is written when it is closed, even
@@ -789,7 +802,7 @@ impl types::HostDescriptor for AppCtx {
                 Descriptor::File {
                     file: Arc::new(OpenFile {
                         path,
-                        app: self.app.clone(),
+                        who: Arc::clone(&self.who),
                         host: self.host.clone(),
                         files: Arc::clone(&self.files),
                         state: Mutex::new(state),
@@ -824,7 +837,7 @@ impl types::HostDescriptor for AppCtx {
             Stat::Directory => {
                 let names = self
                     .files
-                    .call(|| self.host.0.list(&self.app, &path))
+                    .call(|| self.host.0.list(&self.who.caller(), &path))
                     .map_err(code)?;
                 if names.is_empty() {
                     Ok(())
@@ -848,7 +861,7 @@ impl types::HostDescriptor for AppCtx {
             Stat::Directory => Err(ErrorCode::Unsupported),
             Stat::File(_) => self
                 .files
-                .call(|| self.host.0.rename(&self.app, &from, &to))
+                .call(|| self.host.0.rename(&self.who.caller(), &from, &to))
                 .map_err(code),
         }
     }
@@ -872,7 +885,7 @@ impl types::HostDescriptor for AppCtx {
             Stat::Directory => Err(ErrorCode::IsDirectory),
             Stat::File(_) => self
                 .files
-                .call(|| self.host.0.delete(&self.app, &path))
+                .call(|| self.host.0.delete(&self.who.caller(), &path))
                 .map_err(code),
         }
     }
@@ -949,7 +962,7 @@ mod tests {
         DescriptorFlags, DescriptorType, ErrorCode, HostDescriptor, HostDirectoryEntryStream as _,
         OpenFlags, PathFlags,
     };
-    use crate::{AppCtx, AppHost, FsError, Host};
+    use crate::{AppCtx, AppHost, Caller, FsError, Host, Who};
 
     #[test]
     fn paths_stay_inside_their_directory() {
@@ -976,7 +989,7 @@ mod tests {
     }
 
     impl AppHost for Memory {
-        fn read(&self, _: &str, path: &str) -> Result<Vec<u8>, FsError> {
+        fn read(&self, _: &Caller, path: &str) -> Result<Vec<u8>, FsError> {
             self.files
                 .lock()
                 .unwrap()
@@ -984,13 +997,13 @@ mod tests {
                 .cloned()
                 .ok_or(FsError::NotFound)
         }
-        fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
-            self.check_write(app, path)?;
+        fn write(&self, caller: &Caller, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+            self.check_write(caller, path)?;
             *self.writes.lock().unwrap() += 1;
             self.files.lock().unwrap().insert(path.into(), data);
             Ok(())
         }
-        fn delete(&self, _: &str, path: &str) -> Result<(), FsError> {
+        fn delete(&self, _: &Caller, path: &str) -> Result<(), FsError> {
             self.files
                 .lock()
                 .unwrap()
@@ -998,7 +1011,7 @@ mod tests {
                 .map(drop)
                 .ok_or(FsError::NotFound)
         }
-        fn list(&self, _: &str, path: &str) -> Result<Vec<String>, FsError> {
+        fn list(&self, _: &Caller, path: &str) -> Result<Vec<String>, FsError> {
             let prefix = format!("{}/", path.trim_end_matches('/'));
             let mut names: Vec<String> = self
                 .files
@@ -1010,19 +1023,26 @@ mod tests {
             names.dedup();
             Ok(names)
         }
-        fn check_write(&self, _: &str, path: &str) -> Result<(), FsError> {
+        fn check_write(&self, _: &Caller, path: &str) -> Result<(), FsError> {
             if path.starts_with("/ro/") {
                 Err(FsError::Denied("read only".into()))
             } else {
                 Ok(())
             }
         }
-        fn log(&self, _: &str, _: &str) {}
+        fn log(&self, _: &Caller, _: &str) {}
     }
 
     fn ctx(memory: &Arc<Memory>) -> (AppCtx, u32) {
         let host = Host(Arc::<Memory>::clone(memory));
-        let mut ctx = AppCtx::new("test", host, Arc::new(tokio::sync::Semaphore::new(1)));
+        let mut ctx = AppCtx::new(
+            Who {
+                app: "test".into(),
+                user: None,
+            },
+            host,
+            Arc::new(tokio::sync::Semaphore::new(1)),
+        );
         let (root, name) = ctx.get_directories().pop().unwrap();
         assert_eq!(name, "/");
         (ctx, root.rep())

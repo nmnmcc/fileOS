@@ -10,7 +10,8 @@ use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_dir::work::{self, Job, Kind as EventKind};
 use fileos_dir::{Act, Effect, Id, Permission, Principal, Resource};
 use fileos_runtime::{
-    AppHost, Bundle, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest, Meta, Stat,
+    AppHost, Bundle, Caller, ChangeKind, FsError, Host as RuntimeHost, HttpApp, Kind, Manifest,
+    Meta, Origin, Stat,
 };
 
 use super::{
@@ -335,6 +336,29 @@ impl Node {
         lock(&self.shared.http).get(id).cloned()
     }
 
+    /// Tells the node the port of its gateway. The origin of every app,
+    /// now and later, is then `http://<app-id>.localhost:<port>`, as the
+    /// browser has it. Before this, it has no port.
+    pub fn set_gateway_port(&self, port: u16) {
+        *lock(&self.shared.gateway_port) = Some(port);
+        let running = lock(&self.shared.http);
+        for (id, app) in running.iter() {
+            if let Err(e) = app.set_origin(self.app_origin(id)) {
+                tracing::warn!("app {id} keeps its old origin: {e}");
+            }
+        }
+    }
+
+    /// The origin of the app with this ID: on the port of the gateway, once
+    /// it is known.
+    fn app_origin(&self, id: &str) -> Origin {
+        let host = match *lock(&self.shared.gateway_port) {
+            Some(port) => format!("{id}.localhost:{port}"),
+            None => format!("{id}.localhost"),
+        };
+        Origin { https: false, host }
+    }
+
     /// The IDs of the apps that give HTTP.
     pub fn http_apps(&self) -> Vec<String> {
         lock(&self.shared.http).keys().cloned().collect()
@@ -404,7 +428,10 @@ impl Node {
         });
         let id = app_id(&bundle.manifest().id);
         self.check_app_id(bundle)?;
-        let http = self.shared.runtime.http_app(bundle, host)?;
+        let http = self
+            .shared
+            .runtime
+            .http_app(bundle, host, self.app_origin(&id))?;
         // Another thread may have started it in the meantime.
         let mut running = lock(&self.shared.http);
         if running.contains_key(&id) {
@@ -412,6 +439,10 @@ impl Node {
             self.check_app_id(bundle)?;
             return Ok(id);
         }
+        // The gateway may have started in the meantime: the port is read
+        // again with `http` locked, as `set_gateway_port` changes the
+        // origins with it locked.
+        http.set_origin(self.app_origin(&id))?;
         running.insert(id.clone(), http);
         drop(running);
         self.note_origin(&id, space);
@@ -1190,8 +1221,11 @@ impl Host {
     }
 }
 
+// The view of an app does not depend on `caller.user` yet: all people see
+// the same view of an app on this node.
 impl AppHost for Host {
-    fn read(&self, app: &str, path: &str) -> Result<Vec<u8>, FsError> {
+    fn read(&self, caller: &Caller, path: &str) -> Result<Vec<u8>, FsError> {
+        let app = caller.app;
         if let Some(name) = cache_name(path) {
             return self.cache(|store, _| store.cache_read(app, &name));
         }
@@ -1203,11 +1237,12 @@ impl AppHost for Host {
         .unwrap_or_else(Host::stopped)
     }
 
-    fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError> {
-        self.write_bytes(app, path, &data)
+    fn write(&self, caller: &Caller, path: &str, data: Vec<u8>) -> Result<(), FsError> {
+        self.write_bytes(caller, path, &data)
     }
 
-    fn delete(&self, app: &str, path: &str) -> Result<(), FsError> {
+    fn delete(&self, caller: &Caller, path: &str) -> Result<(), FsError> {
+        let app = caller.app;
         if let Some(name) = cache_name(path) {
             return self.cache(|store, _| store.cache_delete(app, &name));
         }
@@ -1221,7 +1256,8 @@ impl AppHost for Host {
         .unwrap_or_else(Host::stopped)
     }
 
-    fn list(&self, app: &str, path: &str) -> Result<Vec<String>, FsError> {
+    fn list(&self, caller: &Caller, path: &str) -> Result<Vec<String>, FsError> {
+        let app = caller.app;
         if let Some(name) = cache_name(path) {
             return self.cache(|store, _| store.cache_list(app, &name));
         }
@@ -1251,7 +1287,8 @@ impl AppHost for Host {
         .unwrap_or_else(Host::stopped)
     }
 
-    fn stat(&self, app: &str, path: &str) -> Result<Stat, FsError> {
+    fn stat(&self, caller: &Caller, path: &str) -> Result<Stat, FsError> {
+        let app = caller.app;
         if let Some(name) = cache_name(path) {
             return self.cache(|store, _| match store.cache_stat(app, &name)? {
                 fileos_store::CacheStat::Directory => Ok(Stat::Directory),
@@ -1269,7 +1306,8 @@ impl AppHost for Host {
             .unwrap_or_else(Host::stopped)
     }
 
-    fn check_write(&self, app: &str, path: &str) -> Result<(), FsError> {
+    fn check_write(&self, caller: &Caller, path: &str) -> Result<(), FsError> {
+        let app = caller.app;
         if cache_name(path).is_some() {
             return Ok(());
         }
@@ -1277,7 +1315,8 @@ impl AppHost for Host {
             .unwrap_or_else(Host::stopped)
     }
 
-    fn write_bytes(&self, app: &str, path: &str, data: &[u8]) -> Result<(), FsError> {
+    fn write_bytes(&self, caller: &Caller, path: &str, data: &[u8]) -> Result<(), FsError> {
+        let app = caller.app;
         if let Some(name) = cache_name(path) {
             return self.cache(|store, budget| store.cache_write(app, &name, data, budget));
         }
@@ -1291,7 +1330,8 @@ impl AppHost for Host {
         .unwrap_or_else(Host::stopped)
     }
 
-    fn rename(&self, app: &str, from: &str, to: &str) -> Result<(), FsError> {
+    fn rename(&self, caller: &Caller, from: &str, to: &str) -> Result<(), FsError> {
+        let app = caller.app;
         match (cache_name(from), cache_name(to)) {
             (Some(from), Some(to)) => {
                 return self.cache(|store, _| store.cache_rename(app, &from, &to));
@@ -1299,9 +1339,9 @@ impl AppHost for Host {
             // Between cache files and other files: a copy, then the old
             // name goes.
             (Some(_), None) | (None, Some(_)) => {
-                let bytes = self.read(app, from)?;
-                self.write_bytes(app, to, &bytes)?;
-                return self.delete(app, from);
+                let bytes = self.read(caller, from)?;
+                self.write_bytes(caller, to, &bytes)?;
+                return self.delete(caller, from);
             }
             (None, None) => {}
         }
@@ -1346,11 +1386,13 @@ impl AppHost for Host {
         .unwrap_or_else(Host::stopped)
     }
 
-    fn log(&self, app: &str, message: &str) {
+    fn log(&self, caller: &Caller, message: &str) {
+        let app = caller.app;
         self.with(|inner, _| inner.log(format!("[{app}] {message}")));
     }
 
-    fn ask(&self, app: &str, purpose: &str, permissions: &str) -> Result<String, String> {
+    fn ask(&self, caller: &Caller, purpose: &str, permissions: &str) -> Result<String, String> {
+        let app = caller.app;
         let shared = self.shared.upgrade().ok_or("the node stopped")?;
         let asked = parse_permissions(permissions).map_err(|e| e.to_string())?;
         let allowed = lock(&shared.asks).get(app).cloned().unwrap_or_default();
@@ -1381,7 +1423,8 @@ impl AppHost for Host {
         .map_err(|error: Error| error.to_string())
     }
 
-    fn share(&self, app: &str, path: &str) -> Result<String, String> {
+    fn share(&self, caller: &Caller, path: &str) -> Result<String, String> {
+        let app = caller.app;
         self.with(|inner, changed| {
             let key = inner.app_key(app).public();
             let (space, name) = inner.resolve_app(app, path).map_err(|e| format!("{e:?}"))?;

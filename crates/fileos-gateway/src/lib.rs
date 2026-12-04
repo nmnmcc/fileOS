@@ -170,6 +170,7 @@ pub async fn start(node: Node, port: u16, token: String) -> Result<u16, Error> {
         .await
         .map_err(|e| Error::from(e).context(v4))?;
     let port = listener.local_addr().map_err(Error::from)?.port();
+    node.set_gateway_port(port);
     node.start_sign_in(port)?;
     let mut listeners = vec![listener];
     let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));

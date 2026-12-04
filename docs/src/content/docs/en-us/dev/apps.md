@@ -156,7 +156,9 @@ The name `/cache` is kept for this: no mount can have it.
 
 Every app is an HTTP server for its own origin,
 `http://<app-id>.localhost:7341/`, with the standard `wasi:http` (WASI 0.2).
-`fileos app install` prints the address. Each request gets a new instance of
+`fileos app install` prints the address. The URL of every request has the
+scheme and the host of this origin, with the port of the gateway, so an app
+can make whole URLs from it. Each request gets a new instance of
 the app, with limits on fuel, memory and time (30 seconds). The kernel takes
 the `cookie`, `authorization` and `fileos-user` headers away from requests,
 puts in `fileos-user` with the DID of the person when someone is signed in, and

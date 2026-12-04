@@ -11,7 +11,8 @@
 //!   The changes of watches and the times of schedules come as requests too.
 //! - Apps see their view as standard `wasi:filesystem`, with one preopened
 //!   directory, `/` (see the `files` module). Every call goes to an
-//!   [`AppHost`], which checks it against the grants of the app's key.
+//!   [`AppHost`], which checks it against the grants of the app's key. Each
+//!   call says the app and the person of the request (see [`Caller`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,7 +31,7 @@ mod pack;
 pub mod watch;
 
 #[doc(inline)]
-pub use http::{Answer, Body, HttpApp};
+pub use http::{Answer, Body, HttpApp, Origin};
 
 mod bindings {
     pub mod app {
@@ -511,16 +512,46 @@ pub struct Meta {
     pub time: u64,
 }
 
-/// What an app may call. The node gives this; `app` is the ID of the app.
+/// Who makes a call to the host: the app, and the person of the request
+/// that the app is working on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caller<'a> {
+    /// The ID of the app, as in its manifest.
+    pub app: &'a str,
+    /// The person of the request, as the kernel put it in the `fileos-user`
+    /// header: the ID of their account. `None` when no one is signed in, and
+    /// in the requests of watches and schedules, which the kernel makes.
+    pub user: Option<&'a str>,
+}
+
+/// The owned form of a [`Caller`], kept by an app instance for all of its
+/// calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Who {
+    app: String,
+    user: Option<String>,
+}
+
+impl Who {
+    fn caller(&self) -> Caller<'_> {
+        Caller {
+            app: &self.app,
+            user: self.user.as_deref(),
+        }
+    }
+}
+
+/// What an app may call. The node gives this. Every call says who makes it
+/// (see [`Caller`]).
 pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// See [`FsError`].
-    fn read(&self, app: &str, path: &str) -> Result<Vec<u8>, FsError>;
+    fn read(&self, caller: &Caller, path: &str) -> Result<Vec<u8>, FsError>;
     /// # Errors
     ///
     /// See [`FsError`].
-    fn write(&self, app: &str, path: &str, data: Vec<u8>) -> Result<(), FsError>;
+    fn write(&self, caller: &Caller, path: &str, data: Vec<u8>) -> Result<(), FsError>;
     /// The same as [`write`](Self::write), from bytes that the caller keeps.
     /// The default makes a copy; a host that can write from a slice gives
     /// its own, so a large file is not kept two times.
@@ -528,34 +559,34 @@ pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// See [`FsError`].
-    fn write_bytes(&self, app: &str, path: &str, data: &[u8]) -> Result<(), FsError> {
-        self.write(app, path, data.to_vec())
+    fn write_bytes(&self, caller: &Caller, path: &str, data: &[u8]) -> Result<(), FsError> {
+        self.write(caller, path, data.to_vec())
     }
     /// # Errors
     ///
     /// See [`FsError`].
-    fn delete(&self, app: &str, path: &str) -> Result<(), FsError>;
+    fn delete(&self, caller: &Caller, path: &str) -> Result<(), FsError>;
     /// # Errors
     ///
     /// See [`FsError`].
-    fn list(&self, app: &str, path: &str) -> Result<Vec<String>, FsError>;
+    fn list(&self, caller: &Caller, path: &str) -> Result<Vec<String>, FsError>;
     /// What is at `path`: a file, with what the kernel knows of it, or a
     /// directory. The default reads the file, or lists the directory.
     ///
     /// # Errors
     ///
     /// See [`FsError`].
-    fn stat(&self, app: &str, path: &str) -> Result<Stat, FsError> {
+    fn stat(&self, caller: &Caller, path: &str) -> Result<Stat, FsError> {
         if path.trim_matches('/').is_empty() {
             return Ok(Stat::Directory);
         }
-        match self.read(app, path) {
+        match self.read(caller, path) {
             Ok(bytes) => Ok(Stat::File(Meta {
                 size: bytes.len() as u64,
                 version: Hash::of(&bytes).to_string(),
                 ..Meta::default()
             })),
-            Err(FsError::NotFound) => match self.list(app, path) {
+            Err(FsError::NotFound) => match self.list(caller, path) {
                 Ok(names) if !names.is_empty() => Ok(Stat::Directory),
                 Ok(_) => Err(FsError::NotFound),
                 Err(e) => Err(e),
@@ -570,8 +601,8 @@ pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// See [`FsError`].
-    fn check_write(&self, app: &str, path: &str) -> Result<(), FsError> {
-        let _ = (app, path);
+    fn check_write(&self, caller: &Caller, path: &str) -> Result<(), FsError> {
+        let _ = (caller, path);
         Ok(())
     }
     /// Gives the file at `from` the name `to`. A file at `to` is replaced.
@@ -580,20 +611,20 @@ pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// See [`FsError`].
-    fn rename(&self, app: &str, from: &str, to: &str) -> Result<(), FsError> {
-        let bytes = self.read(app, from)?;
-        self.write(app, to, bytes)?;
-        self.delete(app, from)
+    fn rename(&self, caller: &Caller, from: &str, to: &str) -> Result<(), FsError> {
+        let bytes = self.read(caller, from)?;
+        self.write(caller, to, bytes)?;
+        self.delete(caller, from)
     }
-    fn log(&self, app: &str, message: &str);
+    fn log(&self, caller: &Caller, message: &str);
     /// Files a request of the app for access, for the person to answer.
     /// Gives its ID.
     ///
     /// # Errors
     ///
     /// When the app may not ask for this, or the node has no picker.
-    fn ask(&self, app: &str, purpose: &str, permissions: &str) -> Result<String, String> {
-        let _ = (app, purpose, permissions);
+    fn ask(&self, caller: &Caller, purpose: &str, permissions: &str) -> Result<String, String> {
+        let _ = (caller, purpose, permissions);
         Err("this node cannot ask the person".into())
     }
     /// Files an offer of a file by the app to another app, for the person
@@ -602,8 +633,8 @@ pub trait AppHost: Send + Sync {
     /// # Errors
     ///
     /// When the app may not share the file, or the node cannot ask.
-    fn share(&self, app: &str, path: &str) -> Result<String, String> {
-        let _ = (app, path);
+    fn share(&self, caller: &Caller, path: &str) -> Result<String, String> {
+        let _ = (caller, path);
         Err("this node cannot ask the person".into())
     }
 }
@@ -632,7 +663,7 @@ impl std::fmt::Debug for Host {
 }
 
 struct AppCtx {
-    app: String,
+    who: Arc<Who>,
     host: Host,
     host_workers: Arc<tokio::sync::Semaphore>,
     files: Arc<files::Files>,
@@ -671,9 +702,9 @@ type OutgoingResult = Result<
 >;
 
 impl AppCtx {
-    fn new(app: &str, host: Host, host_workers: Arc<tokio::sync::Semaphore>) -> Self {
+    fn new(who: Who, host: Host, host_workers: Arc<tokio::sync::Semaphore>) -> Self {
         Self {
-            app: app.to_string(),
+            who: Arc::new(who),
             host,
             files: Arc::new(files::Files::new(
                 Arc::clone(&host_workers),

@@ -167,6 +167,9 @@ struct Shared {
     key: PublicKey,
     /// Sign-in for people, once the gateway runs (it needs the port).
     auth: Mutex<Option<fileos_auth::Auth>>,
+    /// The port of the gateway, once it runs. The origins of the apps
+    /// have it.
+    gateway_port: Mutex<Option<u16>>,
     /// Which node handles each event, and requests to other nodes.
     work: work::WorkState,
 }
@@ -607,6 +610,7 @@ impl Node {
                 runtime: Runtime::new()?,
                 key: key.public(),
                 auth: Mutex::new(None),
+                gateway_port: Mutex::new(None),
                 work: work::WorkState::new(key.public(), clear),
             }),
         };
