@@ -1,0 +1,376 @@
+{
+  "browser": "firefox",
+  "version": "159.0",
+  "topo": "B",
+  "immich": {
+    "load": {
+      "ok": true,
+      "ms": 1541
+    },
+    "login": {
+      "ok": true,
+      "ms": 231,
+      "cookieVisibleToScripts": "immich_is_authenticated=true"
+    },
+    "thumbnails": {
+      "ok": true,
+      "ms": 82,
+      "shown": 12
+    },
+    "reloadStaysSignedIn": {
+      "ok": true,
+      "ms": 384
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 3493,
+      "seekedMs": 145,
+      "playingPastMs": 839,
+      "requests": 4,
+      "ranged": 4,
+      "status206": 4
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 23717,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 209,
+            "playingPastMs": 735
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 144,
+            "playingPastMs": 676
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 148,
+            "playingPastMs": 680
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 153,
+            "playingPastMs": 685
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 335,
+            "playingPastMs": 879
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 169,
+            "playingPastMs": 701
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 153,
+            "playingPastMs": 685
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 152,
+            "playingPastMs": 684
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 68,
+            "playingPastMs": 590
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 58,
+            "playingPastMs": 580
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 72,
+            "playingPastMs": 594
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 79,
+            "playingPastMs": 601
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 88,
+            "playingPastMs": 620
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 89,
+            "playingPastMs": 620
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 65,
+            "playingPastMs": 588
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 73,
+            "playingPastMs": 595
+          }
+        ]
+      }
+    },
+    "uploadThroughUi": {
+      "ok": true,
+      "ms": 588,
+      "status": 201,
+      "bytesIn": 118604
+    },
+    "node": {
+      "requests": 981,
+      "statuses": {
+        "200": 943,
+        "201": 2,
+        "206": 36
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": [
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js"
+      ]
+    },
+    "websocketErrors": 10,
+    "websocketSample": "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://immich.fam.localhost:8080/api/socket.io/?EIO=4&transport=websocket.\" {file: \"http",
+    "otherConsoleErrors": [
+      "pageerror: TypeError: ServiceWorker script at http://immich.fam.localhost:8080/service-worker.js for scope http://immich.fam.localhost:8080/ encountered an error during in",
+      "pageerror: TypeError: ServiceWorker script at http://immich.fam.localhost:8080/service-worker.js for scope http://immich.fam.localhost:8080/ encountered an error during in",
+      "pageerror: TypeError: ServiceWorker script at http://immich.fam.localhost:8080/service-worker.js for scope http://immich.fam.localhost:8080/ encountered an error during in",
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://immich.fam.localhost:8080/__",
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://immich.fam.localhost:8080/__",
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://immich.fam.localhost:8080/__",
+      "pageerror: TypeError: ServiceWorker script at http://immich.fam.localhost:8080/service-worker.js for scope http://immich.fam.localhost:8080/ encountered an error during in",
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://immich.fam.localhost:8080/__"
+    ]
+  },
+  "jellyfin": {
+    "load": {
+      "ok": true,
+      "ms": 898
+    },
+    "login": {
+      "ok": true,
+      "ms": 155
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 4187,
+      "seekedMs": 146,
+      "playingPastMs": 829,
+      "mode": "static",
+      "requests": 4,
+      "ranged": 4,
+      "status206": 4,
+      "sample": [
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=43155456-",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=46628864-"
+      ]
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 23642,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 141,
+            "playingPastMs": 674
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 135,
+            "playingPastMs": 661
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 142,
+            "playingPastMs": 666
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 137,
+            "playingPastMs": 669
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 135,
+            "playingPastMs": 667
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 138,
+            "playingPastMs": 669
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 139,
+            "playingPastMs": 670
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 133,
+            "playingPastMs": 665
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 57,
+            "playingPastMs": 579
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 56,
+            "playingPastMs": 579
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 56,
+            "playingPastMs": 578
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 58,
+            "playingPastMs": 579
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 63,
+            "playingPastMs": 585
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 64,
+            "playingPastMs": 586
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 66,
+            "playingPastMs": 588
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 67,
+            "playingPastMs": 589
+          }
+        ]
+      }
+    },
+    "node": {
+      "requests": 228,
+      "statuses": {
+        "200": 184,
+        "204": 7,
+        "206": 36,
+        "302": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 1,
+      "locationSample": ["web/"],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/"
+    ]
+  },
+  "hass": {
+    "load": {
+      "ok": true,
+      "ms": 308
+    },
+    "login": {
+      "ok": true,
+      "ms": 6030,
+      "url": "http://hass.fam.localhost:8080/?auth_callback=1&code=REMOVED",
+      "tokenStatus": 200,
+      "websocketTriesSeenByNode": 0,
+      "bodyText": "A PROJECT FROM THE"
+    },
+    "node": {
+      "requests": 222,
+      "statuses": {
+        "200": 222
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 1,
+    "websocketSample": "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://hass.fam.localhost:8080/api/websocket.\" {file: \"http://hass.fam.localhost:8080/fr",
+    "otherConsoleErrors": ["pageerror: uncaught exception: 1"]
+  }
+}

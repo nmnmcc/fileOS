@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Outside services for the spike. Each one has its fileOS origin set as its
+# public address. Ports are only on 127.0.0.1: the spike node is the only way
+# in from the browser.
+name: fileos-sw-proxy-spike
+
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:v3
+    restart: unless-stopped
+    environment:
+      DB_HOSTNAME: immich-postgres
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: immich-redis
+      IMMICH_MACHINE_LEARNING_ENABLED: "false"
+    volumes:
+      - ./.data/immich-upload:/data
+    ports: ["127.0.0.1:2283:2283"]
+    depends_on: [immich-redis, immich-postgres]
+
+  immich-redis:
+    image: docker.io/valkey/valkey:9
+    restart: unless-stopped
+
+  immich-postgres:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - ./.data/immich-postgres:/var/lib/postgresql/data
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    restart: unless-stopped
+    environment:
+      JELLYFIN_PublishedServerUrl: http://jellyfin.fam.localhost:8080
+    volumes:
+      - ./.data/jellyfin-config:/config
+      - ./.data/jellyfin-cache:/cache
+      - ./.data/media:/media:ro
+    ports: ["127.0.0.1:8096:8096"]
+
+  vaultwarden:
+    image: vaultwarden/server:latest
+    restart: unless-stopped
+    environment:
+      # The web vault refuses http, so the HTTPS run sets
+      # VW_DOMAIN=https://vaultwarden.fam.localhost:9443.
+      DOMAIN: ${VW_DOMAIN:-http://vaultwarden.fam.localhost:8080}
+      SIGNUPS_ALLOWED: "true"
+    volumes:
+      - ./.data/vaultwarden:/data
+    ports: ["127.0.0.1:8222:80"]
+
+  hass:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    restart: unless-stopped
+    volumes:
+      - ./hass/configuration.yaml:/config/configuration.yaml:ro
+    ports: ["127.0.0.1:8123:8123"]
+
+  # HTTPS in front of the spike node (see tls/Caddyfile).
+  tls:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - ./tls/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports: ["127.0.0.1:9443:9443"]
+    extra_hosts: ["host.docker.internal:host-gateway"]

@@ -1,0 +1,43 @@
+{
+  "browser": "chromium",
+  "version": "159.0.8154.6",
+  "topo": "A",
+  "vaultwarden": {
+    "load": {
+      "ok": false,
+      "ms": 30062,
+      "error": "TimeoutError: frame.waitForSelector: Timeout 30000ms exceeded."
+    },
+    "createAccount": {
+      "ok": false,
+      "ms": 30003,
+      "error": "TimeoutError: frame.fill: Timeout 30000ms exceeded."
+    },
+    "login": {
+      "ok": false,
+      "ms": 20001,
+      "error": "TimeoutError: frame.fill: Timeout 20000ms exceeded."
+    },
+    "addItem": {
+      "ok": false,
+      "ms": 37010,
+      "error": "TimeoutError: locator.click: Timeout 30000ms exceeded."
+    },
+    "node": {
+      "requests": 1,
+      "statuses": {
+        "200": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "Framing 'https://vaultwarden.fam.localhost:9443/' violates the following Content Security Policy directive: \"frame-ancestors 'self' chrome-extension://nngceckba"
+    ]
+  }
+}

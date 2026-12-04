@@ -1,0 +1,144 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "topo": "B",
+  "firstLoad": {
+    "ms": 270,
+    "marks": {
+      "topo": "B",
+      "swReadyMs": 15,
+      "wasControlled": false,
+      "lineFrameMs": 56,
+      "portsGiven": 1,
+      "firstLoadMs": 227,
+      "loads": 1
+    },
+    "peers": [
+      {
+        "channel_open_ms": 7.158041000000001,
+        "closed_ms": null,
+        "connected_ms": 4.575666,
+        "offer_at_ms": 58272,
+        "peer": 4,
+        "session": "c0ac6e96-7fce-4d34-b15d-7a9ff7edc534"
+      }
+    ]
+  },
+  "videoRange": {
+    "ok": true,
+    "line": {
+      "early": [
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 44,
+          "playingPastMs": 555
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 43,
+          "playingPastMs": 552
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 43,
+          "playingPastMs": 545
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 41,
+          "playingPastMs": 547
+        }
+      ],
+      "steady": [
+        {
+          "mode": "steady",
+          "from": 1.5,
+          "seekedMs": 41,
+          "playingPastMs": 548
+        },
+        {
+          "mode": "steady",
+          "from": 1.51,
+          "seekedMs": 42,
+          "playingPastMs": 551
+        },
+        {
+          "mode": "steady",
+          "from": 1.51,
+          "seekedMs": 1044,
+          "playingPastMs": 1555
+        },
+        {
+          "mode": "steady",
+          "from": 1.51,
+          "seekedMs": 41,
+          "playingPastMs": 548
+        }
+      ]
+    },
+    "straight": {
+      "early": [
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 108,
+          "playingPastMs": 611
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 108,
+          "playingPastMs": 619
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 108,
+          "playingPastMs": 616
+        },
+        {
+          "mode": "early",
+          "from": 0,
+          "seekedMs": 109,
+          "playingPastMs": 617
+        }
+      ],
+      "steady": [
+        {
+          "mode": "steady",
+          "from": 1.51,
+          "seekedMs": 116,
+          "playingPastMs": 627
+        },
+        {
+          "mode": "steady",
+          "from": 1.51,
+          "seekedMs": 114,
+          "playingPastMs": 624
+        },
+        {
+          "mode": "steady",
+          "from": 1.5,
+          "seekedMs": 115,
+          "playingPastMs": 625
+        },
+        {
+          "mode": "steady",
+          "from": 1.5,
+          "seekedMs": 117,
+          "playingPastMs": 617
+        }
+      ]
+    },
+    "requests": 68,
+    "ranged": 68,
+    "status206": 68,
+    "bytesSent": 372668898,
+    "errors": []
+  },
+  "pageErrors": []
+}

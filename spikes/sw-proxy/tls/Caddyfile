@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# HTTPS in front of the spike node, with Caddy's own local CA. Only for
+# services that refuse to work on http, such as the Vaultwarden web vault.
+{
+	local_certs
+	skip_install_trust
+	admin off
+}
+
+https://fileos.localhost:9443, https://lab.fam.localhost:9443, https://immich.fam.localhost:9443, https://jellyfin.fam.localhost:9443, https://vaultwarden.fam.localhost:9443, https://hass.fam.localhost:9443 {
+	tls internal
+	reverse_proxy host.docker.internal:8080 {
+		flush_interval -1
+	}
+}

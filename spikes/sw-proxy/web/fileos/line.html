@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  Topology B: the service origin is at the top, and this "fileos.app" page
+  is a hidden frame in it that holds the line.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>fileOS line</title>
+  </head>
+  <body>
+    <script type="module">
+      import { connect, listen, rawGet, stats } from "/line.js";
+      listen();
+      window.fileosLine = { stats, ready: connect(), rawGet };
+    </script>
+  </body>
+</html>

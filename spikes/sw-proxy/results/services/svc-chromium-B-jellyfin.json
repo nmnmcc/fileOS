@@ -1,0 +1,161 @@
+{
+  "browser": "chromium",
+  "version": "159.0.8154.6",
+  "topo": "B",
+  "jellyfin": {
+    "load": {
+      "ok": true,
+      "ms": 611
+    },
+    "login": {
+      "ok": true,
+      "ms": 164
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 5822,
+      "seekedMs": 1254,
+      "playingPastMs": 1952,
+      "mode": "static",
+      "requests": 2,
+      "ranged": 2,
+      "status206": 2,
+      "sample": [
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=43155456-"
+      ]
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 28079,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 242,
+            "playingPastMs": 784
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 239,
+            "playingPastMs": 789
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 236,
+            "playingPastMs": 779
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 239,
+            "playingPastMs": 785
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 234,
+            "playingPastMs": 780
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 234,
+            "playingPastMs": 782
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 237,
+            "playingPastMs": 788
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 235,
+            "playingPastMs": 779
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 145,
+            "playingPastMs": 685
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 143,
+            "playingPastMs": 692
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 146,
+            "playingPastMs": 691
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 144,
+            "playingPastMs": 687
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 149,
+            "playingPastMs": 691
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 150,
+            "playingPastMs": 698
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 150,
+            "playingPastMs": 694
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 147,
+            "playingPastMs": 689
+          }
+        ]
+      }
+    },
+    "node": {
+      "requests": 206,
+      "statuses": {
+        "200": 179,
+        "204": 8,
+        "206": 18,
+        "302": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 1,
+      "locationSample": ["web/"],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
+    },
+    "websocketErrors": 16,
+    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED' failed: Error during WebSocket handshake: Unexpected r",
+    "otherConsoleErrors": [
+      "A bad HTTP response code (404) was received when fetching the script."
+    ]
+  }
+}

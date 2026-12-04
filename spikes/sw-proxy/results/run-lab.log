@@ -1,0 +1,96 @@
+chromium A firstLoad 221 ms {"ms":217,"marks":{"topo":"A","swReadyMs":14.899999976158142,"wasControlled":false,"lineFrameMs":14.899999976158142,"portsGiven":1,"firstLoadMs":170.5999999642372,"loads":1},"peers":[{"channel_open_ms":5.037,"closed_ms":null,"connected_ms":3.363792,"offer_at_ms":3690,"peer":2,"session":"921199c2-7cb8-4da1-884a-ed34e75e87fb"}]}
+chromium A warmReload 150 ms {"ms":147,"marks":{"topo":"A","swReadyMs":0.19999998807907104,"wasControlled":true,"lineFrameMs":0.19999998807907104,"portsGiven":1,"firstLoadMs":129.79999995231628,"loads":1},"newLines":1,"peers":[{"channel_open_ms":2.307958,"closed_ms":null,"connected_ms":1.250167,"offer_at_ms":3853,"peer":3,"session":"921199c2-7cb8-4da1-884a-ed34e75e87fb"}]}
+chromium A innerNavigation 800 ms {"ms":53,"topUrl":"http://fileos.localhost:8080/shell.html?open=lab&path=%2F","newLines":0}
+chromium A latency 224 ms {"viaLine":{"p50":0.4,"p95":0.5},"direct":{"p50":0.3,"p95":0.4},"parallel50x20kMs":28.2}
+chromium A cookies 3 ms {"afterSetDocumentCookie":"__fileos_probe=1","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterClearDocumentCookie":"__fileos_probe=1","afterClearServerSees":"","ok":false}
+chromium A cookiesWithoutMirror 4 ms {"documentCookie":"__fileos_probe=1","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+chromium A redirectSseGzipForm 554 ms {"redirect":{"redirected":true,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+chromium A isolation 3 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+chromium A ownServiceWorker 508 ms {"registered":false,"error":"TypeError: Failed to register a ServiceWorker for scope ('http://lab.fam.localhost:8080/') with script ('http://lab.fam.localhost:8080/own-sw.js'): A bad HTTP r","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+chromium A videoRange 2988 ms {"duration":120,"seekMs":1257.699999988079,"timeAfter":91.460097,"readyState":4,"directSeekMs":147.9,"requests":2,"ranged":2,"status206":2,"bytesSent":8114176,"errors":[]}
+chromium A upload 2067 ms {"ok":true,"MiBps":50.2}
+chromium A download 13559 ms {"ok":true,"MiBps":37.7,"directMiBps":3501.4,"rssBeforeMiB":1092,"rssPeakMiB":1126,"rssAfterMiB":916}
+chromium A longStream 60002 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+chromium A storage 45 ms {"sameSessionAsFirstPartyFileos":true}
+chromium A framingHeaders 3212 ms {"/xfo":"empty: chrome-error://chromewebdata/","/csp-frame-ancestors":"empty: chrome-error://chromewebdata/"}
+chromium A coldStart 520 ms {"how":"CDP ServiceWorker.stopAllWorkers","restarted":true,"ok":true,"firstRequestMs":6.5,"askedForPort":1,"portWaitMs":0}
+chromium B firstLoad 184 ms {"ms":182,"marks":{"topo":"B","swReadyMs":9.699999988079071,"wasControlled":false,"lineFrameMs":20.69999998807907,"portsGiven":1,"firstLoadMs":169,"loads":1},"peers":[{"channel_open_ms":5.884666999999999,"closed_ms":null,"connected_ms":4.540958000000001,"offer_at_ms":88777,"peer":7,"session":"65d76e61-d144-44fc-8304-8065009f6562"}]}
+chromium B warmReload 191 ms {"ms":184,"marks":{"topo":"B","swReadyMs":0.40000003576278687,"wasControlled":true,"lineFrameMs":10.100000023841858,"portsGiven":1,"firstLoadMs":159.20000004768372,"loads":1},"newLines":1,"peers":[{"channel_open_ms":11.765666,"closed_ms":null,"connected_ms":5.788125,"offer_at_ms":88949,"peer":8,"session":"65d76e61-d144-44fc-8304-8065009f6562"}]}
+chromium B innerNavigation 885 ms {"ms":79,"topUrl":"http://lab.fam.localhost:8080/page2","newLines":0}
+chromium B latency 602 ms {"viaLine":{"p50":0.8,"p95":3.2},"direct":{"p50":0.7,"p95":4.3},"parallel50x20kMs":20.6}
+chromium B cookies 11 ms {"afterSetDocumentCookie":"ui=visible-from-lab","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab; js=from-script","afterClearDocumentCookie":"js=from-script","afterClearServerSees":"js=from-script","ok":true}
+chromium B cookiesWithoutMirror 20 ms {"documentCookie":"","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+chromium B redirectSseGzipForm 576 ms {"redirect":{"redirected":true,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+chromium B isolation 4 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+chromium B ownServiceWorker 507 ms {"registered":false,"error":"TypeError: Failed to register a ServiceWorker for scope ('http://lab.fam.localhost:8080/') with script ('http://lab.fam.localhost:8080/own-sw.js'): A bad HTTP r","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+chromium B videoRange 3089 ms {"duration":120,"seekMs":1319.800000011921,"timeAfter":91.460743,"readyState":4,"directSeekMs":183.1,"requests":2,"ranged":2,"status206":2,"bytesSent":8142848,"errors":[]}
+chromium B upload 2560 ms {"ok":true,"MiBps":40.5}
+chromium B download 15012 ms {"ok":true,"MiBps":36.3,"directMiBps":3248.9,"rssBeforeMiB":1080,"rssPeakMiB":1080,"rssAfterMiB":902}
+chromium B longStream 60005 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+chromium B storage 56 ms {"sameSessionAsFirstPartyFileos":false}
+chromium B framingHeaders 2190 ms {"/xfo":"Page 2","/csp-frame-ancestors":"Page 2"}
+chromium B coldStart 511 ms {"how":"CDP ServiceWorker.stopAllWorkers","restarted":true,"ok":true,"firstRequestMs":6.3,"askedForPort":1,"portWaitMs":0}
+firefox A firstLoad 186 ms {"ms":169,"marks":{"topo":"A","swReadyMs":48,"wasControlled":false,"lineFrameMs":48,"portsGiven":1,"firstLoadMs":84,"loads":1},"peers":[{"channel_open_ms":9.1395,"closed_ms":null,"connected_ms":5.195749999999999,"offer_at_ms":176068,"peer":10,"session":"84474a6a-245d-42fd-a95a-2d39b8626b99"}]}
+firefox A warmReload 162 ms {"ms":158,"marks":{"topo":"A","swReadyMs":1,"wasControlled":false,"lineFrameMs":1,"portsGiven":1,"firstLoadMs":31,"loads":1},"newLines":1,"peers":[{"channel_open_ms":3.93375,"closed_ms":null,"connected_ms":2.7091250000000002,"offer_at_ms":176291,"peer":11,"session":"84474a6a-245d-42fd-a95a-2d39b8626b99"}]}
+firefox A innerNavigation 827 ms {"ms":69,"topUrl":"http://fileos.localhost:8080/shell.html?open=lab&path=%2F","newLines":0}
+firefox A latency 489 ms {"viaLine":{"p50":1,"p95":2},"direct":{"p50":1,"p95":1},"parallel50x20kMs":44}
+firefox A cookies 10 ms {"afterSetDocumentCookie":"ui=visible-from-lab","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab; js=from-script","afterClearDocumentCookie":"js=from-script","afterClearServerSees":"js=from-script","ok":true}
+firefox A cookiesWithoutMirror 5 ms {"documentCookie":"ui=visible-from-lab","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+firefox A redirectSseGzipForm 583 ms {"redirect":{"redirected":true,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+firefox A isolation 5 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+firefox A ownServiceWorker 506 ms {"registered":false,"error":"TypeError: ServiceWorker script at http://lab.fam.localhost:8080/own-sw.js for scope http://lab.fam.localhost:8080/ encountered an error during installation.","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+firefox A videoRange 4820 ms {"duration":120,"seekMs":1198,"timeAfter":91.473204,"readyState":4,"directSeekMs":681,"requests":4,"ranged":4,"status206":4,"bytesSent":26346368,"errors":[]}
+firefox A upload 6856 ms {"ok":true,"MiBps":15}
+firefox A download 30820 ms {"ok":true,"MiBps":16.9,"directMiBps":929.4,"rssBeforeMiB":2074,"rssPeakMiB":2904,"rssAfterMiB":3103}
+firefox A longStream 60025 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+firefox A storage 116 ms {"sameSessionAsFirstPartyFileos":true}
+firefox A framingHeaders 12122 ms {"/xfo":"blocked: no answer in 5 s","/csp-frame-ancestors":"blocked: no answer in 5 s"}
+firefox A coldStart {"how":"idle timeout set to 1 s (firefoxUserPrefs, in its own browser), wait 8 s","restarted":true,"ok":true,"firstRequestMs":72,"askedForPort":1,"portWaitMs":5}
+firefox B firstLoad 291 ms {"ms":289,"marks":{"topo":"B","swReadyMs":47,"wasControlled":false,"lineFrameMs":62,"portsGiven":1,"firstLoadMs":87,"loads":1},"peers":[{"channel_open_ms":6.0445,"closed_ms":null,"connected_ms":2.4370410000000002,"offer_at_ms":303895,"peer":15,"session":"14ca3c7c-f67f-4974-825f-bed80d2fa4a0"}]}
+firefox B warmReload 99 ms {"ms":97,"marks":{"topo":"B","swReadyMs":0,"wasControlled":true,"lineFrameMs":13,"portsGiven":1,"firstLoadMs":26,"loads":1},"newLines":1,"peers":[{"channel_open_ms":3.3951670000000003,"closed_ms":null,"connected_ms":2.530709,"offer_at_ms":304083,"peer":16,"session":"14ca3c7c-f67f-4974-825f-bed80d2fa4a0"}]}
+firefox B innerNavigation 846 ms {"ms":92,"topUrl":"http://lab.fam.localhost:8080/page2","newLines":0}
+firefox B latency 477 ms {"viaLine":{"p50":1,"p95":2},"direct":{"p50":0,"p95":1},"parallel50x20kMs":42}
+firefox B cookies 9 ms {"afterSetDocumentCookie":"ui=visible-from-lab","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab; js=from-script","afterClearDocumentCookie":"js=from-script","afterClearServerSees":"js=from-script","ok":true}
+firefox B cookiesWithoutMirror 4 ms {"documentCookie":"ui=visible-from-lab","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+firefox B redirectSseGzipForm 600 ms {"redirect":{"redirected":true,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+firefox B isolation 6 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+firefox B ownServiceWorker 509 ms {"registered":false,"error":"TypeError: ServiceWorker script at http://lab.fam.localhost:8080/own-sw.js for scope http://lab.fam.localhost:8080/ encountered an error during installation.","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+firefox B videoRange 2991 ms {"duration":120,"seekMs":1147,"timeAfter":91.481386,"readyState":4,"directSeekMs":81,"requests":4,"ranged":4,"status206":4,"bytesSent":25076608,"errors":[]}
+firefox B upload 3043 ms {"ok":true,"MiBps":34.1}
+firefox B download 10856 ms {"ok":true,"MiBps":48.5,"directMiBps":2336.4,"rssBeforeMiB":2191,"rssPeakMiB":2917,"rssAfterMiB":2917}
+firefox B longStream 60011 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+firefox B storage 144 ms {"sameSessionAsFirstPartyFileos":false}
+firefox B framingHeaders 2203 ms {"/xfo":"Page 2","/csp-frame-ancestors":"Page 2"}
+firefox B coldStart {"how":"idle timeout set to 1 s (firefoxUserPrefs, in its own browser), wait 8 s","restarted":true,"ok":true,"firstRequestMs":51,"askedForPort":1,"portWaitMs":1}
+webkit A firstLoad 376 ms {"ms":373,"marks":{"topo":"A","swReadyMs":16,"wasControlled":false,"lineFrameMs":16,"portsGiven":1,"firstLoadMs":210,"loads":1},"peers":[{"channel_open_ms":63.486125,"closed_ms":null,"connected_ms":56.668209,"offer_at_ms":396675,"peer":20,"session":"848376f7-1c5c-46ff-afa7-aa035a2dcb9b"}]}
+webkit A warmReload 223 ms {"ms":220,"marks":{"topo":"A","swReadyMs":0,"wasControlled":true,"lineFrameMs":0,"portsGiven":1,"firstLoadMs":189,"loads":1},"newLines":1,"peers":[{"channel_open_ms":38.570416,"closed_ms":null,"connected_ms":37.058875,"offer_at_ms":396934,"peer":21,"session":"848376f7-1c5c-46ff-afa7-aa035a2dcb9b"}]}
+webkit A innerNavigation 868 ms {"ms":74,"topUrl":"http://fileos.localhost:8080/shell.html?open=lab&path=%2F","newLines":0}
+webkit A latency 529 ms {"viaLine":{"p50":1,"p95":1},"direct":{"p50":1,"p95":1},"parallel50x20kMs":29}
+webkit A cookies 6 ms {"afterSetDocumentCookie":"","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterClearDocumentCookie":"","afterClearServerSees":"","ok":false}
+webkit A cookiesWithoutMirror 4 ms {"documentCookie":"","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+webkit A redirectSseGzipForm 11560 ms {"redirect":{"redirected":false,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"failed: TimeoutError: frame.waitForSelector: Timeout 10000ms exceeded.","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+webkit A isolation 7 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+webkit A ownServiceWorker 510 ms {"registered":false,"error":"TypeError: Script http://lab.fam.localhost:8080/own-sw.js load failed","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+webkit A videoRange 3384 ms {"duration":120,"seekMs":1399,"timeAfter":91.50209662463274,"readyState":4,"directSeekMs":113,"requests":20,"ranged":20,"status206":20,"bytesSent":21889922,"errors":[]}
+webkit A upload 180360 ms {"failed":"Error: test timeout"}
+webkit A download 13416 ms {"ok":true,"MiBps":40,"directMiBps":2100.8,"rssBeforeMiB":1283,"rssPeakMiB":1391,"rssAfterMiB":1391}
+webkit A longStream 60005 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+webkit A storage 194 ms {"sameSessionAsFirstPartyFileos":true}
+webkit A framingHeaders 2197 ms {"/xfo":"empty: http://lab.fam.localhost:8080/xfo","/csp-frame-ancestors":"empty: http://lab.fam.localhost:8080/csp-frame-ancestors"}
+webkit A coldStart 70010 ms {"how":"no way to stop it: wait 70 s idle","restarted":false,"ok":true,"firstRequestMs":3,"askedForPort":0,"portWaitMs":0}
+webkit B firstLoad 239 ms {"ms":238,"marks":{"topo":"B","swReadyMs":10,"wasControlled":false,"lineFrameMs":56,"portsGiven":1,"firstLoadMs":206,"loads":1},"peers":[{"channel_open_ms":3.136834,"closed_ms":null,"connected_ms":2.063375,"offer_at_ms":740661,"peer":24,"session":"604e53da-0030-4a12-9bda-7d7cf6b30abb"}]}
+webkit B warmReload 159 ms {"ms":157,"marks":{"topo":"B","swReadyMs":0,"wasControlled":true,"lineFrameMs":10,"portsGiven":1,"firstLoadMs":150,"loads":1},"newLines":1,"peers":[{"channel_open_ms":2.71975,"closed_ms":null,"connected_ms":1.747125,"offer_at_ms":740828,"peer":25,"session":"604e53da-0030-4a12-9bda-7d7cf6b30abb"}]}
+webkit B innerNavigation 803 ms {"ms":72,"topUrl":"http://lab.fam.localhost:8080/page2","newLines":0}
+webkit B latency 441 ms {"viaLine":{"p50":1,"p95":1},"direct":{"p50":1,"p95":1},"parallel50x20kMs":28}
+webkit B cookies 13 ms {"afterSetDocumentCookie":"ui=visible-from-lab","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; js=from-script; ui=visible-from-lab","afterClearDocumentCookie":"js=from-script","afterClearServerSees":"js=from-script","ok":true}
+webkit B cookiesWithoutMirror 4 ms {"documentCookie":"ui=visible-from-lab","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
+webkit B redirectSseGzipForm 581 ms {"redirect":{"redirected":false,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+webkit B isolation 5 ms {"crossOrigin":"went to the network","forgedStatus":200,"forwardedCrossOrigin":false,"forgedWentTo":["lab"]}
+webkit B ownServiceWorker 509 ms {"registered":false,"error":"TypeError: Script http://lab.fam.localhost:8080/own-sw.js load failed","controller":"http://lab.fam.localhost:8080/__fileos/sw.js","whoami":true,"fetchOk":true,"refused":["lab/own-sw.js"]}
+webkit B videoRange 3373 ms {"duration":120,"seekMs":1402,"timeAfter":91.50298183332502,"readyState":4,"directSeekMs":118,"requests":21,"ranged":21,"status206":21,"bytesSent":21873538,"errors":[]}
+webkit B upload 3127 ms {"ok":true,"MiBps":33.1}
+webkit B download 10998 ms {"ok":true,"MiBps":47.4,"directMiBps":2659.6,"rssBeforeMiB":1331,"rssPeakMiB":1383,"rssAfterMiB":1338}
+webkit B longStream 60003 ms {"ok":true,"gotMiB":48,"seconds":60,"error":null}
+webkit B storage 156 ms {"sameSessionAsFirstPartyFileos":true}
+webkit B framingHeaders 3194 ms {"/xfo":"Page 2","/csp-frame-ancestors":"Page 2"}
+webkit B coldStart 70007 ms {"how":"no way to stop it: wait 70 s idle","restarted":false,"ok":true,"firstRequestMs":2,"askedForPort":0,"portWaitMs":0}

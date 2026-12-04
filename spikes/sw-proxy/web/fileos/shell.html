@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  Topology A: a "fileos.app" page at the top holds the line, and each
+  service is a frame of its own origin in it. Open with ?open=lab or
+  ?open=lab&path=/page2.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>fileOS shell (spike)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      iframe {
+        border: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import { connect, listen, rawGet, stats } from "/line.js";
+      listen();
+      window.fileosLine = { stats, ready: connect(), rawGet };
+      const q = new URLSearchParams(location.search);
+      const svc = q.get("open");
+      if (svc) {
+        const f = document.createElement("iframe");
+        f.id = "svc";
+        f.allow =
+          "fullscreen; autoplay; clipboard-read; clipboard-write; picture-in-picture";
+        f.src =
+          `${location.protocol}//${svc}.fam.localhost:${location.port}/__fileos/frame.html#` +
+          encodeURIComponent(q.get("path") || "/");
+        document.body.append(f);
+      }
+    </script>
+  </body>
+</html>
