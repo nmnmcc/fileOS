@@ -173,6 +173,14 @@ impl Browser {
         Self::with_candidate(rtc, addr, now)
     }
 
+    /// A browser at an address of the test's choice: such as many on the
+    /// ports of one address.
+    pub fn at(addr: SocketAddr, now: Instant) -> Self {
+        let mut rtc = Rtc::builder().build(now);
+        rtc.add_local_candidate(str0m::Candidate::host(addr, "udp").unwrap());
+        Self::with_candidate(rtc, addr, now)
+    }
+
     fn with_rtc(mut rtc: Rtc, n: u8, now: Instant) -> Self {
         let addr = addr(n);
         rtc.add_local_candidate(str0m::Candidate::host(addr, "udp").unwrap());
@@ -479,6 +487,12 @@ impl World {
         self.ends.len() - 1
     }
 
+    pub fn add_browser_at(&mut self, addr: SocketAddr) -> usize {
+        self.ends
+            .push(End::Browser(Box::new(Browser::at(addr, self.now))));
+        self.ends.len() - 1
+    }
+
     pub fn node(&mut self, i: usize) -> &mut Node {
         match &mut self.ends[i] {
             End::Node(n) => n,
@@ -747,9 +761,14 @@ pub fn check(ours: &str, password: &str) -> Vec<u8> {
 /// nominates the pair (USE-CANDIDATE), as the checks of a browser in
 /// WebRTC-direct do, so the node sends its answers there.
 pub fn check_from(ours: &str, theirs: &str, password: &str) -> Vec<u8> {
+    check_with_priority(ours, theirs, password, 100)
+}
+
+/// [`check_from`] with the ICE priority of the sender's candidate.
+pub fn check_with_priority(ours: &str, theirs: &str, password: &str, priority: u32) -> Vec<u8> {
     use str0m::ice::{StunMessage, TransId};
     let username = format!("{ours}:{theirs}");
-    let message = StunMessage::binding_request(&username, TransId::new(), true, 7, 100, true);
+    let message = StunMessage::binding_request(&username, TransId::new(), true, 7, priority, true);
     let mut buf = vec![0; 1500];
     let n = message
         .to_bytes(Some(password.as_bytes()), &mut buf, sha1_hmac)

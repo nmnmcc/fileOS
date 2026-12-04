@@ -88,6 +88,12 @@ pub struct ConnPolicy {
     /// shown a way back (see [`direct`](crate::direct)); it is refused only
     /// when all of them have (their DTLS cookie came back, or DTLS is up).
     pub max_direct: usize,
+    /// The most WebRTC-direct sessions of one address (an IPv4 address, or a
+    /// /56 of IPv6) that showed a way back and are not let in yet. When one
+    /// more shows a way back, the oldest of them goes (see
+    /// [`direct`](crate::direct)). Without it, one sender with a real
+    /// address could fill [`Self::max_direct`].
+    pub max_direct_per_source: usize,
     /// Bytes that may come on other channels than CONTROL before the line is
     /// let in. They are held and given after `admit`. A line that sends more
     /// is closed with `close::PROTOCOL`.
@@ -148,6 +154,7 @@ impl Default for ConnPolicy {
             max_lines: 512,
             max_unadmitted: 64,
             max_direct: 32,
+            max_direct_per_source: 4,
             held_before_admit: 256 * 1024,
             max_pending_signals: 64,
             priority: Arc::new(FixedChannelsFirst),

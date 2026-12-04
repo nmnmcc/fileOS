@@ -48,7 +48,7 @@
 //! is the DTLS server. Both make the four fixed channels, negotiated out of
 //! band.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Instant;
 
 use fileos_id::fingerprint::is_ufrag;
@@ -73,6 +73,24 @@ pub const MAX_UFRAG: usize = 64;
 /// The fingerprint str0m wants before DTLS. It is not checked: the node
 /// takes any browser certificate, and reads the real one after DTLS.
 const ANY_FINGERPRINT: &str = "sha-256 FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF";
+
+/// The group of addresses that one sender has: an IPv4 address, or the /56
+/// of an IPv6 address. A home or a server is given a /56 or a /64, so a
+/// sender gets no more groups by taking more addresses of its own network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Source(IpAddr);
+
+impl Source {
+    pub(crate) fn of(addr: SocketAddr) -> Self {
+        match addr.ip().to_canonical() {
+            IpAddr::V6(ip) => {
+                let bits = u128::from(ip) & !(u128::MAX >> 56);
+                Self(IpAddr::V6(Ipv6Addr::from(bits)))
+            }
+            v4 @ IpAddr::V4(_) => Self(v4),
+        }
+    }
+}
 
 /// If `bytes` is the first STUN check of a new WebRTC-direct session, the
 /// user names of the node and of the browser.

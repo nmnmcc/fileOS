@@ -78,6 +78,7 @@ pub enum Out {
         to_check: Vec<u8>,
     },
     /// The other end said hello with no proof, and the policy let it in.
+    /// What it sent on other channels before comes up right after this.
     Anonymous { link: Link },
     /// A message on a channel.
     Data {
@@ -124,10 +125,14 @@ pub enum Why {
     /// more. This is what happens when the other end started again on the
     /// same port and made a new line.
     Replaced { by: Link },
-    /// A WebRTC-direct session that had not shown a way back (its DTLS
-    /// cookie did not come back) gave its place to a newer one, at
-    /// [`ConnPolicy::max_direct`].
+    /// A WebRTC-direct session gave its place to a newer one: it had not
+    /// shown a way back (its DTLS cookie did not come back), at
+    /// [`ConnPolicy::max_direct`]; or it was the oldest of its address, at
+    /// [`ConnPolicy::max_direct_per_source`].
     Evicted,
+    /// DTLS of a WebRTC-direct session went to more than one address before
+    /// its cookie came back, so no one can say which address it is at.
+    Unclear,
 }
 
 /// Numbers about the lines, for tests and for the logs.
@@ -491,6 +496,36 @@ impl Conns {
         true
     }
 
+    /// The WebRTC-direct session `link` just showed a way back to its
+    /// address. When that address has more than
+    /// [`ConnPolicy::max_direct_per_source`] such sessions that are not let
+    /// in, the oldest of them goes: one sender with a real address cannot
+    /// fill [`ConnPolicy::max_direct`] with sessions that never say hello.
+    fn limit_source(&mut self, link: Link) {
+        let Some(source) = self.peers.get(&link).and_then(|p| p.source) else {
+            return;
+        };
+        let same: Vec<(Instant, Link)> = self
+            .peers
+            .values()
+            .filter(|p| {
+                matches!(p.setup, Setup::Direct)
+                    && p.is_open()
+                    && !p.gate.admitted()
+                    && p.source == Some(source)
+            })
+            .map(|p| (p.times.started, p.link))
+            .collect();
+        if same.len() <= self.policy.max_direct_per_source {
+            return;
+        }
+        let Some(&(_, victim)) = same.iter().min() else {
+            return;
+        };
+        self.stats.evicted += 1;
+        self.on_peer(victim, |peer, ctx| peer.fail(Why::Evicted, ctx));
+    }
+
     /// Starts a line to `node`. Gives the line and the offer to send to
     /// that node through signaling. The offer has the proof of this node's
     /// fingerprint, bound to the ICE user name of the offer.
@@ -850,9 +885,12 @@ impl Conns {
         if routed.is_none() && self.routes.values().filter(|l| **l == link).count() < MAX_ROUTES {
             self.routes.insert(route, link);
         }
-        self.on_peer(link, |peer, ctx| {
-            peer.receive(now, from, to, tcp, bytes, ctx);
+        let proved = self.on_peer(link, |peer, ctx| {
+            peer.receive(now, from, to, tcp, bytes, ctx)
         });
+        if proved == Some(true) {
+            self.limit_source(link);
+        }
         if let Some(old) = routed
             && old != link
             && by_credentials

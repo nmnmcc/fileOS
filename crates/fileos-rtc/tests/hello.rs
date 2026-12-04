@@ -222,6 +222,63 @@ fn an_anonymous_hello_is_refused_when_the_policy_says_so() {
     assert_eq!(w.node(node).hellos(), vec![(link, device.public())]);
 }
 
+/// On a rendezvous, a page may send right after its hello with no proof,
+/// and SCTP does not keep order between channels: what came first is held,
+/// and goes up when the anonymous hello is let in, before anything newer.
+#[test]
+fn what_came_before_an_anonymous_hello_goes_up_with_it() {
+    let (mut w, node, browser, link) = line(ConnPolicy::rendezvous());
+    assert!(w.browser(browser).send(TREE, b"before "));
+    w.browser(browser)
+        .rtc
+        .direct_api()
+        .create_data_channel(str0m::channel::ChannelConfig {
+            label: "exchange".into(),
+            ..Default::default()
+        });
+    w.run_for(Duration::from_millis(200));
+    let up = |w: &mut World| {
+        w.node(node)
+            .log
+            .iter()
+            .filter(|(_, o)| matches!(o, Out::Data { .. } | Out::Opened { .. }))
+            .count()
+    };
+    assert_eq!(up(&mut w), 0, "nothing goes up before a hello");
+    assert!(w.node(node).conns.stats().held_bytes > 0);
+
+    assert!(w.browser(browser).send_control(&Control::Hello(None)));
+    assert!(w.run_until(Duration::from_secs(2), |w| w.browser(browser).welcomed()));
+    assert_eq!(up(&mut w), 2, "the held message and the exchange");
+    assert_eq!(w.node(node).conns.stats().held_bytes, 0);
+    // They go up right after `Anonymous`, and before newer data.
+    let log: Vec<&Out> = w.node(node).log.iter().map(|(_, o)| o).collect();
+    let at = log
+        .iter()
+        .position(|o| matches!(o, Out::Anonymous { link: l } if *l == link))
+        .unwrap();
+    assert!(
+        log[at + 1..at + 3]
+            .iter()
+            .all(|o| matches!(o, Out::Data { .. } | Out::Opened { .. }))
+    );
+    assert!(w.browser(browser).send(TREE, b"after"));
+    w.run_for(Duration::from_millis(100));
+    assert_eq!(w.node(node).got(link, TREE), b"before after");
+
+    // A key hello later has nothing held to give, so no old data comes up
+    // out of order.
+    let device = key(7);
+    let hello = w.browser(browser).device_hello(&device);
+    assert!(w.browser(browser).send_control(&hello));
+    w.run_for(Duration::from_millis(100));
+    assert_eq!(w.node(node).hellos(), vec![(link, device.public())]);
+    assert!(w.node(node).conns.admit(link));
+    w.run_for(Duration::from_millis(100));
+    assert_eq!(up(&mut w), 3);
+    assert_eq!(w.node(node).got(link, TREE), b"before after");
+}
+
 #[test]
 fn a_session_hello_goes_up_with_the_bytes_to_check() {
     let (mut w, node, browser, link) = line(ConnPolicy::default());

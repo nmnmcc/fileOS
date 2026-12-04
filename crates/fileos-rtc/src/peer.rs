@@ -20,6 +20,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
 
 use crate::conns::{Link, Out, Random, Why};
+use crate::direct::Source;
 use crate::hello::{Gate, Held, Step};
 use crate::policy::{ConnPolicy, Times};
 
@@ -69,6 +70,28 @@ pub(crate) enum Shown {
     /// It sent back the DTLS cookie, which went only to its address: it gets
     /// the packets sent there, so its address is not a lie.
     WayBack,
+}
+
+/// Where DTLS of a WebRTC-direct session was sent before its cookie came
+/// back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DtlsTo {
+    #[default]
+    Nowhere,
+    One(Source),
+    /// To more than one address: the session moved, so no one can say
+    /// which address got the cookie.
+    Many,
+}
+
+impl DtlsTo {
+    fn add(&mut self, to: Source) {
+        *self = match *self {
+            Self::Nowhere => Self::One(to),
+            Self::One(one) if one == to => Self::One(one),
+            _ => Self::Many,
+        };
+    }
 }
 
 /// How the line was made.
@@ -125,6 +148,11 @@ pub(crate) struct Peer {
     blocked: BTreeMap<u16, usize>,
     /// What the other end has shown before DTLS is up (WebRTC-direct).
     pub shown: Shown,
+    /// Where DTLS went before the cookie came back (WebRTC-direct).
+    dtls_to: DtlsTo,
+    /// The address that the other end showed it is at: the one its DTLS
+    /// cookie went to (WebRTC-direct).
+    pub source: Option<Source>,
     next: Instant,
     state: State,
 }
@@ -164,6 +192,8 @@ impl Peer {
             gate: Gate::default(),
             blocked: BTreeMap::new(),
             shown: Shown::Nothing,
+            dtls_to: DtlsTo::Nowhere,
+            source: None,
             next: now,
             state: State::Open,
         }
@@ -281,37 +311,49 @@ impl Peer {
         tcp: bool,
         bytes: &[u8],
         ctx: &mut Ctx<'_>,
-    ) {
+    ) -> bool {
         if self.state == State::Gone {
-            return;
+            return false;
         }
         let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
-            return;
+            return false;
         };
         match self.guard(ctx, |rtc| rtc.handle_input(Input::Receive(now, r))) {
-            None => return,
+            None => return false,
             // A bad datagram (junk, or a DTLS record that does not check)
             // does not end a line: anyone can send one. Only a stack that
             // stopped does.
             Some(Err(e)) if !self.rtc.is_alive() => {
                 self.fail(Why::Stack(e.to_string()), ctx);
-                return;
+                return false;
             }
             Some(_) => {}
         }
         // Only what DTLS took counts, never the first byte of a packet:
         // anyone can send a byte from any address.
+        let mut proved = false;
         if matches!(self.setup, Setup::Direct) && self.shown < Shown::WayBack {
             let api = self.rtc.direct_api();
-            if api.dtls_cookie_returned() {
+            let (returned, hello) = (api.dtls_cookie_returned(), api.dtls_client_hello_read());
+            if returned {
+                // The cookie went only where DTLS was sent, so that is the
+                // address the other end is at; never `from`, which can be a
+                // lie.
+                let DtlsTo::One(source) = self.dtls_to else {
+                    self.fail(Why::Unclear, ctx);
+                    return false;
+                };
                 self.shown = Shown::WayBack;
-            } else if api.dtls_client_hello_read() {
+                self.source = Some(source);
+                proved = true;
+            } else if hello {
                 self.shown = Shown::Hello;
             }
         }
         self.drain(now, ctx);
         self.settle(now, ctx);
         self.wake_writers(ctx);
+        proved && self.is_open()
     }
 
     /// Says if a check of this end to `remote` got its response (see
@@ -440,12 +482,21 @@ impl Peer {
                     self.next = t;
                     return;
                 }
-                Some(Ok(Output::Transmit(t))) => ctx.out.push_back(Out::Transmit {
-                    from: t.source,
-                    to: t.destination,
-                    tcp: t.proto == Protocol::Tcp,
-                    bytes: t.contents.to_vec(),
-                }),
+                Some(Ok(Output::Transmit(t))) => {
+                    // A DTLS record (RFC 7983: a first byte of 20 to 63).
+                    if matches!(self.setup, Setup::Direct)
+                        && self.shown < Shown::WayBack
+                        && t.contents.first().is_some_and(|b| (20..=63).contains(b))
+                    {
+                        self.dtls_to.add(Source::of(t.destination));
+                    }
+                    ctx.out.push_back(Out::Transmit {
+                        from: t.source,
+                        to: t.destination,
+                        tcp: t.proto == Protocol::Tcp,
+                        bytes: t.contents.to_vec(),
+                    });
+                }
                 Some(Ok(Output::Event(e))) => self.on_event(now, e, ctx),
             }
         }
@@ -594,7 +645,12 @@ impl Peer {
                     proof,
                     to_check,
                 }),
-                Step::Anonymous => ctx.out.push_back(Out::Anonymous { link: self.link }),
+                Step::Anonymous(held) => {
+                    ctx.out.push_back(Out::Anonymous { link: self.link });
+                    for held in held {
+                        ctx.out.push_back(held_out(self.link, held));
+                    }
+                }
                 Step::Welcomed => {}
                 Step::Close { code, reason } => {
                     self.close(now, code, reason, ctx);
@@ -803,8 +859,9 @@ impl Peer {
         let _ = shield(|| rtc.disconnect());
     }
 
-    /// For the test of [`Conns::dangerously_panic_in_str0m`]: makes str0m
-    /// panic, with a second channel on the stream of CONTROL.
+    /// For the test of
+    /// [`Conns::dangerously_panic_in_str0m`](crate::Conns::dangerously_panic_in_str0m):
+    /// makes str0m panic, with a second channel on the stream of CONTROL.
     pub(crate) fn panic_in_str0m(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
         let config = fixed_config(CONTROL, "control");
         let _ = self.with_rtc(now, ctx, |rtc| rtc.direct_api().create_data_channel(config));

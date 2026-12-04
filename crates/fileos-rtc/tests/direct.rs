@@ -6,11 +6,11 @@
 mod common;
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use fileos_rtc::direct::UFRAG_PREFIX;
-use fileos_rtc::{ConnPolicy, Out};
+use fileos_rtc::{ConnPolicy, Conns, Out, Why};
 use fileos_wire::{Kind, TREE};
 
 #[test]
@@ -355,4 +355,210 @@ fn a_spoofed_direct_check_does_not_take_a_node_line() {
     w.run_for(Duration::from_millis(200));
     assert_eq!(w.node(a).got(la, TREE), b"still here");
     assert_eq!(w.node(b).got(lb, TREE), b"and here");
+}
+
+/// One sender at one real address does all that a browser does, many
+/// times: its sessions end DTLS (so their cookies came back) and then say no
+/// hello, so each stays for `hello`. Without a cap for each address, 40 of
+/// them fill `max_direct` and keep every browser out. With it, the sender
+/// keeps only `max_direct_per_source` sessions, and a browser at another
+/// address gets in.
+fn browser_after_one_address_fills_the_cap(policy: ConnPolicy) -> (bool, fileos_rtc::Stats) {
+    let mut w = World::new();
+    let node = w.add_node(1, identity(0), policy);
+    let node_addr = w.node(node).addr;
+    let fingerprint = w.node(node).conns.fingerprint();
+    for i in 0..40u16 {
+        let now = w.now;
+        let b = w.add_browser_at(SocketAddr::from(([10, 5, 0, 1], 1000 + i)));
+        w.browser(b).direct(
+            now,
+            node_addr,
+            fingerprint,
+            &format!("{UFRAG_PREFIX}{i:020}"),
+        );
+        w.run_for(Duration::from_millis(50));
+    }
+    w.run_for(Duration::from_millis(200));
+    let lines = w.node(node).connected().len();
+    let max_direct = w.node(node).conns.policy().max_direct;
+    assert!(
+        lines >= max_direct,
+        "the sender's sessions end DTLS: {lines}"
+    );
+    let browser = w.add_browser(2);
+    let device = key(7);
+    w.node(node).known.push(device.public());
+    w.browser(browser).device = Some(device);
+    let now = w.now;
+    w.browser(browser)
+        .direct(now, node_addr, fingerprint, &ufrag(2));
+    let welcomed = w.run_until(Duration::from_secs(3), |w| w.browser(browser).welcomed());
+    (welcomed, w.node(node).conns.stats())
+}
+
+#[test]
+fn one_address_cannot_keep_browsers_out_of_webrtc_direct() {
+    let policy = ConnPolicy::rendezvous();
+    let per_source = policy.max_direct_per_source;
+    let (welcomed, stats) = browser_after_one_address_fills_the_cap(policy);
+    println!("with the cap for each address: {welcomed}, {stats:?}");
+    assert!(welcomed, "the browser gets in");
+    assert_eq!(stats.refused, 0);
+    // At least all but `per_source` of the sender's sessions went. (Its
+    // ends do not know: they send their checks again, which make new
+    // sessions that show nothing, and those go at `max_direct`.)
+    assert!(stats.evicted >= 40 - per_source as u64, "{stats:?}");
+
+    // The same with no cap for each address: the browser is refused. This
+    // is the attack that the cap stops.
+    let policy = ConnPolicy {
+        max_direct_per_source: usize::MAX,
+        ..ConnPolicy::rendezvous()
+    };
+    let (welcomed, stats) = browser_after_one_address_fills_the_cap(policy);
+    println!("with no cap for each address: {welcomed}, {stats:?}");
+    assert!(!welcomed, "the browser is kept out");
+    assert!(stats.refused > 0);
+}
+
+/// A first check, a `ClientHello`, and the `ClientHello` again with the
+/// cookie that the node sent: the session showed a way back to `from`. It
+/// stops there.
+fn session_with_its_cookie_back(conns: &mut Conns, now: Instant, from: SocketAddr, n: u32) {
+    use std::sync::Arc;
+    let node_addr = addr(1);
+    let ours = format!("{UFRAG_PREFIX}{n:020}");
+    conns.datagram(now, from, node_addr, false, &check(&ours, &ours));
+    let cert = dimpl::certificate::generate_self_signed_certificate().unwrap();
+    let mut client = dimpl::Dtls::new_12(Arc::new(dimpl::Config::default()), cert, now);
+    client.set_active(true);
+    client.handle_timeout(now).unwrap();
+    let mut buf = vec![0; 2048];
+    let mut packets = |client: &mut dimpl::Dtls| {
+        let mut all = Vec::new();
+        loop {
+            match client.poll_output(&mut buf) {
+                dimpl::Output::Packet(p) => all.push(p.to_vec()),
+                dimpl::Output::Timeout(_) => return all,
+                _ => {}
+            }
+        }
+    };
+    for p in packets(&mut client) {
+        conns.datagram(now, from, node_addr, false, &p);
+    }
+    let mut cookie = Vec::new();
+    while let Some(out) = conns.poll() {
+        if let Out::Transmit { to, bytes, .. } = out
+            && to == from
+            && (20..=63).contains(&bytes[0])
+        {
+            cookie.push(bytes);
+        }
+    }
+    assert!(!cookie.is_empty(), "the node sent a cookie");
+    for c in cookie {
+        let _ = client.handle_packet(&c);
+    }
+    for p in packets(&mut client) {
+        conns.datagram(now, from, node_addr, false, &p);
+    }
+}
+
+/// The same attack, stopped after the cookie came back (no DTLS): one
+/// address keeps only `max_direct_per_source` sessions, so 100 of them do
+/// not fill `max_direct`. Sessions from other addresses are not touched.
+#[test]
+fn sessions_whose_cookie_came_back_are_capped_for_each_address() {
+    let policy = ConnPolicy::rendezvous();
+    let (per_source, max_direct) = (policy.max_direct_per_source, policy.max_direct);
+    let mut w = World::new();
+    let node = w.add_node(1, identity(0), policy);
+    let now = w.now;
+    let conns = &mut w.node(node).conns;
+    // Two other addresses first.
+    session_with_its_cookie_back(conns, now, SocketAddr::from(([10, 6, 0, 1], 1)), 0);
+    session_with_its_cookie_back(conns, now, SocketAddr::from(([10, 6, 0, 2], 1)), 1);
+    for i in 0..100u16 {
+        let from = SocketAddr::from(([10, 5, 0, 1], 1000 + i));
+        session_with_its_cookie_back(conns, now, from, 2 + u32::from(i));
+    }
+    let stats = conns.stats();
+    println!("{stats:?}");
+    assert_eq!(stats.direct_unadmitted, per_source + 2);
+    assert_eq!(stats.evicted, 100 - per_source as u64);
+    assert_eq!(stats.refused, 0);
+    assert!(stats.direct_unadmitted < max_direct);
+
+    // IPv6: one /56 is one address, however many of its /64s are used.
+    let v6 = |group: u16| SocketAddr::from(([0x2001, 0xdb8, 0, group, 0, 0, 0, 1], 1000));
+    let mut w = World::new();
+    let node = w.add_node(1, identity(0), ConnPolicy::rendezvous());
+    let conns = &mut w.node(node).conns;
+    for i in 0..20u16 {
+        session_with_its_cookie_back(conns, now, v6(0x1200 | i), u32::from(i));
+    }
+    assert_eq!(conns.stats().direct_unadmitted, per_source);
+    // Another /56 is another address.
+    session_with_its_cookie_back(conns, now, v6(0x1300), 20);
+    assert_eq!(conns.stats().direct_unadmitted, per_source + 1);
+}
+
+/// The cookie of a session went to two addresses (the session moved before
+/// it came back): the session could be made to count for an address that
+/// is not the sender's own, so it closes.
+#[test]
+fn a_session_whose_cookie_went_to_two_addresses_closes() {
+    use std::sync::Arc;
+    let mut w = World::new();
+    let node = w.add_node(1, identity(0), ConnPolicy::rendezvous());
+    let now = w.now;
+    let node_addr = w.node(node).addr;
+    let conns = &mut w.node(node).conns;
+    let (a, b) = (
+        SocketAddr::from(([10, 7, 0, 1], 1)),
+        SocketAddr::from(([10, 7, 0, 2], 1)),
+    );
+    let ours = format!("{UFRAG_PREFIX}{:020}", 1);
+    let cert = dimpl::certificate::generate_self_signed_certificate().unwrap();
+    let mut client = dimpl::Dtls::new_12(Arc::new(dimpl::Config::default()), cert, now);
+    client.set_active(true);
+    client.handle_timeout(now).unwrap();
+    let mut buf = vec![0; 2048];
+    let mut hello = Vec::new();
+    while let dimpl::Output::Packet(p) = client.poll_output(&mut buf) {
+        hello = p.to_vec();
+    }
+    // A check and a ClientHello from `a`, then the same from `b`.
+    let mut cookie = Vec::new();
+    for (k, from) in [a, b].into_iter().enumerate() {
+        let now = now + Duration::from_millis(k as u64 * 50);
+        conns.timeout(now);
+        let check = check_with_priority(&ours, "abcd", &ours, u32::MAX >> 1);
+        conns.datagram(now, from, node_addr, false, &check);
+        conns.datagram(now, from, node_addr, false, &hello);
+        while let Some(out) = conns.poll() {
+            if let Out::Transmit { bytes, .. } = out
+                && (20..=63).contains(&bytes[0])
+            {
+                cookie = bytes;
+            }
+        }
+    }
+    assert!(!cookie.is_empty(), "the node sent a cookie");
+    let _ = client.handle_packet(&cookie);
+    let mut again = Vec::new();
+    while let dimpl::Output::Packet(p) = client.poll_output(&mut buf) {
+        again = p.to_vec();
+    }
+    conns.datagram(now, b, node_addr, false, &again);
+    let mut why = None;
+    while let Some(out) = conns.poll() {
+        if let Out::Closed { why: w, .. } = out {
+            why = Some(w);
+        }
+    }
+    assert_eq!(why, Some(Why::Unclear));
+    assert_eq!(conns.stats().lines, 0);
 }

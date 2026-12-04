@@ -6,7 +6,9 @@
 //! is behind it: a node key, a device key, or a sign-in session (see
 //! `fileos-wire`). Until the hello of the other end is taken, nothing it
 //! sends on another channel goes up: it is held, up to a limit, and given
-//! after [`Conns::admit`](crate::Conns::admit).
+//! after [`Conns::admit`](crate::Conns::admit), or right after
+//! [`Out::Anonymous`](crate::Out::Anonymous) when the policy lets in a hello
+//! with no proof.
 //!
 //! 1. When channel 0 opens, this end sends `Control::Challenge`.
 //! 2. When a challenge comes, this end answers with its own node hello,
@@ -55,8 +57,9 @@ pub(crate) enum Step {
     Ask { kind: Kind, key: PublicKey },
     /// Ask the upper layer about a session hello.
     AskSession { proof: Proof, to_check: Vec<u8> },
-    /// A hello with no proof was let in by the policy.
-    Anonymous,
+    /// A hello with no proof was let in by the policy. Gives what was held,
+    /// to go up after it, as [`Gate::admit`] does.
+    Anonymous(Vec<Held>),
     /// The other end sent `Welcome`.
     Welcomed,
     /// Close the line with this code: this end decided it.
@@ -165,7 +168,10 @@ impl Gate {
                         ];
                         self.ours = Some(fresh);
                         if first {
-                            steps.push(Step::Anonymous);
+                            // What came before the hello goes up now, in
+                            // order, and not later with a key hello after
+                            // newer data.
+                            steps.push(Step::Anonymous(self.release()));
                         }
                         steps
                     }
@@ -209,10 +215,15 @@ impl Gate {
         self.asking = false;
         self.admitted = true;
         self.ours = Some(random);
-        self.held_bytes = 0;
         Some((
             vec![Control::Welcome, Control::Challenge(random)],
-            self.held.drain(..).collect(),
+            self.release(),
         ))
+    }
+
+    /// Gives back all that was held.
+    fn release(&mut self) -> Vec<Held> {
+        self.held_bytes = 0;
+        self.held.drain(..).collect()
     }
 }
