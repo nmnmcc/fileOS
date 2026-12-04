@@ -31,21 +31,28 @@ Date: 2026-12-04. Base: `main` at 2df90f8.
   block-buffer, crypto-common, cpufeatures, hashbrown and getrandom (deny
   passes because deny.toml skips them). str0m adds rand and rand_core (above)
   and getrandom 0.3.4 (through rand_core 0.9). Nothing else.
-- **Taking libp2p out pays for str0m with ring, but not for str0m with
-  RustCrypto.** In the quietest run (15 jobs): today 57 s, no libp2p 52 s,
-  no libp2p + str0m with ring 52 s, no libp2p + str0m with RustCrypto 64 s
-  (clean build, wall time). In CPU time, no libp2p saves about 60 s, str0m
-  with ring adds about 75 s and str0m with RustCrypto about 105 s. The
-  research said "removing libp2p should more than pay for this"; its
-  number was made with cargo's default profile, not the fileOS one (deps at
-  opt-level 1), which makes this stack about 2.5 times more work.
+- **Taking libp2p out about pays for str0m with ring, but not for str0m
+  with RustCrypto** (in CPU time; the wall times are too noisy, see section
+  4). Without libp2p the clean build uses 41 to 65 s less CPU (5 runs).
+  str0m then adds 31 to 108 s of CPU with ring and 66 to 133 s with
+  RustCrypto (each against "no libp2p" in the same run, 6 builds each). So
+  against today in the same run, "no libp2p + str0m with ring" used 7 to
+  47 s more CPU (5 runs; 4 of them under the 40 s noise level), and "no
+  libp2p + str0m with RustCrypto" 41 to 187 s more. The research said
+  "removing libp2p should more than pay for this"; its number was made with
+  cargo's default profile, not the fileOS one (deps at opt-level 1), which
+  makes this stack about 2.5 times more work.
 - **str0m is on the critical path, and RustCrypto makes that path longer.**
   dimpl with its `rust-crypto` feature must wait for x509-cert (and der,
-  der_derive, const-oid, p256, p384, crypto-bigint), so dimpl starts 17
-  to 21 s later than with ring, and str0m (the biggest crate of the stack,
-  20 to 30 s alone) 14 to 19 s later. With 4 jobs, str0m was the last crate
-  to finish in every str0m build (all 6 timing pages kept). Today nothing waits for fileos-rtc; at N6, when
-  fileos-node uses it, this is in the clean build time directly.
+  der_derive, const-oid, p256, p384, crypto-bigint). In all 10 pairs of
+  timing pages, dimpl started later with RustCrypto than with ring: 5 to
+  21 s later with 15 jobs, 17 to 76 s with 4 jobs. str0m (the biggest
+  crate of the stack, 20 to 30 s alone on a quiet machine) started later in
+  9 of the 10 pairs (4 to 19 s with 15 jobs, 18 to 97 s with 4 jobs); in
+  one pair of run 1 it started 0.8 s sooner. With 4 jobs, str0m was the
+  last crate to finish in every str0m build (all 6 timing pages kept).
+  Today nothing waits for fileos-rtc; at N6, when fileos-node uses it, this
+  is in the clean build time directly.
 - **A ring back end for dimpl works.** I wrote one (a port of dimpl's own
   aws-lc-rs provider to ring) and it does DTLS 1.2 and 1.3 with itself and
   with dimpl's RustCrypto provider, in both roles. It costs about 850 lines
@@ -54,11 +61,21 @@ Date: 2026-12-04. Base: `main` at 2df90f8.
   Its weak point: with ring, the DTLS key and certificate can not come from
   the node seed; the node must make them once and keep them.
 - **Recommendation for G1: DTLS with dimpl on a ring provider**, if the
-  browser tests of S1 pass with it; else dimpl's RustCrypto provider. It
-  keeps the rule "ring for TLS" for DTLS too, it saved 3 to 20 s of a
-  clean build on this machine in the paired runs (12 s in the quiet one;
-  likely more on slower machines), and it adds no crypto
-  crate family. The price is about 850 lines we keep (most of it a near copy
+  browser tests of S1 pass with it; else dimpl's RustCrypto provider. The
+  main reasons are not build time: it keeps the rule "ring for TLS" for
+  DTLS too, and it adds no crypto crate family. On build time ring is a
+  little ahead, but that rests on how the build is made, not on the
+  clean-build wall times. With RustCrypto the build has 30 or 31 more units
+  (25 to 47 s of single-core time, in every pair) and none fewer, and dimpl
+  waits for x509-cert, so it starts later on the critical path (5 to 21 s
+  with 15 jobs, in every pair). The paired wall times do NOT show a gap seen
+  in every run. Runs 1 to 4 (load 22 to 30) were too noisy: in run 1 ring
+  was much slower (235 s against 105 s without libp2p, 155 s against
+  104 s with it; str0m alone, the same crate in both builds, took 151 s
+  against 31 s), and in runs 3 and 4 ring was 149 s and 88 s faster. Only
+  the quieter runs 5, 6 and 8 (load 7 to 16, 5 pairs) agree with each
+  other: ring 3 to 20 s faster. How much this is on a slower machine is an
+  owner check. The price is about 850 lines we keep (most of it a near copy
   of dimpl's aws-lc-rs provider, checked by dimpl's own test vectors when a
   config is built) and a DTLS certificate the node keeps on disk. Offer the
   provider to dimpl upstream, so that it can be a dimpl feature later.
@@ -97,6 +114,9 @@ Everything is in this folder:
   `crates/fileos-core/src/lib.rs`), and also writes down CPU time (user +
   system of cargo and rustc) and the load average.
 - `variants/units.py`: compares the build units of two cargo timing pages.
+- `variants/pairs.py`: for the RustCrypto and the ring build of one run,
+  when dimpl and str0m start, when the build ends, and the units only one
+  of the two has (`data/pairs.txt`).
 
 Commands (from the worktree root, `CARGO_TARGET_DIR=$PWD/target`):
 
@@ -111,6 +131,7 @@ cargo deny check bans licenses sources
 # Build times:
 python3 spikes/budget/variants/measure.py OUT today rc ring nolibp2p nolibp2p-rc nolibp2p-ring
 python3 spikes/budget/variants/measure.py OUT --jobs 4 today nolibp2p nolibp2p-ring nolibp2p-rc
+python3 spikes/budget/variants/pairs.py LABEL OUT/nolibp2p-rc-j15.html OUT/nolibp2p-ring-j15.html
 python3 spikes/budget/variants/apply.py --reset
 ```
 
@@ -130,6 +151,10 @@ just before the first one). So:
   the same work takes more CPU seconds.
 - So only big differences, and differences seen in every run, are real.
   Small ones (under about 40 s of CPU or 30 s of wall time) are not.
+- The sum of all unit times of a build moves with the load too (run 8:
+  486 s for "no libp2p", 463 s and 513 s for "no libp2p + str0m with
+  RustCrypto"). What does not move is which units a build has: the units
+  only one back end brings are the same in every run.
 
 `--jobs 4` on this machine is NOT the 4-core reference machine: its cores
 are faster, and other builds were running. It only shows how the variants
@@ -243,6 +268,11 @@ All 15 jobs (what `budget` does on this machine):
 | no libp2p                     | 6   | 52.4  | 431         | 1.1  | 5.0  | 11   |
 | no libp2p + str0m, RustCrypto | 6   | 64.1  | 538         | 1.1  | 4.0  | 11   |
 | no libp2p + str0m, ring       | 6   | 52.0  | 505         | 1.1  | 5.0  | 10   |
+| no libp2p                     | 8   | 63.1  | 446         | 1.2  | 8.1  | 10   |
+| no libp2p + str0m, ring       | 8   | 48.4  | 477         | 1.1  | 6.0  | 9    |
+| no libp2p + str0m, RustCrypto | 8   | 51.7  | 512         | 1.1  | 2.9  | 8    |
+| no libp2p + str0m, RustCrypto | 8   | 59.1  | 523         | 1.1  | 4.1  | 8    |
+| no libp2p + str0m, ring       | 8   | 52.7  | 486         | 1.0  | 5.0  | 10   |
 
 4 jobs (`--jobs 4`):
 
@@ -262,54 +292,105 @@ All 15 jobs (what `budget` does on this machine):
 | today                         | 7   | 100.9 | 381         | 1.2  | 5.4  | 11   |
 | no libp2p                     | 7   | 87.4  | 340         | 1.1  | 5.5  | 10   |
 
-Runs 6 and 7 were the quietest (load 4 to 11), and run 5 put the two back
-ends one after the other, twice, so they are the best for comparing.
+Runs 5 to 8 were the quietest (load 4 to 16). Runs 5 and 8 put the two
+back ends one after the other, twice. Run 8 was made after review, to have
+one more quiet pair with 15 jobs.
 
 What the numbers say, with the noise in mind:
 
 - Every build is inside the budget: clean ≤ 313 s (budget 360), leaf
-  ≤ 3.0 s (budget 5), core ≤ 9.2 s (budget 20). The leaf and core
+  ≤ 3.0 s (budget 5), core ≤ 10.4 s (budget 20). The leaf and core
   rebuilds do not change with str0m. In the stub, fileos-rtc does not
   depend on fileos-core, so a core rebuild does not touch it. The real
   fileos-rtc will depend on fileos-core and fileos-id, and then a core
   rebuild also rebuilds it. Its own code is small (the stub's took 0.6 s),
   so this should stay far under 20 s.
-- Without libp2p the clean build takes about 40 to 60 s less CPU in every
-  pair of runs (614 → 553, 560 → 495, 537 → 487, 489 → 431, 381 → 340),
-  and 5 to 14 s less wall time in the quiet runs (57 → 52 with 15 jobs,
-  101 → 87 with 4 jobs).
-- str0m with RustCrypto adds about 100 s of CPU on top of that (553 → 655,
-  495 → 601, 431 → 538), so "no libp2p + str0m with RustCrypto" is about 40
-  to 50 s of CPU MORE than today, and its wall time is more too (57 → 64 with
-  15 jobs; with 4 jobs about 101 → 124 to 142).
-- str0m with ring adds about 75 s of CPU (431 → 505 in the quiet run), and
-  its wall time is about today's (52 s against 57 s with 15 jobs; 121 to
-  122 s with 4 jobs against 101 s today).
-- ring against RustCrypto, the runs made for this (run 5 one after the
-  other, run 6 quiet): RustCrypto took 12 s more wall time with 15 jobs, and
-  3 s and 20 s more with 4 jobs; 13 to 71 s more CPU. In the build units,
-  the RustCrypto-only crates took 36 to 47 s of single-core time
-  (`units.py`, runs 1, 2 and 6); the ring back end needs only one crate that
-  fileOS does not build already, `aes` (0.5 s).
-- Why the wall time moves more than the CPU time would say: the critical
-  path. With RustCrypto, dimpl waits for x509-cert (its `rust-crypto`
-  feature turns on dimpl's `_crypto-common`, which needs x509-cert, der,
-  spki and pkcs8). From the timing pages (`variants/units.py` data, the time
-  in seconds from the start of the build):
+- Without libp2p the clean build takes 41 to 65 s less CPU in every pair
+  of runs (614 → 553, 560 → 495, 537 → 487, 489 → 431, 381 → 340), and
+  5 to 14 s less wall time in the quiet runs (57 → 52 with 15 jobs, 101 →
+  87 with 4 jobs).
+- str0m with RustCrypto adds 66 to 133 s of CPU on top of "no libp2p" in
+  the same run (553 → 655, 495 → 601, 487 → 620, 431 → 538, 446 → 512 and
+  523). Against today in the same run, "no libp2p + str0m with
+  RustCrypto" used 41 to 187 s MORE CPU (runs 1, 2, 3, 4, 6), and more
+  wall time in each of those runs (5 to 168 s).
+- str0m with ring adds 31 to 108 s of CPU on top of "no libp2p" in the
+  same run (553 → 661, 495 → 570, 487 → 553, 431 → 505, 446 → 477 and
+  486). Against today in the same run, "no libp2p + str0m with ring" used 7
+  to 47 s more CPU (runs 1, 2, 3, 4, 6; only run 1 over the 40 s noise
+  level). Its wall time against today goes both ways: 5 s less in run 6,
+  1 to 3 s less in runs 2 and 4, 18 s more in run 3 and 136 s more in run 1.
+- ring against RustCrypto, pair by pair (the two builds of one run, with
+  the same jobs; "gap" is ring minus RustCrypto, so less than 0 means ring
+  was faster):
 
-  | Run, jobs  | Back end   | dimpl starts | waits for | str0m ends | build ends |
-  | ---------- | ---------- | ------------ | --------- | ---------- | ---------- |
-  | 6, 15 jobs | RustCrypto | 36.3         | x509-cert | 61.2       | 64.0       |
-  | 6, 15 jobs | ring       | 17.9         | rand      | 45.8       | 51.9       |
-  | 2, 15 jobs | RustCrypto | 47.3         | x509-cert | 86.2       | 90.0       |
-  | 2, 15 jobs | ring       | 26.5         | rand      | 70.4       | 78.5       |
-  | 5, 4 jobs  | RustCrypto | 101.3        | nom       | 142.1      | 142.1      |
-  | 5, 4 jobs  | ring       | 84.0         | nom       | 122.4      | 122.4      |
+  | Run, jobs      | libp2p | load (rc / ring) | RustCrypto wall / CPU | ring wall / CPU | wall gap | CPU gap |
+  | -------------- | ------ | ---------------- | --------------------- | --------------- | -------- | ------- |
+  | 1, 15 jobs     | yes    | 29 / 28          | 104.4 / 694           | 155.3 / 680     | +50.9    | -14     |
+  | 1, 15 jobs     | no     | 24 / 27          | 104.5 / 655           | 235.0 / 661     | +130.5   | +6      |
+  | 2, 15 jobs     | yes    | 27 / 23          | 94.7 / 694            | 94.1 / 638      | -0.6     | -56     |
+  | 2, 15 jobs     | no     | 28 / 30          | 90.1 / 601            | 78.7 / 570      | -11.4    | -31     |
+  | 3, 4 jobs      | no     | 27 / 28          | 312.7 / 620           | 163.3 / 553     | -149.4   | -67     |
+  | 4, 4 jobs      | no     | 22 / 27          | 196.8 / 577           | 108.4 / 397     | -88.4    | -180    |
+  | 5 (1), 4 jobs  | no     | 7 / 16           | 124.2 / 438           | 121.2 / 425     | -3.0     | -13     |
+  | 5 (2), 4 jobs  | no     | 16 / 14          | 142.1 / 503           | 122.4 / 432     | -19.7    | -71     |
+  | 6, 15 jobs     | no     | 11 / 10          | 64.1 / 538            | 52.0 / 505      | -12.1    | -33     |
+  | 8 (1), 15 jobs | no     | 8 / 9            | 51.7 / 512            | 48.4 / 477      | -3.3     | -35     |
+  | 8 (2), 15 jobs | no     | 8 / 10           | 59.1 / 523            | 52.7 / 486      | -6.4     | -37     |
 
-  With 4 jobs str0m is the last unit of the whole build with either back
-  end, in all 6 such timing pages kept (runs 3, 4 and 5). Today fileos-rtc is a leaf, so only str0m itself is on the path; at
-  N6 fileos-node and the `fileos` program will wait for it, and every second
-  on this chain is a second of the clean build.
+  By the rule above ("only differences seen in every run are real"), the
+  clean-build wall time does NOT show that ring is faster. Runs 1 to 4
+  (load 22 to 30) were too noisy: the gaps go from 131 s against ring in
+  run 1 to 149 s for ring in run 3, far more than the back end could
+  explain. Run 1 went against ring in both pairs. There the cause was the
+  load, not ring: str0m, the same crate with the same features in both
+  builds, took 151 s in the ring build against 31 s in the RustCrypto
+  build (seen with `units.py` on the timing pages). Only the quieter runs
+  5, 6 and 8 (load 7 to 16, 5 pairs) agree with each other: ring 3 to 20 s
+  faster in wall time and 13 to 71 s less CPU. In CPU, ring used less in 10
+  of the 11 pairs, but only 4 of those gaps are over the 40 s noise level.
+  A reviewer's own run (15 jobs, load 3 to 10; not in `data/`) gave the
+  same picture: ring 49.2 s and 499 s of CPU, RustCrypto 57.0 s and 618 s.
+
+- What IS the same in every pair is how the build is made
+  (`variants/pairs.py`, `data/pairs.txt`, 10 pairs with timing pages; run
+  5 kept only the second pair's pages):
+  - The RustCrypto build has 30 or 31 units the ring build does not have
+    (p256, p384, x509-cert, der, crypto-bigint and the rest; 24.8 to 47.2 s
+    of single-core time, depending on the load), and the ring build has no
+    unit the RustCrypto build does not have. Against today, the ring back
+    end needs only one crate that fileOS does not build already, `aes`
+    (0.5 s); the RustCrypto build has it too, through aes-gcm.
+  - The critical path. With RustCrypto, dimpl waits for x509-cert (its
+    `rust-crypto` feature turns on dimpl's `_crypto-common`, which needs
+    x509-cert, der, spki and pkcs8). dimpl started later with RustCrypto in
+    all 10 pairs, and str0m, which needs dimpl, in 9 of them (seconds from
+    the start of the build; "later" is RustCrypto minus ring):
+
+    | Run, jobs          | dimpl later by | str0m later by | build ends later by |
+    | ------------------ | -------------- | -------------- | ------------------- |
+    | 1, 15 jobs, libp2p | 12.4           | -0.8           | -50.9               |
+    | 1, 15 jobs         | 20.5           | 4.5            | -130.5              |
+    | 2, 15 jobs, libp2p | 19.9           | 10.9           | 0.6                 |
+    | 2, 15 jobs         | 20.9           | 18.7           | 11.5                |
+    | 3, 4 jobs          | 57.9           | 96.6           | 149.3               |
+    | 4, 4 jobs          | 76.4           | 81.8           | 88.3                |
+    | 5 (2), 4 jobs      | 17.3           | 18.4           | 19.7                |
+    | 6, 15 jobs         | 18.4           | 14.0           | 12.1                |
+    | 8 (1), 15 jobs     | 9.3            | 6.5            | 3.3                 |
+    | 8 (2), 15 jobs     | 5.4            | 3.9            | 6.4                 |
+
+    With 15 jobs the delay of dimpl is 5 to 21 s. With 4 jobs str0m is the
+    last unit of the whole build with either back end, in all 6 such
+    timing pages kept (runs 3, 4 and 5), so there the delay goes straight
+    into the clean build. Today fileos-rtc is a leaf, so only str0m itself
+    is on the path; at N6 fileos-node and the `fileos` program will wait
+    for it, and every second on this chain is a second of the clean build.
+- So the build-time case for ring rests on these two points, which hold
+  in every pair, and on the quiet pairs, which agree with them. It does not
+  rest on the wall times of runs 1 to 4. The gain is small on this machine
+  (3 to 20 s); on a slower machine it may be more, but that is an owner
+  check (the end of this page).
 
 ## 5. Which crates str0m brings (build units)
 
@@ -318,24 +399,24 @@ str0m, RustCrypto": 60 new units, 100.2 s of single-core time in all
 (runs 1 and 2: 146 s and 129 s, with more load). Against "no libp2p + str0m,
 ring": 29 new units, 45.8 s. The biggest units (run 6):
 
-| Crate                      | s    | Why it is there                                          |
-| -------------------------- | ---- | -------------------------------------------------------- |
-| str0m 0.26.0               | 21.0 | ICE, DTLS glue, SCTP glue, SDP, and all the media code   |
-| dimpl 0.9.0                | 9.7  | DTLS 1.2 and 1.3 (5.4 s without its RustCrypto provider) |
-| sctp-proto 0.10.9          | 9.6  | SCTP                                                     |
-| x509-cert 0.3.1            | 6.8  | RustCrypto only: certificates                            |
-| crypto-bigint 0.7.11       | 5.4  | RustCrypto only (p256, p384)                             |
-| combine 4.6.9              | 4.7  | str0m's SDP parser                                       |
-| p384 0.14.0                | 4.4  | RustCrypto only                                          |
-| zerocopy 0.8.66 (+ build)  | 5.0  | ppv-lite86 ← rand_chacha 0.9 ← rand 0.9 (sctp-proto)     |
-| der_derive, der, const-oid | 10.5 | RustCrypto only (x509-cert)                              |
-| nom 8.0.0                  | 3.0  | dimpl (Cargo.lock had an unused nom 7; it becomes 8)     |
-| is 0.12.1                  | 2.5  | ICE agent and STUN codec                                 |
-| p256 0.14.0                | 2.0  | RustCrypto only                                          |
-| time 0.3 + deranged        | 2.7  | dimpl ("formatting")                                     |
-| rand_chacha 0.9 + rand 0.9 | 2.4  | sctp-proto 0.10                                          |
-| md-5 0.11, sha1 0.11, crc  | 0.6  | TURN key, STUN (sha1 only with RustCrypto)               |
-| the stub's own code        | 0.4  |                                                          |
+| Crate                      | s    | Why it is there                                                                                                      |
+| -------------------------- | ---- | -------------------------------------------------------------------------------------------------------------------- |
+| str0m 0.26.0               | 21.0 | ICE, DTLS glue, SCTP glue, SDP, and all the media code                                                               |
+| dimpl 0.9.0                | 9.7  | DTLS 1.2 and 1.3 (5.3 s in the ring build of run 6; over all pairs it moves too much to say the back end changes it) |
+| sctp-proto 0.10.9          | 9.6  | SCTP                                                                                                                 |
+| x509-cert 0.3.1            | 6.8  | RustCrypto only: certificates                                                                                        |
+| crypto-bigint 0.7.11       | 5.4  | RustCrypto only (p256, p384)                                                                                         |
+| combine 4.6.9              | 4.7  | str0m's SDP parser                                                                                                   |
+| p384 0.14.0                | 4.4  | RustCrypto only                                                                                                      |
+| zerocopy 0.8.66 (+ build)  | 5.0  | ppv-lite86 ← rand_chacha 0.9 ← rand 0.9 (sctp-proto)                                                                 |
+| der_derive, der, const-oid | 10.5 | RustCrypto only (x509-cert)                                                                                          |
+| nom 8.0.0                  | 3.0  | dimpl (Cargo.lock had an unused nom 7; it becomes 8)                                                                 |
+| is 0.12.1                  | 2.5  | ICE agent and STUN codec                                                                                             |
+| p256 0.14.0                | 2.0  | RustCrypto only                                                                                                      |
+| time 0.3 + deranged        | 2.7  | dimpl ("formatting")                                                                                                 |
+| rand_chacha 0.9 + rand 0.9 | 2.4  | sctp-proto 0.10                                                                                                      |
+| md-5 0.11, sha1 0.11, crc  | 0.6  | TURN key, STUN (sha1 only with RustCrypto)                                                                           |
+| the stub's own code        | 0.4  |                                                                                                                      |
 
 Taken out with libp2p (run 6): 71 units, 65.2 s of single-core time
 (hickory-proto 6.2, libp2p-relay 5.1, pin-project-internal 4.7,
@@ -393,8 +474,8 @@ What it costs and what is different:
 | Our code (lines, no blank, no comment, no tests) | about 340 (226 of them the SRTP file copied from str0m-rust-crypto)                                                                                                                                                                                  | about 850 (444 dimpl provider port, 251 str0m provider and SRTP, 159 certificate DER)                                                                                                                                   |
 | Code we must keep in step with dimpl             | none (dimpl's own provider)                                                                                                                                                                                                                          | the provider port, when dimpl's provider traits change                                                                                                                                                                  |
 | New crates in fileOS (native build)              | about 30: p256, p384, ecdsa, elliptic-curve, crypto-bigint, primefield, primeorder, ff, group, wnaf, rfc6979, sec1, der, der_derive, const-oid, spki, pkcs8, pem-rfc7468, base16ct, x509-cert, flagset, sha1, aes-gcm, ghash, polyval, ctr, ccm, ... | 1: `aes` (ring has no single AES block, needed for SRTP key steps, AES-CM and the DTLS 1.3 record number mask)                                                                                                          |
-| Single-core build time of those crates           | 36 to 47 s (in-workspace runs), 30 s (stub alone)                                                                                                                                                                                                    | 0.5 s                                                                                                                                                                                                                   |
-| Effect on the clean build (wall)                 | dimpl starts 17 to 21 s later, str0m 14 to 19 s later; 3 to 20 s more in the paired runs                                                                                                                                                             | none seen                                                                                                                                                                                                               |
+| Single-core build time of those crates           | 25 to 47 s (in-workspace runs, every pair; it moves with the load), 30 s (stub alone)                                                                                                                                                                | 0.5 s (`aes`; the RustCrypto build has it too)                                                                                                                                                                          |
+| Effect on the clean build (wall)                 | dimpl starts later than with ring in every pair (5 to 21 s with 15 jobs, 17 to 76 s with 4), str0m in 9 of 10 pairs                                                                                                                                  | no wait for x509-cert. Paired wall times: no gap seen in every run (run 1 went against ring by 51 and 131 s, runs 3 and 4 for ring by 149 and 88 s); in the 5 quieter pairs ring 3 to 20 s faster (section 4)           |
 | DTLS key and certificate from the node seed      | yes: HKDF → P-256 key, and RFC 6979 signatures, so the same seed gives the same bytes                                                                                                                                                                | NO: ring can not load a private key without its public key, can not compute the public key from given bytes, and its ECDSA signatures are random. The node must make the key once and keep the key and the certificate. |
 | Cipher suites                                    | dimpl's: AES-GCM, ChaCha20-Poly1305, and PSK AES-CCM-8                                                                                                                                                                                               | the same without PSK AES-CCM-8 (ring has no CCM; WebRTC does not use PSK)                                                                                                                                               |
 | Private key formats                              | PKCS#8, SEC1, PEM                                                                                                                                                                                                                                    | PKCS#8 only (fileOS always gives PKCS#8)                                                                                                                                                                                |
@@ -436,11 +517,17 @@ Things I learned on the way, which a ring provider must keep in mind:
    it. If they do not, or if the owner does not want to keep a crypto
    provider of our own, use dimpl's RustCrypto provider; it also fits the
    budget today.
-   - For ring: it is the rule fileOS has for TLS already, it adds no crypto
-     crate family (one small crate, `aes`), and it took 3 to 20 s off a
-     clean build on this machine in the paired runs (likely more on slower
-     machines, where the critical path counts more). Once fileos-node depends on fileos-rtc
-     (N6), that chain is in every clean build.
+   - For ring: it is the rule fileOS has for TLS already, and it adds no
+     crypto crate family (one small crate, `aes`). On build time it is a
+     little ahead, for reasons seen in every pair: the RustCrypto build has
+     30 or 31 more units (25 to 47 s of single-core time), and with
+     RustCrypto dimpl starts later on the critical path (5 to 21 s with 15
+     jobs). The paired clean-build wall times do not show a gap in every
+     run: runs 1 to 4 were too noisy (run 1 went against ring, runs 3 and 4
+     for it by much more than the back end can explain); the 5 quieter pairs
+     give ring 3 to 20 s. It may be more on slower machines, where the
+     critical path counts more; that is an owner check. Once fileos-node
+     depends on fileos-rtc (N6), that chain is in every clean build.
    - Against ring: about 850 lines of our own code to keep in step with
      dimpl, and the node must keep its DTLS key and certificate on disk
      (a few hundred bytes) to keep one fingerprint; it can not make them again
@@ -465,10 +552,13 @@ Things I learned on the way, which a ring provider must keep in mind:
 ## Raw data
 
 `data/` has the raw results: `run*.jsonl` (one line per variant and run,
-from `measure.py`), `tree-deny-*.txt` (the trees and deny result per
+from `measure.py`), `pairs.txt` (`pairs.py` on the RustCrypto and ring
+timing pages of each run), `tree-deny-*.txt` (the trees and deny result per
 variant) and `standalone.txt` (the stub and the research probe built
 alone). The cargo timing pages (about 300 KB each) are not kept; run
-`measure.py` again to get them.
+`measure.py` again to get them. Run 5 measured each back end twice, but
+`measure.py` names a timing page after its variant, so only the second
+pair's pages were left; `pairs.txt` has no line for its first pair.
 
 ## Deviations from the plan
 
@@ -490,9 +580,11 @@ alone). The cargo timing pages (about 300 KB each) are not kept; run
   a 15-core machine that other builds were using.
 - The plan's test "cargo deny check passes with no rand 0.9" fails on str0m
   0.26.0 (section 2). I did not add skips to make it pass.
-- The plan chose dimpl's RustCrypto provider at G1. The numbers point the
-  other way (ring), so I recommend ring, with S1's browser tests as the
-  condition. With ring, the DTLS certificate can not come from the node
+- The plan chose dimpl's RustCrypto provider at G1. I recommend ring, with
+  S1's browser tests as the condition. The main reasons are the "ring for
+  TLS" rule and no new crypto crate family; on build time ring is a little
+  ahead (the units and the critical path in every pair, the wall time only
+  in the quieter pairs; section 4). With ring, the DTLS certificate can not come from the node
   seed (plan I8 and N1 assume it can); the node keeps it on disk instead.
 
 ## Checks only the owner can do

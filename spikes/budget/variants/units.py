@@ -15,11 +15,17 @@ import sys
 from pathlib import Path
 
 
+def unit_data(path: str) -> list[dict]:
+    """The UNIT_DATA list of a cargo timing page."""
+    found = re.search(r"const UNIT_DATA = (\[.*?\]);\n", Path(path).read_text(), re.DOTALL)
+    if found is None:
+        raise SystemExit(f"{path}: no UNIT_DATA (not a cargo timing page?)")
+    return json.loads(found.group(1))
+
+
 def units(path: str) -> dict[tuple[str, str, str], float]:
-    text = Path(path).read_text()
-    data = json.loads(re.search(r"const UNIT_DATA = (\[.*?\]);\n", text, re.S).group(1))
     out: dict[tuple[str, str, str], float] = {}
-    for u in data:
+    for u in unit_data(path):
         key = (u["name"], u["version"], u["target"].strip() or "lib")
         out[key] = out.get(key, 0.0) + u["duration"]
     return out
