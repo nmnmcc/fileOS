@@ -115,17 +115,9 @@ App 只能看到它自己的视图，永远看不到你的文件真正在哪里�
 
 App 也可以向你申请东西，比如一个要显示的照片文件夹。`fileos app requests` 列出 App 的申请；`fileos app answer <id> /holiday` 给它，`fileos app refuse <id>` 拒绝。当一个 App 想把文件交给另一个 App（比如把一张照片交给聊天 App）时，用那个 App 回应：`fileos app answer <id> chat`。那个 App 只得到这一个文件。
 
-装在你一个节点上的 App 会在你所有节点上运行。你可以为每种事件指定由哪些节点来做：`fetch`（页面或请求）、`change`（它监听的文件）和 `schedule`（定时任务）。列表中第一个在线的节点来做；它做不了时，由下一个节点接手。
+装在你一个节点上的 App 会在你所有节点上运行。App 的页面或请求由收到它的节点处理。如果这个节点上没有运行这个 App，回应是 `404`：请求不会转给另一个节点。App 监听的文件的变更和它的定时任务，按固定顺序由你第一个在线的节点处理；这个节点做不了时，由下一个节点接手。这个顺序不由你设定。
 
-| 命令                                             | 作用                               |
-| ------------------------------------------------ | ---------------------------------- |
-| `fileos app nodes photos fetch <盒子>`           | 照片的请求交给家里的盒子           |
-| `fileos app nodes photos change <盒子> <笔记本>` | 盒子处理变更，它关机时由笔记本处理 |
-| `fileos app nodes photos change`                 | 查看列表                           |
-| `fileos app nodes photos change --default`       | 回到默认列表                       |
-| `fileos node always-on yes`                      | 这个节点常在线：默认时排在前面     |
-
-默认情况下，请求由收到它的节点处理，变更和定时任务先由常在线的节点处理。
+这一点将会改变：App 将在一个始终在线的节点上运行。见[自托管：权威、访问与账号](../dev/selfhost/)。
 
 fileOS 自带两个 App：
 

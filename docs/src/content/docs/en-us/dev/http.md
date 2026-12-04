@@ -130,9 +130,9 @@ http://photos.localhost:7341/a.jpg?size=small&URISigningPackage=eyJhbGciOiJFZERT
 - **Signed by a node key**, with `EdDSA` (Ed25519, RFC 8037). The `kid` in
   the header is the node key. `iss` is the person (the DID). Any node of the
   person checks a link that another node of the person signed: the key must
-  be the key of a node of the identity now. So a link works through the
-  local node when the request is sent on to another node, and the links of
-  a node that is taken away from the identity stop working.
+  be the key of a node of the identity now. So a link that one node signed
+  works on every other node of the person, and the links of a node that is
+  taken away from the identity stop working.
 - **Bound to the origin, the path and the query**: `cdniuc` is
   `hash:sha-256;…`, the hash of the URL with no package (in normal form:
   small letters in the scheme and host, no port 80, `%XX` in capitals).
@@ -242,19 +242,19 @@ for large files, and `application/problem+json` (RFC 9457) for errors.
 
 ## Where the browser and the kernel are
 
-| Where                                | The app is at                       | People configure |
-| ------------------------------------ | ----------------------------------- | ---------------- |
-| A device with a node (enhanced mode) | `<app>.localhost`                   | Nothing          |
-| Another device of yours with a node  | The same; the local node carries it | Nothing          |
-| A device with no node                | `<app>.<node>.<shared domain>`      | Nothing          |
-| Your own domain, if you want it      | `<app>.<your domain>`               | One DNS record   |
+| Where                                | The app is at                           | People configure |
+| ------------------------------------ | --------------------------------------- | ---------------- |
+| A device with a node (enhanced mode) | `<app>.localhost`                       | Nothing          |
+| Another device of yours with a node  | The same; the app runs on that node too | Nothing          |
+| A device with no node                | `<app>.<node>.<shared domain>`          | Nothing          |
+| Your own domain, if you want it      | `<app>.<your domain>`                   | One DNS record   |
 
 ### Enhanced mode: a node on the device
 
 The node gives the web interface itself, from files that are in the `fileos`
 program. The code comes from the program you put on your machine, not from
-a server each time. Apps on other nodes come through the local node over
-libp2p. The web page of the project only looks for a local node, and sends
+a server each time. The app runs on the local node too: the local node does
+not send requests on to other nodes. The web page of the project only looks for a local node, and sends
 people to it.
 
 ### A device with no node: the shared domain of the project

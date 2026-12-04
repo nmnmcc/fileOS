@@ -69,7 +69,7 @@ fileos node status
   - [x] manifest 中的定时任务：内核向 App 自己的处理函数发送请求
   - [x] App 以标准的 `wasi:filesystem` 使用自己的视图（可以用 `std::fs`）
   - [x] 监听选项：变化成批送达，带上内容，从 App 上次到达的位置继续
-  - [x] 在用户选择的节点上处理事件，带接替；把请求转给另一个节点
+  - [x] 变更和定时任务由这个人第一个在线的节点处理，带接替
 - [ ] **网络和密钥**
   - [x] libp2p：TCP、Noise、Yamux、mDNS、中继、打洞、AutoNAT
   - [x] 加密：跟着前缀的密钥、HPKE（RFC 9180）、收回访问时换新密钥、删除时销毁密钥

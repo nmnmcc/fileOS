@@ -29,32 +29,32 @@ description: 计划中的模型。文件有 ID，目录也是文件，每个节�
 
 ## 旧概念各自变成什么
 
-| 现在                                                       | 计划                                                   |
-| ---------------------------------------------------------- | ------------------------------------------------------ |
-| 空间（同步、所有者、密钥、检查点的单位）                   | **日志**。它属于一个目录，即它的顶层目录。人看不到它   |
-| crate `fileos-space`                                       | crate `fileos-dir`                                     |
-| 名字里带 `/`，如 `2026/cat.jpg`                            | 只有一段的名字 `cat.jpg`，放在一个目录里               |
-| 目录：只是名字的前缀                                       | 目录：类型为 `dir` 的文件；它的内容是子项的 ID         |
-| 没有内容的 `Change`（删除）                                | 从它所在的目录 `Unlink`；没有位置的文件进回收站        |
-| 改名到另一个目录（新名字）                                 | 同一个条目里的 `Unlink` + `Link`（移动），ID 不变      |
-| `Resource::Prefix(String)` 和 `Resource::File(Id)`         | `Resource::Node(Id)`：一个文件，或一个目录及其下的一切 |
-| `KeyRef::Root(epoch)` 和 `KeyRef::Prefix(epoch, String)`   | `KeyRef::Dir(epoch, Id)`；顶层目录的密钥就是纪元根密钥 |
-| `Wrapped.prefix`                                           | `Wrapped.dir`：用来包装它的那个目录的 ID               |
-| 从名字逐段派生的前缀密钥                                   | 每个目录一个随机密钥，用父目录的密钥包装               |
-| 主空间                                                     | 根目录：主日志的顶层目录                               |
-| 写着空间哈希的挂载文件 `.mounts/<at>`                      | 指向另一个日志的 `Link`                                |
-| 按最长挂载前缀的 `resolve()`                               | 从根目录按 ID 一段一段地走                             |
-| `settle_names`：`photos~1a2b3c4d`                          | 显示规则：`photos (Ming)`                              |
-| `.views/<app>/<name>` 文件                                 | App 的根目录，里面放链接                               |
-| `/granted/<12 位十六进制句柄>`                             | `/granted/<name>`，即目录自己的名字                    |
-| `.appdata/<id>`                                            | `/system/appdata/<id>`                                 |
-| `.requests/`、`.work/`、`.always-on/`、`.done/`、`.links/` | `/system/requests/`、`/system/work/` 等                |
-| 三份隐藏名字的列表（`list`、`kernel_name`、`app_file`）    | 一个判断：它是否在 `/system` 下？                      |
-| 节点加入身份时把文件复制到身份的主空间                     | 链接：旧根目录的条目链接到新根目录                     |
-| 权限 `space.checkpoint`                                    | `data.checkpoint`                                      |
-| `fileos space new`、`mount`、`grant`、`grants`、`take`     | `fileos fs mkdir`、`ln`、`share`、`shares`、`unshare`  |
-| `fileos space checkpoint`                                  | 自动进行，每 1000 个条目一次（和现在一样，是一项策略） |
-| 什么都不保存的 mkdir、什么都不做的 rmdir                   | `wasi:filesystem` 中真正的目录                         |
+| 现在                                                     | 计划                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------ |
+| 空间（同步、所有者、密钥、检查点的单位）                 | **日志**。它属于一个目录，即它的顶层目录。人看不到它   |
+| crate `fileos-space`                                     | crate `fileos-dir`                                     |
+| 名字里带 `/`，如 `2026/cat.jpg`                          | 只有一段的名字 `cat.jpg`，放在一个目录里               |
+| 目录：只是名字的前缀                                     | 目录：类型为 `dir` 的文件；它的内容是子项的 ID         |
+| 没有内容的 `Change`（删除）                              | 从它所在的目录 `Unlink`；没有位置的文件进回收站        |
+| 改名到另一个目录（新名字）                               | 同一个条目里的 `Unlink` + `Link`（移动），ID 不变      |
+| `Resource::Prefix(String)` 和 `Resource::File(Id)`       | `Resource::Node(Id)`：一个文件，或一个目录及其下的一切 |
+| `KeyRef::Root(epoch)` 和 `KeyRef::Prefix(epoch, String)` | `KeyRef::Dir(epoch, Id)`；顶层目录的密钥就是纪元根密钥 |
+| `Wrapped.prefix`                                         | `Wrapped.dir`：用来包装它的那个目录的 ID               |
+| 从名字逐段派生的前缀密钥                                 | 每个目录一个随机密钥，用父目录的密钥包装               |
+| 主空间                                                   | 根目录：主日志的顶层目录                               |
+| 写着空间哈希的挂载文件 `.mounts/<at>`                    | 指向另一个日志的 `Link`                                |
+| 按最长挂载前缀的 `resolve()`                             | 从根目录按 ID 一段一段地走                             |
+| `settle_names`：`photos~1a2b3c4d`                        | 显示规则：`photos (Ming)`                              |
+| `.views/<app>/<name>` 文件                               | App 的根目录，里面放链接                               |
+| `/granted/<12 位十六进制句柄>`                           | `/granted/<name>`，即目录自己的名字                    |
+| `.appdata/<id>`                                          | `/system/appdata/<id>`                                 |
+| `.requests/`、`.done/`、`.links/`                        | `/system/requests/`、`/system/done/` 等                |
+| 三份隐藏名字的列表（`list`、`kernel_name`、`app_file`）  | 一个判断：它是否在 `/system` 下？                      |
+| 节点加入身份时把文件复制到身份的主空间                   | 链接：旧根目录的条目链接到新根目录                     |
+| 权限 `space.checkpoint`                                  | `data.checkpoint`                                      |
+| `fileos space new`、`mount`、`grant`、`grants`、`take`   | `fileos fs mkdir`、`ln`、`share`、`shares`、`unshare`  |
+| `fileos space checkpoint`                                | 自动进行，每 1000 个条目一次（和现在一样，是一项策略） |
+| 什么都不保存的 mkdir、什么都不做的 rmdir                 | `wasi:filesystem` 中真正的目录                         |
 
 ## 文件与目录
 
@@ -509,8 +509,6 @@ Again {
 ├── identity/              身份目录，有自己的日志
 └── system/                内核数据
     ├── requests/
-    ├── work/
-    ├── always-on/
     ├── done/
     ├── links/
     ├── app-seed

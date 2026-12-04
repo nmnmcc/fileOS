@@ -68,10 +68,6 @@ and hole punching. There is no DHT: a node only talks to the nodes you
 connect it to, and only sends a space to the nodes that have a grant to keep
 it (`data.keep` or `files.read` on the whole space).
 
-When a node is always on, such as a VPS or a box at home, say so:
-`fileos node always-on yes`. Then, by default, it does the work of the apps
-of the person (changes to files and schedules) before the other nodes.
-
 ## Be a rendezvous node
 
 A rendezvous node keeps small, encrypted address records, so that people
