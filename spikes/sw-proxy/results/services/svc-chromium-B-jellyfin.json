@@ -153,7 +153,7 @@
       "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
     },
     "websocketErrors": 16,
-    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=7e33202660e44e08a2bd8c1948b9a7ec' failed: Error during WebSocket handshake: Unexpected r",
+    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED' failed: Error during WebSocket handshake: Unexpected r",
     "otherConsoleErrors": [
       "A bad HTTP response code (404) was received when fetching the script."
     ]

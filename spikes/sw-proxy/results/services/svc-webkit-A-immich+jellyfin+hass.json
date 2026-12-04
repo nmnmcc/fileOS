@@ -327,7 +327,7 @@
       "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
     },
     "websocketErrors": 13,
-    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=071bdc73847d43ed90263a2b28a984b9' failed: There was a bad response from the server.",
+    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED' failed: There was a bad response from the server.",
     "otherConsoleErrors": [
       "Failed to load resource: the server responded with a status of 404 (Not Found)",
       "The Notification permission may only be requested in a browsing context with the same security origin as the top level browsing context."

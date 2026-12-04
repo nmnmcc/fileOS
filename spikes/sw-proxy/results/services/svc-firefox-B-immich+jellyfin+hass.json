@@ -335,12 +335,12 @@
     "websocketErrors": 0,
     "otherConsoleErrors": [
       "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=3f71a09c0e1e471094504cbbeac8ce02.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
       "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/"
     ]
   },

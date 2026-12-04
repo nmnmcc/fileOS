@@ -335,11 +335,11 @@
     "websocketErrors": 0,
     "otherConsoleErrors": [
       "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=1ba5deb2ec97487085fa86c339132b45.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=1ba5deb2ec97487085fa86c339132b45.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=1ba5deb2ec97487085fa86c339132b45.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=1ba5deb2ec97487085fa86c339132b45.\" {fil",
-      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=1ba5deb2ec97487085fa86c339132b45.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at ws://jellyfin.fam.localhost:8080/socket?ApiKey=REMOVED.\" {fil",
       "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/",
       "[JavaScript Error: \"Failed to load ‘’. A ServiceWorker intercepted the request and encountered an unexpected error.\" {file: \"http://jellyfin.fam.localhost:8080/"
     ]
