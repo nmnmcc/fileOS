@@ -143,7 +143,14 @@ fileos.app 能完成几乎所有的工作，但网页有些事做不到。这些
 fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条连接都是 WebRTC：
 
 - 原因：fileos.app 是主入口，浏览器只会说 WebRTC。rust-libp2p 和 [litep2p](https://github.com/paritytech/litep2p) 都没有 libp2p 规范中的 WebRTC private-to-private（经中继交换信令，再打洞连到 NAT 后的节点），它们只支持对方能被直接访问的 WebRTC-direct。在 WebRTC 中，这却是最普通的用法。权威模型下也用不到 libp2p 的其他部分：没有 DHT，节点只和 fileOS 节点通信。
-- 节点一侧用 [str0m](https://github.com/algesten/str0m)：sans-IO 的 WebRTC，有 ICE、DTLS 和数据通道（SCTP），有纯 Rust 的加密后端，不需要 OpenSSL。整个网络层因此是 sans-IO 的，可以在 `fileos-sim` 中模拟 NAT、丢包和延迟。
+- 节点一侧是三个由我们自己维护的 fork，都放在仓库里：
+  - **ICE 和数据通道：** [str0m](https://github.com/algesten/str0m) 去掉媒体代码后只留数据通道的版本（约 5400 行，原来约 3.4 万行）。
+  - **SCTP：** Google WebRTC 团队的 Rust 版 [dcsctp](https://github.com/webrtc/dcsctp)，代替 str0m 原来用的 sctp-proto。它和浏览器里的 SCTP 是同一个设计，自带按优先级的调度。
+  - **DTLS：** [dimpl](https://github.com/algesten/dimpl)，用我们自己的 ring 后端，不用它的加密功能。
+
+  整个网络层因此是 sans-IO 的，可以在 `fileos-sim` 中模拟 NAT、丢包和延迟。我们不等上游修问题，修复只放在自己的 fork 里。
+
+- **拥塞控制是我们自己的策略。** 验证中，所有 SCTP 实现在 1% 丢包、30 ms 往返时都只有 0.3–0.5 MB/s，这是 Reno 拥塞控制的上限。浏览器下载的速度只取决于节点这一侧的发送方，所以节点用自己的发送策略：RACK-TLP 判断丢包、控制发包节奏、BBR 式的速率控制。它是可以替换的策略；默认在和一条 TCP 连接共享带宽时最多占约 70%，让下载优先。
 - 浏览器一侧用浏览器自己的 RTCPeerConnection。
 
 | 部分           | libp2p 的做法      | 现在的做法                                                                                           |
@@ -229,7 +236,7 @@ fileOS **不再使用 libp2p**。浏览器、手机和节点之间的每一条�
 
 下面是开工用的默认做法。负责人可以改；第 1、2 项要看验证的结果再最后定下。
 
-1. **DTLS：** TLS 仍然是 rustls 加 ring；WebRTC 中的 DTLS 用 str0m 的 dimpl。它用 RustCrypto，还是用 ring 做的后端，看验证 6 的编译时间再定。
+1. **DTLS：** TLS 仍然是 rustls 加 ring；WebRTC 中的 DTLS 是我们的 dimpl fork，用我们的 ring 后端。没有 aws-lc、OpenSSL 或 RustCrypto。先只用 DTLS 1.2，修好 1.3 的问题后再打开。DTLS 证书是节点第一次启动时随机生成的 P-256 密钥，存在节点状态里，指纹由节点密钥签名。
 2. **App 的 origin：** `<app>--<家庭>.<App 域名>`（见上）。网页代理的验证结果出来后最后定下。
 3. **名字：** 文件名用 Unicode NFC；在同一目录中，大小写折叠后相同的名字被拒绝，或者按策略改名。这样在 macOS、Windows 和 WebDAV 上都不会出错。
 4. **账号的凭据在日志中：** passkey、应用密码和设备都是日志中的记录，所以换权威时它们跟着走。刷新令牌只是缓存。新设备和受邀的人还没有设备密钥，所以由权威为他们写记录，而不是由设备自己签名。

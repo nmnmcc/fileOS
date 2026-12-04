@@ -283,10 +283,27 @@ nodes is WebRTC:
   WebRTC-direct, where the other end must be reachable straight. In WebRTC
   itself, this is the most normal use. With an authority, nothing else in
   libp2p is needed: there is no DHT, and nodes only talk to fileOS nodes.
-- Nodes use [str0m](https://github.com/algesten/str0m): WebRTC in sans-IO,
-  with ICE, DTLS and data channels (SCTP), and a crypto back end in pure
-  Rust with no OpenSSL. So all of the network code is sans-IO, and
-  `fileos-sim` can test NAT, lost packets and delay.
+- Nodes use three forks that we keep up ourselves, all in the repository:
+  - **ICE and data channels:** [str0m](https://github.com/algesten/str0m),
+    cut down to data channels only, with no media code (about 5,400
+    lines in place of about 34,000).
+  - **SCTP:** [dcsctp](https://github.com/webrtc/dcsctp), the Rust SCTP
+    of the Google WebRTC team, in the place of sctp-proto. It has the same
+    design as the SCTP in browsers, and sends by priority.
+  - **DTLS:** [dimpl](https://github.com/algesten/dimpl), with our own
+    back end on ring and none of its crypto features.
+
+  So all of the network code is sans-IO, and `fileos-sim` can test NAT,
+  lost packets and delay. We do not wait for others to fix problems; the
+  fixes are kept in our forks.
+
+- **Congestion control is our own policy.** In the tests, every SCTP
+  stack moved only 0.3 to 0.5 MB/s with 1% loss and 30 ms round trips,
+  which is the limit of Reno congestion control. How fast a browser
+  downloads depends only on the sender in the node, so the node uses its
+  own: RACK-TLP to find losses, pacing, and rate control like BBR. It is a
+  policy that can be changed. By default, when it shares a line with one
+  TCP flow, it takes up to about 70%, so downloads come first.
 - Browsers use their own RTCPeerConnection.
 
 | Part                  | With libp2p       | Now                                                                                                                                                                                     |
@@ -435,9 +452,12 @@ stolen disk.
 These are the defaults the work starts with. The owner may change them;
 items 1 and 2 are made final after the tests.
 
-1. **DTLS:** TLS is still rustls with ring. DTLS in WebRTC uses dimpl,
-   from str0m. Whether it uses RustCrypto or a back end on ring is decided
-   from the build times of test 6.
+1. **DTLS:** TLS is still rustls with ring. DTLS in WebRTC is our fork of
+   dimpl with our ring back end. There is no aws-lc, OpenSSL or
+   RustCrypto. Only DTLS 1.2 at first; 1.3 comes after its problems are
+   fixed. The DTLS certificate is a random P-256 key made the first time
+   the node starts and kept in the node state, and its fingerprint is
+   signed by the node key.
 2. **App origins:** `<app>--<family>.<app domain>` (see above). Made final
    after the test of the web proxy.
 3. **Names:** file names are in Unicode NFC. In one dir, a name that is the
