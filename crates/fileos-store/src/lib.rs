@@ -11,6 +11,9 @@
 //! home                    the ID of the home space of the node
 //! content/<hash>          content: chunks and lists of chunks, by their hash
 //! spaces/<id>.log         the snapshot and later entries of each space
+//! journal/<seq>.seg        the journal of the authority, in segments
+//! snap/<seq>.cbor          the index of a snapshot of the authority
+//! queue/                   the changes of this device that wait, and the refused list
 //! local/<name>.cbor        small files of node data, such as `origins`
 //! local/<app>.<name>.watch the position of a watch of an app
 //! local/cache/<app>/       the cache files of each app, on this node only
@@ -31,8 +34,14 @@ use fileos_core::{Bytes, Error, Hash, SecretKey, decode, encode};
 use fileos_dir::{Contents, Entry, Log, Snapshot};
 
 mod cache;
+mod journal;
+mod queue;
+mod snap;
 
 pub use cache::CacheStat;
+pub use journal::{Journal, JournalSettings, SyncPoint};
+pub use queue::{Queue, QueueLimits};
+pub use snap::{SnapInfo, SnapKeep};
 
 /// The data directory of one node.
 #[derive(Clone, Debug)]
@@ -671,6 +680,26 @@ fn write_replacement(path: &Path, data: &[u8]) -> io::Result<()> {
     sync_parent(path)
 }
 
+impl Store {
+    /// Opens the journal, `journal/`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::open`].
+    pub fn journal(&self, settings: JournalSettings) -> Result<Journal, Error> {
+        Journal::open(&self.dir.join("journal"), settings)
+    }
+
+    /// Opens the queue of this device, `queue/`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queue::open`].
+    pub fn queue(&self, limits: QueueLimits) -> Result<Queue, Error> {
+        Queue::open(&self.dir.join("queue"), limits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fileos_dir::{Act, Content, Effect, FileKind, Permission, Principal, Resource, Retention};
@@ -880,6 +909,44 @@ mod tests {
         let spaces = again.load_spaces().unwrap();
         assert_eq!(spaces[0].digest(), space.digest());
         assert!(spaces[0].base().is_some());
+
+        // The journal of the authority, a snapshot of its state, and the
+        // queue of a device.
+        let chain = crate::journal::tests::Chain::of(9);
+        let authority = crate::journal::tests::key(100);
+        let journal = again.journal(JournalSettings::default()).unwrap();
+        for record in &chain.records {
+            journal
+                .append_and_wait(record.pos.seq, &encode(record))
+                .unwrap();
+        }
+        drop(journal);
+        let (snapshot, pieces) = fileos_tree::snapshot::make(&chain.states[5], &authority).unwrap();
+        again
+            .put_snapshot(4, &encode(&snapshot), &pieces, SnapKeep::default(), &|_| {
+                false
+            })
+            .unwrap();
+        let queue = again.queue(QueueLimits::default()).unwrap();
+        queue.push(1, b"a change").unwrap();
+        drop(queue);
+
+        let again = Store::open(dir.path()).unwrap();
+        let snapshots = again.snapshots().unwrap();
+        assert_eq!(snapshots.len(), 1);
+        let snapshot: fileos_tree::Snapshot = decode(&snapshots[0].signed.0).unwrap();
+        let state = fileos_tree::snapshot::open(&snapshot, &authority.public(), &again).unwrap();
+        let journal = again.journal(JournalSettings::default()).unwrap();
+        let tail: Vec<fileos_tree::Record> = journal
+            .read_from(5)
+            .unwrap()
+            .iter()
+            .map(|(_, bytes)| decode(bytes).unwrap())
+            .collect();
+        let state = fileos_tree::replay(state, &tail).unwrap();
+        assert_eq!(state.digest(), chain.state().digest());
+        let queue = again.queue(QueueLimits::default()).unwrap();
+        assert_eq!(queue.changes().unwrap(), [(1, b"a change".to_vec())]);
     }
 
     #[test]
