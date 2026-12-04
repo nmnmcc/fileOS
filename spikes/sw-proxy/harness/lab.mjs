@@ -12,7 +12,6 @@
 // The node must run (see RESULTS.md). Results go to
 // out/lab-<browser>-<topo>[-<tests>].json.
 
-import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
 import { launchOptions } from "./launch.mjs";
@@ -33,24 +32,6 @@ async function nodeLog() {
 }
 async function clearLog() {
   await fetch(NODE + "/__node/log", { method: "DELETE" });
-}
-
-function browserRssMiB() {
-  let pids;
-  try {
-    pids = execFileSync("pgrep", ["-f", "ms-playwright"], { encoding: "utf8" })
-      .trim()
-      .split("\n");
-  } catch {
-    return 0;
-  }
-  const out = execFileSync("ps", ["-o", "rss=", "-p", pids.join(",")], {
-    encoding: "utf8",
-  });
-  const kb = out
-    .split("\n")
-    .reduce((s, l) => s + (parseInt(l.trim(), 10) || 0), 0);
-  return Math.round(kb / 1024);
 }
 
 function quantile(xs, q) {
@@ -199,12 +180,9 @@ const tests = {
   },
 
   async download(t) {
+    // Speed only. Memory is measured in memory.mjs, each way in a new
+    // browser, so that the two can be compared.
     const size = 500 * 1024 * 1024;
-    const before = browserRssMiB();
-    let peak = before;
-    const timer = setInterval(() => {
-      peak = Math.max(peak, browserRssMiB());
-    }, 250);
     const r = await t.app.evaluate(async (n) => {
       const a = performance.now();
       const res = await fetch("/bytes?n=" + n, { cache: "no-store" });
@@ -217,8 +195,6 @@ const tests = {
       }
       return { got, ms: performance.now() - a };
     }, size);
-    clearInterval(timer);
-    const after = browserRssMiB();
     // Direct, for a baseline.
     const p2 = await t.ctx.newPage();
     await p2.goto("http://127.0.0.1:9000/");
@@ -239,9 +215,6 @@ const tests = {
       ok: r.got === size,
       MiBps: +(size / 1048576 / (r.ms / 1000)).toFixed(1),
       directMiBps: +(size / 1048576 / (d.ms / 1000)).toFixed(1),
-      rssBeforeMiB: before,
-      rssPeakMiB: peak,
-      rssAfterMiB: after,
     };
   },
 

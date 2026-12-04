@@ -48,10 +48,14 @@ up. Where a number is from one run only, it says so.
   first video seek on a new line, made at once after the video starts,
   takes 1.1 to 4.2 s (in all engines); other seeks take 44 to 376 ms
   through the line against 53 to 183 ms straight, but 11 of 287 took 0.6 to
-  1.3 s (see "Video seek" below); Firefox's memory grows by up to about 1 GB during a 500 MiB
-  download; in B the "fileos.app" frame's storage is in a partition (it is
-  a frame of another site), so it does not see the keys of fileos.app
-  itself.
+  1.3 s (see "Video seek" below); in B the "fileos.app" frame's storage is
+  in a partition (it is a frame of another site), so it does not see the
+  keys of fileos.app itself.
+- **Memory:** during a 500 MiB download, Chromium and WebKit grew less
+  through the line than straight from the service. Firefox grew by 1.3 GB
+  or more in both ways; through the line it had 360 to 460 MiB more 10 s
+  after the end (see "Memory" below). Most of Firefox's growth is not the
+  line.
 
 ## What was built
 
@@ -70,7 +74,7 @@ node has its own `Cargo.toml` (with an empty `[workspace]`) and lockfile.
 | Service Worker                   | `web/service/sw.js`                   | Only a router. Other origins go to the network; `/__fileos/` goes to the static host; a top-level page load gets `frame.html`; the rest goes on the port as a stream with credit. Finds a port again after a cold start (`clients.matchAll` and a "need-port" message to the fileOS frames).                                                   |
 | Outside services                 | `docker-compose.yml`, `hass/`, `tls/` | Immich 3.4.2, Jellyfin 12.4.0, Vaultwarden 1.37.5 (web vault 2026.10.1), Home Assistant 2026.12.0, each with its fileOS origin as its public address. Caddy for HTTPS (only for Vaultwarden, see below).                                                                                                                                       |
 | Set-up                           | `setup/setup.py`                      | Accounts, Immich's public address and onboarding, a Jellyfin library, Home Assistant onboarding and its reverse proxy settings.                                                                                                                                                                                                                |
-| Measurements                     | `harness/*.mjs`                       | Playwright 1.65.1: `lab.mjs`, `services.mjs`, `throughput.mjs`, `seekprobe.mjs` (one video seek, the same way through the line and straight), `seek.mjs`, `run-all.sh`.                                                                                                                                                                        |
+| Measurements                     | `harness/*.mjs`                       | Playwright 1.65.1: `lab.mjs`, `services.mjs`, `throughput.mjs`, `seekprobe.mjs` (one video seek, the same way through the line and straight), `seek.mjs`, `memory.mjs` with `rss.mjs` (memory of the one browser under test), `run-all.sh`.                                                                                                    |
 
 Origins: "fileos.app" is `http://fileos.localhost:8080`; a service is
 `http://<svc>.fam.localhost:8080`, the design's `<app>.<family>.<app domain>`
@@ -135,7 +139,6 @@ after the WebKit fix described below).
 | Same, straight to the service (ms)                | 0.3 / 0.4           | 0.7 / 4.3         | 1 / 1           | 0 / 1             | 1 / 1                     | 1 / 1                 |
 | 50 GETs of 20 kB at once (ms)                     | 28                  | 21                | 44              | 42                | 29                        | 28                    |
 | 500 MiB download (MiB/s), straight                | 37.7 (3501)         | 36.3 (3249)       | 16.9 (929)      | 48.5 (2336)       | 40 (2101); rerun 35.2     | 47.4 (2660)           |
-| Browser memory during it: before, peak (MiB)      | 1092, 1126          | 1080, 1080        | 2074, 2904      | 2191, 2917        | 1283, 1391                | 1331, 1383            |
 | 100 MiB upload, hash checked (MiB/s)              | 50.2                | 40.5              | 15.0            | 34.1              | hangs; rerun 63.3         | 33.1                  |
 | Slow 48 MiB answer over 60 s                      | ok                  | ok                | ok              | ok                | ok                        | ok                    |
 | First video seek on a new line (ms, two runs)     | 3197, 4202          | 2181, 1160        | 1188, 1139      | 1139, 1127        | 1365, 2129                | 1116, 1123            |
@@ -186,12 +189,44 @@ Notes on the table:
   reach the node in A, because Chromium does not keep them in a frame of
   another site (`results/run-lab-chromium-A-cookies.log`, after the cookie
   fixes in `sw.js`). In B all of this just works.
-- **Memory.** Chromium's memory did not grow during the 500 MiB download.
-  WebKit's grew by about 50 to 110 MiB. Firefox's grew by about 700 to
-  830 MiB and did not go down after the download in some runs (in one
-  earlier run, by about 1 GB). The credit window keeps the worker and the
-  node to 1 MiB for each answer, so this is in Firefox, but the exact place
-  was not found.
+- **Memory** is not in this table. `run-lab.log` has memory numbers from
+  the download test, but they are wrong and not used: that sampler added
+  up every process on the machine with `ms-playwright` in its command
+  line, so other Playwright browsers running at the same time were
+  counted, and there was no straight download to compare with. See
+  "Memory" below for the numbers measured again.
+
+### Memory
+
+From `results/memory/` (`harness/memory.mjs`, topology B, three runs, load
+about 1.5 to 2.6). Each download is in a new browser: "line" is the lab
+service's page in fileOS's frame page, through the Service Worker and the
+line; "straight" is a page of the lab service on `127.0.0.1:9000`, with no
+Service Worker and no line. The page reads 500 MiB and keeps nothing. Only
+the browser under test is counted (`harness/rss.mjs`: the processes under
+the harness, and for WebKit its XPC processes; all samples were "clean",
+with no other Playwright WebKit running). RSS counts shared memory in each
+process, so only the growth is of use.
+
+| Growth from before the download (MiB) | Chromium                   | Firefox                            | WebKit                     |
+| ------------------------------------- | -------------------------- | ---------------------------------- | -------------------------- |
+| Line: peak                            | 185, 188, 187              | 1573, 1700, 1556                   | 90, 91, 95                 |
+| Line: 10 s after the end              | 185, 188, 187              | 1299, 1250, 1276                   | 64, 60, 64                 |
+| Straight: peak                        | 236, 217, 357              | 1303, 1306, 1376                   | 606, 551, 612              |
+| Straight: 10 s after the end          | 236, 217, 357              | 844, 893, 852                      | 605, 551, 611              |
+| Before the download (MiB)             | line 309-310, straight 267 | line 1045-1053, straight 1003-1005 | line 381-382, straight 347 |
+
+- Chromium and WebKit grew less through the line than straight. The
+  straight download is about 40 to 100 times faster (2212 to 4310 MiB/s
+  against 42 to 55 MiB/s), so the two are not the same work for the
+  browser, but nothing here says the line makes memory grow.
+- Firefox grows by 1.3 to 1.7 GB at the peak in both ways, so most of it
+  is Firefox itself, not the line. Through the line it had 180 to 390 MiB
+  more at the peak, and 360 to 460 MiB more 10 s after the end, in 3 of 3
+  runs (the runs paired by number).
+  The credit window keeps the worker and the node to 1 MiB for each
+  answer, so this is not data waiting on the line. Whether it is kept or
+  only not yet collected was not checked.
 
 ## Results: outside services
 
@@ -434,7 +469,7 @@ and measured with this same harness.
    str0m's SCTP), the slow first seek on a new line and the seeks of about
    1 s (try a stream for each request, unordered frames or a smaller window
    at the start; in steady use a seek is only about 0 to 90 ms slower than
-   straight), and Firefox memory.
+   straight).
 6. The static host must: give the frame page for every path, give only our
    Service Worker script (404 for any other request with `Service-Worker:
 script`), and refuse WebSocket upgrades with a 4xx.
@@ -445,7 +480,7 @@ script`), and refuse WebSocket upgrades with a 4xx.
   the home screen: everything in the lab table, above all (a) the worker
   cold start and finding the line again after the phone stops the worker
   in the background (Playwright's WebKit never stopped it), (b) memory
-  during a 500 MiB download, (c) a long video, (d) the sign-in of the line
+  during a 500 MiB download, through the line and straight, (c) a long video, (d) the sign-in of the line
   frame from its storage partition in real Safari (Playwright's WebKit did
   not partition it, real Safari does).
 - **Real Safari on a Mac** for the partition of the line frame and for the

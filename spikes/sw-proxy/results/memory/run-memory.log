@@ -1,0 +1,20 @@
+{ 1.60 1.54 1.76 }
+{"browser":"chromium","mode":"line","ok":true,"MiBps":55.1,"beforeMiB":310,"peakMiB":495,"afterMiB":495,"after10sMiB":495,"clean":true,"run":1}
+{"browser":"chromium","mode":"straight","ok":true,"MiBps":4205.2,"beforeMiB":267,"peakMiB":503,"afterMiB":503,"after10sMiB":503,"clean":true,"run":1}
+{"browser":"chromium","mode":"straight","ok":true,"MiBps":4291.8,"beforeMiB":267,"peakMiB":484,"afterMiB":484,"after10sMiB":484,"clean":true,"run":2}
+{"browser":"chromium","mode":"line","ok":true,"MiBps":50.8,"beforeMiB":309,"peakMiB":497,"afterMiB":496,"after10sMiB":497,"clean":true,"run":2}
+{"browser":"chromium","mode":"line","ok":true,"MiBps":41.5,"beforeMiB":309,"peakMiB":496,"afterMiB":496,"after10sMiB":496,"clean":true,"run":3}
+{"browser":"chromium","mode":"straight","ok":true,"MiBps":4310.3,"beforeMiB":267,"peakMiB":624,"afterMiB":624,"after10sMiB":624,"clean":true,"run":3}
+{"browser":"firefox","mode":"line","ok":true,"MiBps":49.6,"beforeMiB":1045,"peakMiB":2618,"afterMiB":2618,"after10sMiB":2344,"clean":true,"run":1}
+{"browser":"firefox","mode":"straight","ok":true,"MiBps":2252.3,"beforeMiB":1004,"peakMiB":2307,"afterMiB":2307,"after10sMiB":1848,"clean":true,"run":1}
+{"browser":"firefox","mode":"straight","ok":true,"MiBps":2242.2,"beforeMiB":1003,"peakMiB":2309,"afterMiB":2309,"after10sMiB":1896,"clean":true,"run":2}
+{"browser":"firefox","mode":"line","ok":true,"MiBps":45.7,"beforeMiB":1052,"peakMiB":2752,"afterMiB":2752,"after10sMiB":2302,"clean":true,"run":2}
+{"browser":"firefox","mode":"line","ok":true,"MiBps":50.1,"beforeMiB":1053,"peakMiB":2609,"afterMiB":2609,"after10sMiB":2329,"clean":true,"run":3}
+{"browser":"firefox","mode":"straight","ok":true,"MiBps":2212.4,"beforeMiB":1005,"peakMiB":2381,"afterMiB":2381,"after10sMiB":1857,"clean":true,"run":3}
+{"browser":"webkit","mode":"line","ok":true,"MiBps":48.3,"beforeMiB":381,"peakMiB":471,"afterMiB":446,"after10sMiB":445,"clean":true,"run":1}
+{"browser":"webkit","mode":"straight","ok":true,"MiBps":2688.2,"beforeMiB":347,"peakMiB":953,"afterMiB":953,"after10sMiB":952,"clean":true,"run":1}
+{"browser":"webkit","mode":"straight","ok":true,"MiBps":2673.8,"beforeMiB":347,"peakMiB":898,"afterMiB":898,"after10sMiB":898,"clean":true,"run":2}
+{"browser":"webkit","mode":"line","ok":true,"MiBps":48.2,"beforeMiB":382,"peakMiB":473,"afterMiB":443,"after10sMiB":442,"clean":true,"run":2}
+{"browser":"webkit","mode":"line","ok":true,"MiBps":48.3,"beforeMiB":382,"peakMiB":477,"afterMiB":447,"after10sMiB":446,"clean":true,"run":3}
+{"browser":"webkit","mode":"straight","ok":true,"MiBps":2659.6,"beforeMiB":347,"peakMiB":959,"afterMiB":959,"after10sMiB":958,"clean":true,"run":3}
+{ 2.58 2.42 2.10 }
