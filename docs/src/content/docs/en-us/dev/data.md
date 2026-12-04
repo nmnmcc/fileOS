@@ -231,15 +231,16 @@ reason why software is hard to run yourself. So this is a rule:
 **no kind of data grows without a limit by default.** Every kind of data has
 an owner, a time it is kept, and a plan for when space runs out.
 
-| Data                   | How it is kept bounded                                                                             |
-| ---------------------- | -------------------------------------------------------------------------------------------------- |
-| Content now            | Grows only with what people add                                                                    |
-| Old versions           | Retention policy, thinner with age                                                                 |
-| Logs, headers, deletes | Made smaller at checkpoints                                                                        |
-| Caches and indexes     | A budget; the least used go first; never backed up; can be made again                              |
-| Data kept for others   | A quota for each person; relay and mailbox data ends after a time                                  |
-| Address records        | In memory only; each ends after a day; at most 256 on a node                                       |
-| Rendezvous records     | In memory only; they end; limits on records, places, and on writes and records for each IP address |
+| Data                   | How it is kept bounded                                                                                                             |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Content now            | Grows only with what people add                                                                                                    |
+| Old versions           | Retention policy, thinner with age                                                                                                 |
+| Logs, headers, deletes | Made smaller at checkpoints                                                                                                        |
+| Caches and indexes     | A budget; the least used go first; never backed up; can be made again                                                              |
+| Data kept for others   | A quota for each person; relay and mailbox data ends after a time                                                                  |
+| Address records        | In memory only; each ends after a day; at most 256 on a node                                                                       |
+| Rendezvous records     | In memory only; they end; limits on records, places, and on writes and records for each IP address                                 |
+| The `make` of changes  | On the authority; only for changes that made an ID; kept for the last 16384 records, then a change signed again with it is refused |
 
 ### Retention: thinner with age
 

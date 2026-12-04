@@ -18,6 +18,10 @@ pub enum Refusal {
     BadSignature,
     /// The change is for another tree.
     WrongTree,
+    /// The change is too large: its body is over
+    /// [`CHANGE_MAX`](crate::entry::CHANGE_MAX), or it has more acts than
+    /// fit, or its checks of access need more work than one change may
+    /// take. Send it again in smaller parts.
     TooLarge,
     /// Dirs are nested too deep.
     TooDeep,

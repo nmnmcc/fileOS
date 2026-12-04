@@ -202,7 +202,10 @@ pub enum DeleteStale {
 /// What happens to a write to a file in the trash.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum WriteToTrashed {
-    /// The file comes back from the trash with the new version.
+    /// The file comes back from the trash with the new version. This is
+    /// only for a file that was put in the trash itself: a write to a file
+    /// in a dir that is in the trash is refused, because only a
+    /// [`Act::Restore`] brings back a dir.
     #[default]
     Restore,
     KeepInTrash,
@@ -415,6 +418,12 @@ pub enum AccountAct {
         account: Id,
         key: PublicKey,
         label: String,
+        /// A signature by `key` of [`AccountAct::device_proof`]: the one who
+        /// adds the device holds its key, so no one makes a key of another
+        /// (an app key, say) a device of their own. A change needs it. A
+        /// record of the authority may leave it out: `fileos-auth` checked
+        /// the new key in the pairing or the sign-in.
+        proof: Option<Signature>,
     },
     RemoveDevice {
         key: PublicKey,
@@ -441,6 +450,25 @@ pub enum AccountAct {
     RemoveAppPassword {
         id: Id,
     },
+}
+
+impl AccountAct {
+    /// What a new device key signs for [`AccountAct::AddDevice`]: the tree,
+    /// the account and the key.
+    pub fn device_proof(tree: Hash, account: Id, key: PublicKey) -> Vec<u8> {
+        encode(&("fileOS device", tree, account, key))
+    }
+
+    /// [`AccountAct::AddDevice`] for the device key `key`, with its proof.
+    pub fn add_device(tree: Hash, account: Id, key: &SecretKey, label: &str) -> Self {
+        let public = key.public();
+        Self::AddDevice {
+            account,
+            key: public,
+            label: label.to_string(),
+            proof: Some(key.sign(&Self::device_proof(tree, account, public))),
+        }
+    }
 }
 
 /// The most bytes in the body of one change.
@@ -571,15 +599,21 @@ pub fn good_name(name: &str) -> bool {
 
 /// The key that two names in one dir are compared by.
 ///
-/// It is the name in Unicode NFC, after case folding. Two names with the
-/// same key are the same name, so nothing goes wrong on macOS, Windows or
-/// `WebDAV`. This is the one place that does it.
+/// It is the name in Unicode NFC, after full case folding (the status C
+/// and F lines of `CaseFolding.txt`, with no Turkish rules). Two names with
+/// the same key are the same name, so nothing goes wrong on macOS, Windows
+/// or `WebDAV`. This is the one place that does it.
 ///
-/// # Panics
-///
-/// Always, for now: it is not built yet (package D1). It needs Unicode
-/// tables (NFC and case folding), which come with their own build cost.
+/// It is the canonical caseless match of Unicode (D145): the name is put in
+/// NFD first, so that a fold that changes a mark is the same in every form,
+/// then folded, then put in NFC. The tables are those of ICU4X
+/// (`icu_normalizer` and `icu_casemap`).
 pub fn name_key(name: &str) -> String {
-    let _ = name;
-    crate::not_built("name_key: NFC and case folding (D1)")
+    use icu_casemap::CaseMapper;
+    use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+    let nfd = DecomposingNormalizerBorrowed::new_nfd().normalize(name);
+    let folded = CaseMapper::new().fold_string(&nfd);
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&folded)
+        .into_owned()
 }

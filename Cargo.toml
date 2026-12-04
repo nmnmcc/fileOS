@@ -102,6 +102,15 @@ hpke = { version = "0.15.2", default-features = false, features = [
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = [
   "alloc",
 ] }
+# The name rule of fileos-tree: names in Unicode NFC, compared after full
+# case folding. icu_normalizer is already built (for idna); icu_casemap is
+# the case folding of the same ICU4X version and data.
+icu_normalizer = { version = "2.4.0", default-features = false, features = [
+  "compiled_data",
+] }
+icu_casemap = { version = "2.4.0", default-features = false, features = [
+  "compiled_data",
+] }
 
 # .app files: a zip with no compression (rawzip has no dependencies), a tar
 # (tar), and zstd in plain Rust, with no C (ruzstd).

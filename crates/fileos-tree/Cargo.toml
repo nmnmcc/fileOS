@@ -16,6 +16,8 @@ portable = true
 fileos-core.workspace = true
 fileos-content.workspace = true
 serde.workspace = true
+icu_normalizer.workspace = true
+icu_casemap.workspace = true
 
 [lints]
 workspace = true
