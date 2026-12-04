@@ -96,6 +96,9 @@ async fn someone_with_the_did_and_a_hint_finds_the_nodes() {
     // It may not be a DID at all; either way no node is found.
     assert!(finding.map_or(true, |f| f.nodes.is_empty()));
 
-    // A node with the default policy keeps no records from strangers.
-    assert_eq!(home.rendezvous_records(), 1);
+    // A node with the default policy keeps no records from strangers, only
+    // its own: for this period, and in the last 2 hours of a period also
+    // for the next one.
+    let own = home.rendezvous_records();
+    assert!((1..=2).contains(&own), "home keeps {own} records");
 }
