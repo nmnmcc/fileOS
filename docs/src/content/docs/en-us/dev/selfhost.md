@@ -199,10 +199,20 @@ So every problem is solved at one end, with the pages as they are:
 | Cookies                   | The back: an answer made by a Service Worker cannot set cookies, so the authority keeps the cookies of outside services for every browser session. Cookies that page scripts read are put in the browser by the Service Worker with the Cookie Store API |
 | WebSocket                 | The front, as a switch for each outside service: see "The WebSocket script" below                                                                                                                                                                        |
 
-- **The line lives in a page of fileos.app.** RTCPeerConnection cannot be
-  used in a Service Worker or a worker, so a page of fileos.app (or a
-  hidden iframe) keeps the WebRTC line, and the Service Worker uses it
-  through a `MessagePort`.
+- **The origin of each service keeps its own line.** The top page of a
+  service origin is a small page of fileOS, and the service's web page is
+  in an iframe of the same origin in it, with nothing changed. The small
+  page keeps the WebRTC line (RTCPeerConnection cannot be used in a
+  Service Worker or a worker), and the Service Worker uses it through a
+  `MessagePort`. It cannot go the other way, with the service in a frame
+  of fileos.app: in the test, Home Assistant and Vaultwarden do not let
+  another site put them in a frame, and Safari stops cookies in such
+  frames. And fileos.app cannot hide in the service's page: there its
+  storage is partitioned, so it does not have the keys of fileos.app.
+- **Sign-in:** the first time a service origin is opened, it goes to
+  fileos.app, signs in with a passkey there, and comes back with a grant
+  (OAuth, with PKCE and DPoP). The service origin gets its own device key,
+  kept in its own storage, and proves itself with it on the line.
 - **Notifications** work with Web Push, also on iOS 16.4 and later for
   pages added to the home screen.
 
@@ -214,8 +224,8 @@ script (about 9 KB) first in the `<head>` of every HTML page of that
 service, and puts the sha256 of the script in the `script-src` of the CSP
 header. This is the only change the switch makes to pages; nothing else is
 changed. The script puts an object that acts the same in the place of
-`WebSocket`, and sends the frames through a hidden iframe and a
-`MessagePort` onto the WebRTC line.
+`WebSocket`, and sends the frames through a `MessagePort` to the
+outer fileOS page, which puts them on the WebRTC line.
 
 It was tested in December 2026 in Chromium, WebKit and Firefox (on one
 machine, with a real WebSocket in the place of the WebRTC line):
@@ -232,18 +242,18 @@ machine, with a real WebSocket in the place of the WebRTC line):
   `frames[i]` or `contentDocument.defaultView`; windows from
   `window.open('')`; `blob:` and `data:` workers; SharedWorker; sandboxed
   iframes with no `allow-same-origin`.
-- **Take care:** a page can see the script (`isTrusted` is false, and
-  there is one more iframe). When the hidden iframe is moved or made
-  again, open lines close with 1006, and the app has to connect again as
+- **Take care:** a page can see the script (`isTrusted` is false). When the
+  channel to the outer page breaks, open lines close with 1006, and the app has to connect again as
   after a network break; lines in workers do not close then, so a
   heartbeat is needed. A hard reload skips the Service Worker and costs
   one more load of the start page.
 
 So it is enough for most outside services, but not for all. Services it
-does not work for use the fileOS client. Not tested yet: the real
-services (Immich, Home Assistant and others), and how the hidden iframe
-gets the WebRTC line of the fileos.app page (it is under another site, so
-its storage is partitioned). Both are part of the test of the web proxy.
+does not work for use the fileOS client. In the test of the web
+proxy, Home Assistant did not work with no WebSocket; Immich, Jellyfin and
+Vaultwarden worked, but with no live updates. The script still has to be
+tested again on the real services (in its test it used a hidden iframe;
+now it uses the outer page).
 
 ### The fileOS client: what only it can do
 

@@ -111,20 +111,21 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 | Cookie           | 后端：Service Worker 生成的回应不能设置 Cookie，所以权威为每个浏览器会话保存外部服务的 Cookie。页面脚本要读的 Cookie，由 Service Worker 用 Cookie Store API 放到浏览器中 |
 | WebSocket        | 前端，作为每个外部服务可选的开关：见下面的“WebSocket 小脚本”                                                                                                             |
 
-- **连接放在 fileos.app 的页面里。** RTCPeerConnection 不能在 Service Worker 或 Worker 中使用，所以由 fileos.app 的一个页面（或隐藏的 iframe）保持这条 WebRTC 连接，Service Worker 经 `MessagePort` 使用它。
+- **每个服务的 origin 自己持有连接。** 服务 origin 的顶层页面是 fileOS 自己的一个小页面，服务的网页在它里面一个同 origin 的 iframe 中，一字不改。这个小页面持有 WebRTC 连接（RTCPeerConnection 不能在 Service Worker 或 Worker 中使用），Service Worker 经 `MessagePort` 使用它。不能反过来把服务嵌进 fileos.app：验证中 Home Assistant 和 Vaultwarden 拒绝被别的站点嵌入，Safari 还挡掉这种 iframe 里的 Cookie。也不能把 fileos.app 藏进服务的页面：那样它的存储是分区的，拿不到 fileos.app 的密钥。
+- **登录：** 服务 origin 第一次打开时跳到 fileos.app，用 passkey 登录，再带着授权跳回来（OAuth，PKCE 加 DPoP）。服务 origin 得到自己的设备密钥，存在自己的存储里，用它在连接上证明自己。
 - **通知**用 Web Push：添加到主屏幕的网页在 iOS 16.4 以后也能收到。
 
 ### WebSocket 小脚本
 
-Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：Service Worker 在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这是这个开关唯一改动页面的地方，其他什么都不改。脚本把 `WebSocket` 换成一个同样行为的对象，经一个隐藏的 iframe 和 `MessagePort` 把帧送上 WebRTC 连接。
+Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：Service Worker 在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这是这个开关唯一改动页面的地方，其他什么都不改。脚本把 `WebSocket` 换成一个同样行为的对象，经 `MessagePort` 把帧交给外层的 fileOS 页面，送上 WebRTC 连接。
 
 2026 年 12 月在 Chromium、WebKit 和 Firefox 中验证过（本地，用真的 WebSocket 代替 WebRTC 连接）：
 
 - **能用：** 文本和二进制帧、关闭码、`bufferedAmount`、`instanceof`、socket.io、在 `<head>` 中一加载就拿走 `WebSocket` 的脚本、普通的和模块的 Worker、Worker 中的 Worker、CSP 的 nonce 和 `strict-dynamic`、Trusted Types、zone.js、流式的 HTML、开头有 BOM 或长注释的页面、COEP。速度是浏览器自己的 80% 到 90%，每条消息多 0.01 到 0.13 毫秒。
 - **不能用（浏览器自己的 WebSocket 会连到 App 域名，失败）：** `srcdoc` iframe；经 `frames[i]` 或 `contentDocument.defaultView` 拿到的 about:blank iframe；`window.open('')` 弹出的窗口；`blob:` 和 `data:` 的 Worker；SharedWorker；没有 `allow-same-origin` 的沙盒 iframe。
-- **要注意：** 页面能看出脚本的存在（`isTrusted` 为 false，多一个 iframe）。隐藏的 iframe 被移动或重建时，打开的连接以 1006 关闭，应用要像网络中断那样重连；Worker 中的连接这时不会关闭，要加心跳。硬刷新跳过 Service Worker，会多一次引导页的加载。
+- **要注意：** 页面能看出脚本的存在（`isTrusted` 为 false）。到外层页面的通道断开时，打开的连接以 1006 关闭，应用要像网络中断那样重连；Worker 中的连接这时不会关闭，要加心跳。硬刷新跳过 Service Worker，会多一次引导页的加载。
 
-所以它对多数外部服务够用，但不是对所有。不行的服务用 fileOS 客户端。还没有验证的：真正的 Immich、Home Assistant 等服务，以及隐藏的 iframe 怎样拿到 fileos.app 页面中的 WebRTC 连接（它在别的站点下，存储是分区的）。这两件事放在网页代理的验证里。
+所以它对多数外部服务够用，但不是对所有。不行的服务用 fileOS 客户端。网页代理的验证中，Home Assistant 没有 WebSocket 不能用，Immich、Jellyfin 和 Vaultwarden 能用，但没有实时更新。这个脚本还要在真正的服务上再验证一次（验证时它用的是一个隐藏的 iframe，现在改成外层页面）。
 
 ### fileOS 客户端：只有它能做的
 
