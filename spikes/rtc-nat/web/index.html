@@ -1,0 +1,279 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  Spike S1: a browser connects to a str0m node.
+
+  mode=signal  Signaling through the relay. The browser makes the offer and
+               signs its DTLS fingerprint with a WebCrypto Ed25519 key. It
+               checks the node's signature on the answer BEFORE it calls
+               setRemoteDescription.
+  mode=direct  No signaling: the browser knows the node's address and DTLS
+               fingerprint, and makes the ICE-lite answer itself.
+
+  The result is in window.result (run.py reads it).
+-->
+<meta charset="utf-8" />
+<title>rtc-nat spike</title>
+<pre id="log"></pre>
+<script type="module">
+  const P = new URLSearchParams(location.search);
+  const t0 = performance.now();
+  const result = { ok: false, ua: navigator.userAgent, steps: {}, notes: [] };
+  window.result = null;
+  const log = (s) => {
+    document.getElementById("log").textContent += s + "\n";
+  };
+  const step = (k) => {
+    result.steps[k] = Math.round((performance.now() - t0) * 100) / 100;
+    log(k + " " + result.steps[k]);
+  };
+  const finish = (extra) => {
+    if (window.result) return;
+    Object.assign(result, extra);
+    result.total_ms = Math.round((performance.now() - t0) * 100) / 100;
+    window.result = result;
+    log(JSON.stringify(result));
+  };
+  const hex = (b) =>
+    [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  const unhex = (s) =>
+    new Uint8Array(s.match(/../g).map((x) => parseInt(x, 16)));
+  const enc = new TextEncoder();
+
+  // The same rules as proof.rs: one sha-256 fingerprint, one ufrag.
+  function sdpIdentity(sdp) {
+    let fp = null;
+    let ufrag = null;
+    for (const raw of sdp.split(/\r?\n/)) {
+      const l = raw.trim();
+      if (l.startsWith("a=fingerprint:")) {
+        const [alg, value] = l.slice(14).split(" ");
+        if (alg.toLowerCase() !== "sha-256")
+          throw new Error("fingerprint with " + alg);
+        const f = value.replaceAll(":", "").toLowerCase();
+        if (fp !== null && fp !== f)
+          throw new Error("two different fingerprints");
+        fp = f;
+      } else if (l.startsWith("a=ice-ufrag:")) {
+        const u = l.slice(12).trim();
+        if (ufrag !== null && ufrag !== u)
+          throw new Error("two different ice-ufrag values");
+        ufrag = u;
+      }
+    }
+    if (!fp || fp.length !== 64) throw new Error("no sha-256 fingerprint");
+    if (!ufrag) throw new Error("no ice-ufrag");
+    return { fp, ufrag };
+  }
+  const transcript = (fp, ufrag, expires) =>
+    enc.encode(`fileos webrtc v1\n${fp}\n${ufrag}\n${expires}`);
+
+  async function selectedPair(pc) {
+    const stats = await pc.getStats();
+    let pair = null;
+    stats.forEach((s) => {
+      if (s.type === "transport" && s.selectedCandidatePairId)
+        pair = stats.get(s.selectedCandidatePairId);
+    });
+    if (!pair)
+      stats.forEach(
+        (s) =>
+          s.type === "candidate-pair" &&
+          s.nominated &&
+          s.state === "succeeded" &&
+          (pair = s),
+      );
+    if (!pair) return null;
+    const l = stats.get(pair.localCandidateId);
+    const r = stats.get(pair.remoteCandidateId);
+    return {
+      local: l && `${l.candidateType} ${l.address ?? l.ip}:${l.port}`,
+      remote: r && `${r.candidateType} ${r.address ?? r.ip}:${r.port}`,
+    };
+  }
+
+  async function pings(pc, dc, n) {
+    const rtts = [];
+    result.rtts = rtts; // seen by finish() even if not all come back
+    for (let i = 0; i < n; i++) {
+      const t = performance.now();
+      const back = new Promise((res) => (dc.onmessage = res));
+      dc.send(`ping ${i}`);
+      await back;
+      rtts.push(performance.now() - t);
+    }
+    rtts.sort((a, b) => a - b);
+    return {
+      rtt_ms_median: Math.round(rtts[rtts.length >> 1] * 100) / 100,
+      rtt_ms_max: Math.round(rtts[rtts.length - 1] * 100) / 100,
+      pair: await selectedPair(pc),
+    };
+  }
+
+  async function signalMode() {
+    const node = P.get("node");
+    const nodeKey = await crypto.subtle.importKey(
+      "raw",
+      unhex(P.get("key")),
+      { name: "Ed25519" },
+      false,
+      ["verify"],
+    );
+    const me = "browser-" + Math.random().toString(36).slice(2, 10);
+    const sid = me + "-1";
+    const key = await crypto.subtle.generateKey({ name: "Ed25519" }, false, [
+      "sign",
+      "verify",
+    ]);
+    const pub = await crypto.subtle.exportKey("raw", key.publicKey);
+    step("keys");
+    const ws = new WebSocket(P.get("relay"));
+    await new Promise((res, rej) => {
+      ws.onopen = res;
+      ws.onerror = () => rej(new Error("relay"));
+    });
+    ws.send(JSON.stringify({ hello: me }));
+    const send = (m) => ws.send(JSON.stringify({ to: node, sid, ...m }));
+    step("relay");
+
+    const stun = P.get("stun");
+    const pc = new RTCPeerConnection({
+      iceServers: stun ? [{ urls: "stun:" + stun }] : [],
+    });
+    const dc = pc.createDataChannel("fileos");
+    const cands = [];
+    let offerSent = false;
+    const queued = [];
+    pc.onicecandidate = (e) => {
+      if (!e.candidate || !e.candidate.candidate) return;
+      cands.push(e.candidate.candidate);
+      if (offerSent)
+        send({ kind: "candidate", candidate: e.candidate.candidate });
+      else queued.push(e.candidate.candidate);
+    };
+    pc.oniceconnectionstatechange = () => step("ice_" + pc.iceConnectionState);
+    pc.onconnectionstatechange = () => {
+      step("pc_" + pc.connectionState);
+      if (pc.connectionState === "failed")
+        finish({ why: "connection failed", candidates: cands });
+    };
+
+    await pc.setLocalDescription(await pc.createOffer());
+    const sdp = pc.localDescription.sdp;
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    const id = sdpIdentity(sdp);
+    const sig = await crypto.subtle.sign(
+      { name: "Ed25519" },
+      key.privateKey,
+      transcript(id.fp, id.ufrag, expires),
+    );
+    send({
+      kind: "offer",
+      sdp,
+      proof: { key: hex(pub), expires, sig: hex(sig) },
+    });
+    offerSent = true;
+    for (const c of queued) send({ kind: "candidate", candidate: c });
+    step("offer_sent");
+
+    ws.onmessage = async (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.kind === "refused" || m.kind === "error")
+        return finish({ refused_by_node: m.why });
+      if (m.kind !== "answer") return;
+      step("answer");
+      try {
+        // Check the node's signature BEFORE WebRTC sees the SDP.
+        const p = m.proof;
+        if (p.key !== P.get("key")) throw new Error("signed by another key");
+        if (p.expires < Date.now() / 1000) throw new Error("proof is too old");
+        const id = sdpIdentity(m.sdp);
+        const s = unhex(p.sig);
+        if (P.get("forge") === "1") s[0] ^= 1;
+        const ok = await crypto.subtle.verify(
+          { name: "Ed25519" },
+          nodeKey,
+          s,
+          transcript(id.fp, id.ufrag, p.expires),
+        );
+        if (!ok) throw new Error("bad signature on the DTLS fingerprint");
+      } catch (e) {
+        pc.close();
+        return finish({ refused_by_browser: String(e.message || e) });
+      }
+      step("answer_checked");
+      await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+      step("answer_applied");
+    };
+
+    dc.onopen = async () => {
+      step("open");
+      const r = await pings(pc, dc, 20);
+      finish({ ok: true, ...r, pings_back: 20, candidates: cands });
+    };
+  }
+
+  async function directMode() {
+    const ip = P.get("ip");
+    const port = P.get("port");
+    const fp = P.get("fp"); // AB:CD:... from the node
+    const pc = new RTCPeerConnection();
+    const dc = pc.createDataChannel("fileos", { negotiated: true, id: 0 });
+    pc.oniceconnectionstatechange = () => step("ice_" + pc.iceConnectionState);
+    pc.onconnectionstatechange = () => {
+      step("pc_" + pc.connectionState);
+      if (pc.connectionState === "failed") finish({ why: "connection failed" });
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const mid = (pc.localDescription.sdp.match(/a=mid:(\S+)/) || [, "0"])[1];
+    // Our pick for the node's ufrag and password. No SDP munging of our own
+    // offer is needed: the node learns this from the STUN USERNAME.
+    const rnd = hex(crypto.getRandomValues(new Uint8Array(12)));
+    const u = "fileos+" + rnd;
+    const fam = ip.includes(":") ? "IP6" : "IP4";
+    const answer = [
+      "v=0",
+      `o=- 0 0 IN ${fam} ${ip}`,
+      "s=-",
+      "t=0 0",
+      "a=ice-lite",
+      `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`,
+      `c=IN ${fam} ${ip}`,
+      `a=mid:${mid}`,
+      `a=ice-ufrag:${u}`,
+      `a=ice-pwd:${u}`,
+      `a=fingerprint:sha-256 ${fp}`,
+      "a=setup:passive",
+      "a=sctp-port:5000",
+      "a=max-message-size:65536",
+      `a=candidate:1 1 UDP 2130706431 ${ip} ${port} typ host`,
+      "a=end-of-candidates",
+      "",
+    ].join("\r\n");
+    step("offer_made");
+    await pc.setRemoteDescription({ type: "answer", sdp: answer });
+    step("answer_applied");
+    dc.onopen = async () => {
+      step("open");
+      const r = await pings(pc, dc, 20);
+      finish({ ok: true, ...r, pings_back: 20 });
+    };
+  }
+
+  const giveUp = Number(P.get("give_up") || 20000);
+  // Success is an open data channel; the pings after it give the RTT.
+  setTimeout(async () => {
+    if (result.steps.open === undefined) return finish({ why: "gave up" });
+    const r = [...(result.rtts || [])].sort((a, b) => a - b);
+    finish({
+      ok: true,
+      rtt_ms_median: r.length ? r[r.length >> 1] : null,
+      pings_back: r.length,
+      partial: true,
+    });
+  }, giveUp);
+  (P.get("mode") === "direct" ? directMode() : signalMode()).catch((e) =>
+    finish({ why: "error: " + (e.message || e) }),
+  );
+</script>
