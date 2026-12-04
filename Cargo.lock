@@ -1299,6 +1299,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileos-web"
+version = "0.1.0"
+dependencies = [
+ "fileos-core",
+ "fileos-id",
+ "fileos-wire",
+]
+
+[[package]]
 name = "fileos-wire"
 version = "0.1.0"
 dependencies = [

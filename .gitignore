@@ -12,6 +12,9 @@ devenv.local.yaml
 /docs/dist
 /docs/.astro
 
+# fileos.app (web/); `web` builds it into target/web/
+/web/node_modules
+
 # release artifacts (scripts/artifacts.py, .github/workflows/release.yml)
 /artifacts
 /release
