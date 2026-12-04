@@ -60,6 +60,9 @@ one node the address of the other:
 fileos node connect /ip4/192.0.2.10/tcp/4001/p2p/12D3KooW…
 ```
 
+The address must end with `/p2p/…`, which says which node is there, so no
+other node can answer in its place.
+
 The network is [libp2p](https://libp2p.io): TCP with Noise and Yamux, relays
 and hole punching. There is no DHT: a node only talks to the nodes you
 connect it to, and only sends a space to the nodes that have a grant to keep

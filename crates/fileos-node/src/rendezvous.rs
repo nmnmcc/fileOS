@@ -125,12 +125,13 @@ impl Inner {
         }
     }
 
-    /// Says if the policy of this node keeps records from `peer`.
-    fn helps(&self, peer: PublicKey) -> bool {
-        match self.rendezvous_config.help {
-            Help::Everyone => true,
-            Help::Nobody => false,
-            Help::Owner => {
+    /// Says if the policy of this node keeps records from `peer`. An end
+    /// with no node key is not the owner and has no grant.
+    fn helps(&self, peer: Option<PublicKey>) -> bool {
+        match (self.rendezvous_config.help, peer) {
+            (Help::Everyone, _) => true,
+            (Help::Nobody, _) | (Help::Owner, None) => false,
+            (Help::Owner, Some(peer)) => {
                 let theirs = self.node.peer_identity(peer);
                 if theirs.is_some() && theirs == self.node.identity() {
                     return true;
@@ -145,19 +146,17 @@ impl Inner {
         }
     }
 
-    /// Answers a rendezvous request from a peer, which came from `addr`.
+    /// Answers a rendezvous request from `from`, which came from `source`.
     pub(super) fn rendezvous_request(
         &mut self,
-        from: PublicKey,
-        addr: Option<&fileos_net::Address>,
+        from: Option<PublicKey>,
+        source: rendezvous::Source,
         id: u64,
         request: Request,
     ) {
         let now = (self.clock)();
         let helped = self.helps(from);
-        let response = self
-            .rendezvous
-            .answer(request, helped, source(addr, from), now);
+        let response = self.rendezvous.answer(request, helped, source, now);
         if let Some(net) = &self.net {
             let _ = net.send(fileos_net::Command::RendezvousAnswer {
                 id,
@@ -181,18 +180,16 @@ impl Inner {
             self.rendezvous_response(tag, None);
             return;
         };
-        let to = match to {
-            Target::Node(key) => fileos_net::To::Node(*key),
-            Target::Addr(addr) => {
-                let Ok(addr) = addr.parse() else {
-                    self.rendezvous_response(tag, None);
-                    return;
-                };
-                fileos_net::To::Addr(addr)
-            }
+        let at = match to {
+            Target::Node(key) => fileos_net::Address::of_node(*key),
+            Target::Addr(addr) => addr.parse().ok(),
+        };
+        let Some(at) = at else {
+            self.rendezvous_response(tag, None);
+            return;
         };
         let command = fileos_net::Command::Rendezvous {
-            to,
+            at: fileos_net::Reach::Legacy(at),
             tag,
             request: Box::new(request),
         };
@@ -268,7 +265,7 @@ impl Inner {
             .filter(|p| *p != me && did_hash.is_some() && self.node.peer_identity(*p) == did_hash)
             .collect();
         targets.extend(siblings.into_iter().map(Target::Node));
-        let own = source(None, self.key.public());
+        let own = fileos_net::source(None, Some(self.key.public()));
         for record in records {
             let _ = self.rendezvous.publish(record.clone(), own, now);
             for target in &targets {
@@ -381,7 +378,10 @@ impl Node {
                         }
                         for addr in &n.addrs {
                             if let Ok(addr) = addr.parse() {
-                                let _ = net.send(fileos_net::Command::Dial(addr));
+                                let _ = net.send(fileos_net::Command::Connect {
+                                    node: n.node,
+                                    reach: Some(fileos_net::Reach::Legacy(addr)),
+                                });
                             }
                         }
                     }
@@ -461,21 +461,6 @@ impl Node {
     }
 }
 
-/// Where a rendezvous request came from, for the limits of the store: the
-/// IP address (for IPv6, its first 64 bits, which one machine often has
-/// all of), or else the key of the node.
-fn source(addr: Option<&fileos_net::Address>, from: PublicKey) -> rendezvous::Source {
-    let mut out = [0u8; 16];
-    match addr.and_then(fileos_net::Address::ip) {
-        Some(std::net::IpAddr::V4(ip)) => out[..4].copy_from_slice(&ip.octets()),
-        Some(std::net::IpAddr::V6(ip)) => out[..8].copy_from_slice(&ip.octets()[..8]),
-        None => {
-            out.copy_from_slice(&fileos_core::Hash::of(&from.0).0[..16]);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,17 +474,6 @@ mod tests {
             );
             addr.parse::<fileos_net::Address>().unwrap();
         }
-    }
-
-    #[test]
-    fn sources() {
-        let key = fileos_core::SecretKey::from_seed(&[1; 32]).public();
-        let v4: fileos_net::Address = "/ip4/192.0.2.1/tcp/1".parse().unwrap();
-        let v6a: fileos_net::Address = "/ip6/2001:db8::1/tcp/1".parse().unwrap();
-        let v6b: fileos_net::Address = "/ip6/2001:db8::2/tcp/1".parse().unwrap();
-        assert_eq!(source(Some(&v6a), key), source(Some(&v6b), key));
-        assert_ne!(source(Some(&v4), key), source(Some(&v6a), key));
-        assert_ne!(source(None, key), source(Some(&v4), key));
     }
 
     #[test]

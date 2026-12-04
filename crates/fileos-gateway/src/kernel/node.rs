@@ -2,11 +2,11 @@
 
 //! This node: what it does, and its connections to others.
 //!
-//! | Request                                     | What it does                      |
-//! | ------------------------------------------- | --------------------------------- |
-//! | `GET /v0/status`                            | The status, as text               |
-//! | `POST /v0/dial`                             | Connect to a multiaddr (the body) |
-//! | `PUT /v0/always-on`, `DELETE /v0/always-on` | Say if this node is always on     |
+//! | Request                                     | What it does                                   |
+//! | ------------------------------------------- | ---------------------------------------------- |
+//! | `GET /v0/status`                            | The status, as text                            |
+//! | `POST /v0/dial`                             | Connect to a multiaddr with `/p2p/` (the body) |
+//! | `PUT /v0/always-on`, `DELETE /v0/always-on` | Say if this node is always on                  |
 
 use fileos_node::Node;
 use hyper::Method;

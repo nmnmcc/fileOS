@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use fileos_core::{Error, Hash, PublicKey};
 use fileos_dir::work::{self, Answer, Fetch, Job, Kind, Next, Request, Route};
+use fileos_net::Link;
 
+use super::net::{WORK_ANSWER, WORK_ASK};
 use super::{Inner, Node, lock};
 use crate::space::Spaces as _;
 
@@ -51,14 +53,44 @@ pub(super) const DONE_KEPT: u64 = 24 * 60 * 60 * 1000;
 /// How long a node waits for the answer of another node to a request.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(130);
 
+/// The most work requests from other nodes that wait for an answer at one
+/// time. More are answered at once with a failure.
+const MAX_WORK_IN: usize = 64;
+
+/// A request from another node that this node is answering, counted
+/// until it is dropped.
+struct Answering(Node);
+
+impl Answering {
+    /// Counts a new request. `None` when there are too many already.
+    fn start(node: &Node) -> Option<Self> {
+        let count = &node.shared.work.answering;
+        if count.fetch_add(1, Ordering::Relaxed) >= MAX_WORK_IN {
+            count.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Self(node.clone()))
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.shared.work.answering.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Where the answer to a work request goes.
+pub(super) type AnswerTo = tokio::sync::oneshot::Sender<Result<Answer, String>>;
+
 /// The state of the work of a node, apart from the node state.
 pub(super) struct WorkState {
     pub(super) work: std::sync::Mutex<work::Work>,
-    /// Answers that requests sent to other nodes wait for, by ID.
-    pub(super) asked: std::sync::Mutex<
-        std::collections::BTreeMap<u64, tokio::sync::oneshot::Sender<Result<Answer, String>>>,
-    >,
+    /// Answers that requests sent to other nodes wait for, by ID: the link
+    /// the request went on, and where the answer goes.
+    pub(super) asked: std::sync::Mutex<std::collections::BTreeMap<u64, (Link, AnswerTo)>>,
     pub(super) next_ask: std::sync::atomic::AtomicU64,
+    /// Requests from other nodes that this node is still answering.
+    pub(super) answering: std::sync::atomic::AtomicUsize,
     /// Apps whose name was used by another app before: their next answer
     /// on this node clears the data that the browser keeps for the origin.
     pub(super) clear: std::sync::Mutex<BTreeSet<String>>,
@@ -70,6 +102,7 @@ impl WorkState {
             work: std::sync::Mutex::new(work::Work::new(me, TAKE_OVER_AFTER)),
             asked: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             next_ask: std::sync::atomic::AtomicU64::new(1),
+            answering: std::sync::atomic::AtomicUsize::new(0),
             clear: std::sync::Mutex::new(clear),
         }
     }
@@ -353,12 +386,7 @@ impl Node {
     async fn ask(&self, to: PublicKey, request: Request) -> Result<Answer, Error> {
         let id = self.shared.work.next_ask.fetch_add(1, Ordering::Relaxed);
         let (send, receive) = tokio::sync::oneshot::channel();
-        lock(&self.shared.work.asked).insert(id, send);
-        let sent = self.send_ask(to, id, request);
-        if let Err(error) = sent {
-            lock(&self.shared.work.asked).remove(&id);
-            return Err(error);
-        }
+        self.send_ask(to, id, request, Some(send))?;
         let answer = tokio::time::timeout(FORWARD_TIMEOUT, receive).await;
         lock(&self.shared.work.asked).remove(&id);
         match answer {
@@ -372,21 +400,66 @@ impl Node {
         }
     }
 
-    fn send_ask(&self, to: PublicKey, id: u64, request: Request) -> Result<(), Error> {
+    /// Sends a work request on the link to a node. With `answer`, the answer
+    /// goes there.
+    fn send_ask(
+        &self,
+        to: PublicKey,
+        id: u64,
+        request: Request,
+        answer: Option<AnswerTo>,
+    ) -> Result<(), Error> {
         let inner = self.inner();
         let net = inner
             .net
             .as_ref()
             .ok_or_else(|| Error::unavailable("the network is not started".into()))?;
-        net.send(fileos_net::Command::Ask {
-            to,
-            id,
-            request: Box::new(request),
-        })
+        let Some(&link) = inner.links.get(&to) else {
+            // Work goes only to nodes that are online, so this is rare.
+            let _ = net.send(fileos_net::Command::Connect {
+                node: to,
+                reach: None,
+            });
+            return Err(Error::unavailable(format!(
+                "the node {to} is not connected"
+            )));
+        };
+        // In the map before the request goes, so the answer finds it.
+        if let Some(answer) = answer {
+            lock(&self.shared.work.asked).insert(id, (link, answer));
+        }
+        let sent = net.send(fileos_net::Command::Send {
+            to: link,
+            channel: WORK_ASK,
+            bytes: fileos_core::encode(&(id, &request)),
+        });
+        if sent.is_err() {
+            lock(&self.shared.work.asked).remove(&id);
+        }
+        sent
     }
 
-    /// A work request came from another node.
-    pub(super) fn on_work(&self, from: PublicKey, id: u64, request: Request) {
+    /// Bytes came on a work channel of the link to node `from`.
+    pub(super) fn on_work_bytes(&self, from: PublicKey, link: Link, channel: u16, bytes: &[u8]) {
+        if channel == WORK_ASK {
+            match fileos_core::decode::<(u64, Request)>(bytes) {
+                Ok((id, request)) => self.on_work(from, link, id, request),
+                Err(error) => {
+                    tracing::debug!(name: "node.work.bad_request", %from, %error, "a work request could not be read");
+                }
+            }
+        } else {
+            match fileos_core::decode::<(u64, Answer)>(bytes) {
+                Ok((id, answer)) => self.on_answered(link, id, answer),
+                Err(error) => {
+                    tracing::debug!(name: "node.work.bad_answer", %from, %error, "a work answer could not be read");
+                }
+            }
+        }
+    }
+
+    /// A work request came from another node, on `link`.
+    fn on_work(&self, from: PublicKey, link: Link, id: u64, request: Request) {
         let (person, now, net) = {
             let inner = self.inner();
             (
@@ -396,10 +469,11 @@ impl Node {
             )
         };
         let Some(net) = net else { return };
-        let answer = |answer: Answer| {
-            let _ = net.send(fileos_net::Command::Answer {
-                id,
-                answer: Box::new(answer),
+        let answer = move |answer: Answer| {
+            let _ = net.send(fileos_net::Command::Send {
+                to: link,
+                channel: WORK_ANSWER,
+                bytes: fileos_core::encode(&(id, &answer)),
             });
         };
         // Only the nodes of the person may ask for work.
@@ -423,6 +497,10 @@ impl Node {
                     answer(Answer::Failed("the node is stopping".into()));
                     return;
                 };
+                let Some(counted) = Answering::start(self) else {
+                    answer(Answer::Failed("the node is busy".into()));
+                    return;
+                };
                 handle.spawn(async move {
                     let headers: Vec<(String, String)> = fetch
                         .headers
@@ -436,6 +514,7 @@ impl Node {
                     let result = app
                         .request(&fetch.method, &fetch.path, &headers, fetch.body)
                         .await;
+                    drop(counted);
                     // The browser is the one of the node that sent the
                     // request on: that node clears its data, not this one.
                     let reply = match result {
@@ -446,19 +525,36 @@ impl Node {
                         },
                         Err(error) => Answer::Failed(error.to_string()),
                     };
-                    let _ = net.send(fileos_net::Command::Answer {
-                        id,
-                        answer: Box::new(reply),
-                    });
+                    answer(reply);
                 });
             }
         }
     }
 
-    /// The answer to a work request that this node sent.
-    pub(super) fn on_answered(&self, id: u64, answer: Result<Answer, String>) {
-        if let Some(send) = lock(&self.shared.work.asked).remove(&id) {
-            let _ = send.send(answer);
+    /// The answer to a work request that this node sent on `link`. An
+    /// answer on another link is not for this request.
+    fn on_answered(&self, link: Link, id: u64, answer: Answer) {
+        let mut asked = lock(&self.shared.work.asked);
+        if asked.get(&id).is_some_and(|(on, _)| *on == link)
+            && let Some((_, send)) = asked.remove(&id)
+        {
+            let _ = send.send(Ok(answer));
+        }
+    }
+
+    /// The link is gone, or a request on it was lost: the requests on it
+    /// get no answer.
+    pub(super) fn link_lost(&self, link: Link) {
+        let mut asked = lock(&self.shared.work.asked);
+        let lost: Vec<u64> = asked
+            .iter()
+            .filter(|(_, (on, _))| *on == link)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lost {
+            if let Some((_, send)) = asked.remove(&id) {
+                let _ = send.send(Err("the link to the node is gone".into()));
+            }
         }
     }
 
@@ -494,7 +590,7 @@ impl Node {
                         ms: 2 * TAKE_OVER_AFTER,
                     };
                     // Nobody waits for the answer: ID 0 is never asked.
-                    let _ = node.send_ask(*to, 0, request);
+                    let _ = node.send_ask(*to, 0, request, None);
                 }
             }
         });

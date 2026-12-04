@@ -41,7 +41,8 @@ pub enum NodeCommand {
     },
     /// What the node is doing: its key, addresses, peers and spaces.
     Status,
-    /// Connect to another node by its multiaddr.
+    /// Connect to another node by its multiaddr, which ends with
+    /// `/p2p/<node>`.
     Connect { addr: String },
     /// Say if this node is always on, such as a VPS or a box at home. Nodes
     /// that are always on come first in the default lists of nodes for

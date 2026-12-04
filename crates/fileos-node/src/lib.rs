@@ -184,6 +184,10 @@ struct Inner {
     /// The most bytes of cache files that each app keeps on this node.
     cache_budget: u64,
     net: Option<fileos_net::Commands>,
+    /// The link to each connected node.
+    links: BTreeMap<PublicKey, fileos_net::Link>,
+    /// The node at the other end of each link.
+    link_nodes: BTreeMap<fileos_net::Link, PublicKey>,
     net_dirty: bool,
     listening: Vec<String>,
     /// For each space: the entries kept on disk, and the checkpoint of the
@@ -547,6 +551,8 @@ impl Node {
             node_home: home,
             cache_budget: app::CACHE_BUDGET,
             net: None,
+            links: BTreeMap::new(),
+            link_nodes: BTreeMap::new(),
             net_dirty: false,
             listening: Vec::new(),
             saved,
@@ -1662,7 +1668,10 @@ impl Inner {
                         tracing::debug!(name: "node.identity.addresses", %node, "a node of the identity moved");
                         for addr in addrs {
                             if let Ok(addr) = addr.parse() {
-                                let _ = net.send(fileos_net::Command::Dial(addr));
+                                let _ = net.send(fileos_net::Command::Connect {
+                                    node,
+                                    reach: Some(fileos_net::Reach::Legacy(addr)),
+                                });
                             }
                         }
                     }
@@ -1702,19 +1711,13 @@ impl Inner {
             self.follow_mounts(changed)?;
             self.tell_second_names();
         }
-        if let Some(net) = self.net.clone() {
+        if self.net.is_some() {
             for (to, msg) in out {
-                let content = match &msg {
-                    Msg::WantContent(hash) => Some(*hash),
-                    _ => None,
-                };
-                if net
-                    .send(fileos_net::Command::Send {
-                        to,
-                        msg: Box::new(msg),
-                    })
-                    .is_err()
-                {
+                if !self.send_msg(to, &msg) {
+                    let content = match msg {
+                        Msg::WantContent(hash) => Some(hash),
+                        _ => None,
+                    };
                     self.send_failed(to, content);
                 }
             }

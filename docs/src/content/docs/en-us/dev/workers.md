@@ -331,8 +331,9 @@ synced, so it is handled once and every node gets the result.
 - **Heartbeats**: a node that handles an event sends "done in 2 × T" at once
   and then every T / 2 to the other online nodes of the list. A node keeps a
   heartbeat for an event it has not seen yet (at most 1000, until their time
-  is over), because the other node may see the event first. They go over the libp2p protocol
-  `/fileos/work/0.1.0`, which takes requests only from nodes of the person.
+  is over), because the other node may see the event first. They go on the
+  work channels of the link between the two nodes (14 for requests, 15 for
+  answers), and a node takes them only from nodes of the person.
 - **The "done" mark** is `.done/<event ID>` in the home space. Today it is
   written just after the result, not in the same batch: a node that stops
   between the two leaves the event to the next node, which handles it again.
