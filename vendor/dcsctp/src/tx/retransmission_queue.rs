@@ -348,6 +348,11 @@ impl RetransmissionQueue {
             if self.rack.is_some() {
                 self.loss_undo = Some(vec![]);
             }
+            // fileOS fork: this recovery is the response to the loss, also if a tail loss probe
+            // is out for it. The end of that probe episode must not cut cwnd a second time (as
+            // Linux, where `tcp_init_cwnd_reduction` resets `tlp_high_seq`). No probe is sent in
+            // Fast Recovery (RFC 8985, section 7.2), so a pending one is dropped too.
+            self.tlp = Tlp::default();
         }
     }
 
@@ -446,7 +451,11 @@ impl RetransmissionQueue {
 
     /// fileOS fork: the end of a tail loss probe episode (RFC 8985, section 7.4). When the probe
     /// sent a chunk again, and the peer did not report it as a duplicate, the first send was
-    /// lost, and the probe repaired it: that is a loss for congestion control too.
+    /// lost, and the probe repaired it: that is a loss for congestion control too, with one cut
+    /// "as it would any other loss". If RACK found a loss in the episode, the Fast Recovery for it
+    /// already ended the episode (in `handle_packet_loss`), so the loss is not cut twice. In the
+    /// recovery after T3-rtx, a repair is a part of the same loss event, so there is no cut either
+    /// (as for the losses RACK finds then).
     fn tlp_process_ack(&mut self, now: SocketTime, sack: &SackChunk) {
         let Some((end, resent, duplicate)) = &mut self.tlp.episode else {
             return;
@@ -459,14 +468,23 @@ impl RetransmissionQueue {
         }
         let repaired = resent.is_some() && !*duplicate;
         self.tlp.episode = None;
-        if repaired {
+        if repaired && !self.is_in_fast_recovery() && self.rto_recovery_tsn.is_none() {
             log::debug!("tlp: the probe repaired a loss");
             self.rto_undo = None;
             self.cc.on_loss(&LossEvent {
                 now,
                 in_flight: self.unacked_packet_bytes(),
-                new_recovery: !self.is_in_fast_recovery(),
+                new_recovery: true,
             });
+            // The cut is the response for all that is in flight now (Linux goes to CWR until
+            // then): a loss RACK finds in it next does not cut again. It is a real loss, so there
+            // is nothing to undo (no `loss_undo`), and an older undo must not put back the cwnd of
+            // before this cut.
+            self.loss_undo = None;
+            let highest = self.outstanding_data.highest_outstanding_tsn();
+            if highest.greater_than(sack.cumulative_tsn_ack) {
+                self.fast_recovery_exit_tsn = Some(highest);
+            }
         }
     }
 
@@ -3822,6 +3840,89 @@ mod tests {
         assert_eq!(resent, [Tsn(15), Tsn(16), Tsn(17), Tsn(18)]);
         rtx.handle_sack(ms(150), &sack(19, &[], &[]));
         assert!(rtx.next_timeout().is_none());
+    }
+
+    #[test]
+    fn a_tail_loss_found_by_rack_after_a_probe_is_cut_once() {
+        // The tail loss of `a_tail_loss_probe_ends_a_tail_loss_before_t3`: the probe sends TSN 19
+        // again, and RACK finds 15 to 18 lost. That is one loss episode, so one cut of cwnd.
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 10);
+        let now = START_TIME;
+        rtx.get_chunks_to_send(now, MTU * 4, |b, _| sq.produce(now, b));
+        rtx.handle_sack(ms(30), &sack(14, &[], &[]));
+        let pto = rtx.next_timeout().unwrap();
+        assert!(rtx.handle_send_timers(pto));
+        let probe = get_tsns(&rtx.get_chunks_to_send(pto, MTU, |b, _| sq.produce(pto, b)));
+        assert_eq!(probe, [Tsn(19)]);
+
+        let before = rtx.cc.state();
+        rtx.handle_sack(ms(120), &sack(14, &[(5, 5)], &[]));
+        let at = rtx.next_timeout().unwrap();
+        assert!(rtx.handle_send_timers(at));
+        let cut = rtx.cc.state();
+        assert_eq!(cut.ssthresh, before.cwnd / 2);
+        assert_eq!(cut.cwnd, before.cwnd / 2);
+        assert!(in_fast_recovery(&rtx));
+        let resent = get_tsns(&rtx.get_chunks_to_send(at, MTU * 4, |b, _| sq.produce(at, b)));
+        assert_eq!(resent, [Tsn(15), Tsn(16), Tsn(17), Tsn(18)]);
+
+        // This SACK ends the Fast Recovery and the probe episode. The probe sent TSN 19 again
+        // and the peer did not report it twice, but the loss had its cut already.
+        rtx.handle_sack(ms(150), &sack(19, &[], &[]));
+        let after = rtx.cc.state();
+        assert_eq!(after.ssthresh, cut.ssthresh);
+        assert!(after.cwnd >= cut.cwnd, "cwnd {} cut again from {}", after.cwnd, cut.cwnd);
+        assert!(rtx.tlp.episode.is_none());
+
+        // The undo of the RACK cut (if it was spurious) still knows the cwnd of before it.
+        rtx.cc.on_spurious();
+        assert_eq!(rtx.cc.state().cwnd, before.cwnd);
+    }
+
+    #[test]
+    fn a_repair_by_a_probe_is_one_recovery() {
+        // TSN 19, the last one, is lost. The probe sends it again and repairs the loss.
+        let (mut rtx, mut sq) = queue_with(&rack_options(), 10);
+        let now = START_TIME;
+        rtx.get_chunks_to_send(now, MTU * 4, |b, _| sq.produce(now, b));
+        rtx.handle_sack(ms(30), &sack(18, &[], &[]));
+        // One chunk in flight: the PTO waits for the delayed ack of the peer too.
+        let pto = rtx.next_timeout().unwrap();
+        assert_eq!(pto, ms(30 + 60 + 200));
+        assert!(rtx.handle_send_timers(pto));
+        let probe = get_tsns(&rtx.get_chunks_to_send(pto, MTU, |b, _| sq.produce(pto, b)));
+        assert_eq!(probe, [Tsn(19)]);
+        // New data goes out after the probe.
+        for _ in 0..4 {
+            add_message(&mut sq, pto);
+        }
+        let new = get_tsns(&rtx.get_chunks_to_send(pto, MTU * 4, |b, _| sq.produce(pto, b)));
+        assert_eq!(new, [Tsn(20), Tsn(21), Tsn(22), Tsn(23)]);
+
+        // The SACK for the probe, with no duplicate: one cut, and a recovery for all that is in
+        // flight now.
+        let before = rtx.cc.state();
+        rtx.handle_sack(pto + Duration::from_millis(30), &sack(19, &[], &[]));
+        let cut = rtx.cc.state();
+        assert_eq!(cut.ssthresh, before.cwnd / 2);
+        assert_eq!(cut.cwnd, before.cwnd / 2);
+        assert!(in_fast_recovery(&rtx));
+
+        // TSN 20 was lost too. RACK finds it, in the same recovery: no second cut.
+        let mut now = pto + Duration::from_millis(32);
+        rtx.handle_sack(now, &sack(19, &[(2, 4)], &[]));
+        while state_of(&rtx, 20) != ChunkState::ToBeRetransmitted {
+            now = rtx.next_timeout().unwrap();
+            assert!(rtx.handle_send_timers(now));
+        }
+        assert!(now < pto + Duration::from_millis(60));
+        assert_eq!(rtx.cc.state().ssthresh, cut.ssthresh);
+        assert_eq!(rtx.cc.state().cwnd, cut.cwnd);
+
+        // A loss after this recovery is a new one, with its own cut.
+        rtx.get_chunks_to_send(now, MTU * 4, |b, _| sq.produce(now, b));
+        rtx.handle_sack(now + Duration::from_millis(30), &sack(23, &[], &[]));
+        assert!(!in_fast_recovery(&rtx));
     }
 
     #[test]

@@ -159,6 +159,17 @@ Reno, RACK-TLP and pacing (`Congestion::fileos()`).
 - The tail loss probe: when no SACK comes for 2 srtt (and 200 ms more when
   one chunk is in flight; at least 2 ms), the queue sends new data, or the
   highest TSN again, before T3-rtx. Its SACK lets RACK find the lost tail.
+  No probe is sent in fast recovery.
+- One loss gets one cut of cwnd (RFC 8985, section 7.4). When a probe sent a
+  chunk again and the peer does not report it twice, the probe repaired a
+  loss: cwnd is cut, and the cut is a recovery for all that is in flight, so
+  a loss RACK finds in it next does not cut again. When RACK finds a loss
+  while a probe is out, the fast recovery for it ends the probe episode (as
+  Linux does in `tcp_init_cwnd_reduction`), so the end of the episode does
+  not cut a second time. A repair in the recovery after T3-rtx does not
+  cut either: it is the same loss event. (Probes still go out in that
+  recovery: with no probes then, `data_channel_flood` got 4348 writes in, not
+  9406.)
 - The timers of RACK and TLP are in `RetransmissionQueue::next_timeout`,
   and the socket handles them in `advance_time`.
 
