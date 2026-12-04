@@ -1,0 +1,43 @@
+# fileOS fork of dimpl. Upstream: https://github.com/algesten/dimpl at
+# f3e92dccd760b07aff47db50c9f7a8584e337454 (see FORK.md for every change).
+#
+# There are no features: the crypto back end is always the ring provider in
+# src/crypto/ring, so the aws-lc-rs, rust-crypto, rcgen and _crypto-common
+# features and their dependencies are gone. The dependencies are in the root
+# Cargo.toml, like every other dependency of fileOS.
+
+[package]
+name = "dimpl"
+authors = ["Martin Algesten <martin@algesten.se>"]
+description = "DTLS 1.2/1.3 implementation (Sans‑IO, Sync); the fileOS fork, with ring"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/algesten/dimpl"
+readme = "README.md"
+keywords = ["dtls", "tls", "webrtc", "psk"]
+categories = ["network-programming", "cryptography", "security"]
+publish = false
+
+# MSRV
+rust-version = "1.89.0"
+
+[dependencies]
+log.workspace = true
+nom.workspace = true
+once_cell.workspace = true
+rand.workspace = true
+arrayvec.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+# The crypto back end (fileOS fork): ring only.
+ring.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+x509-parser.workspace = true
+
+# The fork keeps upstream's code style, not the lints of fileOS.
+[lints.cargo]
+missing_lints_inheritance = "allow"
