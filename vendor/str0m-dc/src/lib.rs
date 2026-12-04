@@ -379,6 +379,11 @@ impl Rtc {
             start,
         );
         sctp.set_max_buffered_amount(config.sctp_max_buffered_amount);
+        // fileOS fork: the retransmission limits of dcsctp.
+        sctp.set_retransmit_limits(
+            config.sctp_max_retransmissions,
+            config.sctp_max_init_retransmits,
+        );
         if let Some(policy) = config.channel_priority.clone() {
             sctp.set_priority_policy(policy);
         }

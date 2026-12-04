@@ -148,6 +148,23 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
   about media and crypto providers. This file is right where they are
   different.
 
+## 5. SCTP retransmission limits
+
+- New `RtcConfig::set_sctp_max_retransmissions` and
+  `RtcConfig::set_sctp_max_init_retransmits` (with their getters), right
+  after `set_sctp_receive_window`. They set `max_retransmissions` and
+  `max_init_retransmits` of dcsctp: how many times SCTP sends a message (or
+  a heartbeat, or its INIT) again before it closes the association. Then
+  `Event::Closed` comes. The default of both is `None` (no limit), as
+  before, so nothing changes for code that does not call them.
+- dcsctp takes its options only when the socket is made. The new
+  `RtcSctp::set_retransmit_limits` (in `src/sctp/mod.rs`) makes the socket
+  again with the limits, before `init`; `Rtc::new_from_config` calls it.
+- fileos-rtc sets them from its dead-line policy (10 and 8 by default, the
+  defaults of dcsctp). Its test `a_dead_line_gives_closed_within_the_policy_time`
+  shows a line with no limits and no fileOS policy that gives no `Closed` in
+  600 s.
+
 ## Tests
 
 Upstream `481357da` has unit tests in `src/` and test files in `tests/`.

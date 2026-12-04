@@ -1,0 +1,731 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! One line: one str0m `Rtc`, its channels, its hello gate and its timers.
+//!
+//! Every call into str0m goes through [`shield`], so a panic in str0m (or
+//! in dcsctp or dimpl under it) ends only this line. After every input the
+//! line is drained: `poll_output` until it gives a timeout, which is the one
+//! rule of str0m.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
+
+use fileos_core::{PublicKey, SecretKey};
+use fileos_wire::{CONTENT, CONTROL, Control, EXCHANGE, Line, MAX_REASON, SIGNAL, TREE, close};
+use str0m::change::SdpPendingOffer;
+use str0m::channel::{ChannelConfig, ChannelId};
+use str0m::net::{Protocol, Receive};
+use str0m::{Event, Input, Output, Rtc};
+
+use crate::conns::{Link, Out, Random, Why};
+use crate::hello::{Gate, Held, Step};
+use crate::policy::{ConnPolicy, Times};
+
+/// The fixed channels of every line, with the labels this end gives them.
+/// They are negotiated out of band, so the labels do not go on the wire.
+pub(crate) const FIXED: [(u16, &str); 4] = [
+    (CONTROL, "control"),
+    (TREE, "tree"),
+    (CONTENT, "content"),
+    (SIGNAL, "signal"),
+];
+
+/// The config of a fixed channel.
+pub(crate) fn fixed_config(id: u16, label: &str) -> ChannelConfig {
+    ChannelConfig {
+        label: label.into(),
+        negotiated: Some(id),
+        ..ChannelConfig::default()
+    }
+}
+
+/// Runs `f` and catches a panic in it. The error is the panic message.
+pub(crate) fn shield<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        format!("a panic in the WebRTC stack: {what}")
+    })
+}
+
+/// How the line was made.
+#[derive(Debug)]
+pub(crate) enum Setup {
+    /// This end made the offer; the pending offer waits for the answer.
+    Offer(Option<SdpPendingOffer>),
+    /// This end answered an offer.
+    Answer,
+    /// A WebRTC-direct session (ICE-lite, no signaling).
+    Direct,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Open,
+    /// This end closed the line and gives its `Control::Close` time to go.
+    Closing {
+        until: Instant,
+    },
+    /// The line is over; `Conns` takes it away.
+    Gone,
+}
+
+/// What a line needs from [`Conns`](crate::Conns) while it works.
+pub(crate) struct Ctx<'a> {
+    pub key: &'a SecretKey,
+    pub policy: &'a ConnPolicy,
+    pub random: &'a mut Random,
+    pub out: &'a mut VecDeque<Out>,
+}
+
+/// One line.
+pub(crate) struct Peer {
+    pub link: Link,
+    rtc: Rtc,
+    /// The node that the other end proved in signaling, or that this end
+    /// asked for in `connect`.
+    pub node: Option<PublicKey>,
+    pub setup: Setup,
+    pub times: Times,
+    local: [u8; 32],
+    line: Option<Line>,
+    /// Open channels: stream id to str0m channel, and back.
+    streams: BTreeMap<u16, ChannelId>,
+    ids: HashMap<ChannelId, u16>,
+    /// Exchanges that this end opened and that are not open yet.
+    opening: Vec<ChannelId>,
+    /// Channels opened in band that are open now.
+    exchanges: usize,
+    pub gate: Gate,
+    next: Instant,
+    state: State,
+}
+
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("link", &self.link)
+            .field("node", &self.node)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Peer {
+    pub(crate) fn new(
+        link: Link,
+        rtc: Rtc,
+        node: Option<PublicKey>,
+        setup: Setup,
+        local: [u8; 32],
+        now: Instant,
+    ) -> Self {
+        Self {
+            link,
+            rtc,
+            node,
+            setup,
+            times: Times::new(now),
+            local,
+            line: None,
+            streams: BTreeMap::new(),
+            ids: HashMap::new(),
+            opening: Vec::new(),
+            exchanges: 0,
+            gate: Gate::default(),
+            next: now,
+            state: State::Open,
+        }
+    }
+
+    /// Runs `f` on the `Rtc`. A panic ends the line.
+    fn guard<R>(&mut self, ctx: &mut Ctx<'_>, f: impl FnOnce(&mut Rtc) -> R) -> Option<R> {
+        let rtc = &mut self.rtc;
+        match shield(|| f(rtc)) {
+            Ok(r) => Some(r),
+            Err(panic) => {
+                self.fail(Why::Stack(panic), ctx);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.state == State::Gone
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.state == State::Open
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.line.is_some()
+    }
+
+    /// The next time this line needs [`Self::timeout`].
+    pub(crate) fn wake(&self, policy: &ConnPolicy) -> Instant {
+        let mut at = self.next;
+        match self.state {
+            State::Open => {
+                if let Some(t) = self.gate.deadline() {
+                    at = at.min(t);
+                }
+                if let Some(t) = policy.next_check(&self.times) {
+                    at = at.min(t);
+                }
+            }
+            State::Closing { until } => at = at.min(until),
+            State::Gone => {}
+        }
+        at
+    }
+
+    /// Runs `f` on the `Rtc` (an SDP call, a new candidate), then drains.
+    /// `None` when str0m panicked or the line is not open.
+    pub(crate) fn with_rtc<R>(
+        &mut self,
+        now: Instant,
+        ctx: &mut Ctx<'_>,
+        f: impl FnOnce(&mut Rtc) -> R,
+    ) -> Option<R> {
+        if self.state != State::Open {
+            return None;
+        }
+        let r = self.guard(ctx, f)?;
+        self.drain(now, ctx);
+        Some(r)
+    }
+
+    /// After an SDP change, str0m's ICE has no clock until it gets a
+    /// timeout, and the answerer would send no checks of its own (spike S1,
+    /// finding 2).
+    pub(crate) fn kick(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        self.timeout(now, ctx);
+    }
+
+    /// Says if str0m takes this datagram: for one socket with many lines.
+    pub(crate) fn accepts(
+        &mut self,
+        now: Instant,
+        from: SocketAddr,
+        to: SocketAddr,
+        tcp: bool,
+        bytes: &[u8],
+    ) -> bool {
+        if self.state == State::Gone {
+            return false;
+        }
+        let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
+            return false;
+        };
+        let rtc = &self.rtc;
+        shield(|| rtc.accepts(&Input::Receive(now, r))).unwrap_or(false)
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        now: Instant,
+        from: SocketAddr,
+        to: SocketAddr,
+        tcp: bool,
+        bytes: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) {
+        if self.state == State::Gone {
+            return;
+        }
+        let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
+            return;
+        };
+        match self.guard(ctx, |rtc| rtc.handle_input(Input::Receive(now, r))) {
+            None => return,
+            // A bad datagram (junk, or a DTLS record that does not check)
+            // does not end a line: anyone can send one. Only a stack that
+            // stopped does.
+            Some(Err(e)) if !self.rtc.is_alive() => {
+                self.fail(Why::Stack(e.to_string()), ctx);
+                return;
+            }
+            Some(_) => {}
+        }
+        self.drain(now, ctx);
+        self.settle(now, ctx);
+    }
+
+    pub(crate) fn timeout(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        if self.state == State::Gone {
+            return;
+        }
+        match self.guard(ctx, |rtc| rtc.handle_input(Input::Timeout(now))) {
+            None => return,
+            Some(Err(e)) if !self.rtc.is_alive() => {
+                self.fail(Why::Stack(e.to_string()), ctx);
+                return;
+            }
+            Some(_) => {}
+        }
+        self.drain(now, ctx);
+        self.settle(now, ctx);
+    }
+
+    /// The timers of fileOS: the hello, the dead-line policy and the close.
+    fn settle(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        match self.state {
+            State::Open => {
+                if self.gate.deadline().is_some_and(|t| now >= t) {
+                    self.close(
+                        now,
+                        close::TOO_SLOW,
+                        "no hello was taken in time".into(),
+                        ctx,
+                    );
+                } else if let Some(why) = ctx.policy.dead(&self.times, now) {
+                    self.end(Why::Dead(why), ctx);
+                }
+            }
+            State::Closing { until } => {
+                // Close when the other end has the `Control::Close`, or when
+                // it had time enough.
+                let sent = self.buffered(CONTROL) == Some(0);
+                if sent || now >= until {
+                    self.shut(ctx);
+                }
+            }
+            State::Gone => {}
+        }
+    }
+
+    /// The bytes on a channel that the other end has not acknowledged.
+    fn buffered(&mut self, stream: u16) -> Option<usize> {
+        let id = *self.streams.get(&stream)?;
+        let rtc = &mut self.rtc;
+        shield(|| rtc.channel(id).map(|mut ch| ch.buffered_amount()))
+            .ok()
+            .flatten()
+    }
+
+    /// The one rule of str0m: after every change, poll until a timeout.
+    pub(crate) fn drain(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        while self.state != State::Gone {
+            match self.guard(ctx, Rtc::poll_output) {
+                None => return,
+                Some(Err(e)) => {
+                    self.fail(Why::Stack(e.to_string()), ctx);
+                    return;
+                }
+                Some(Ok(Output::Timeout(t))) => {
+                    self.next = t;
+                    return;
+                }
+                Some(Ok(Output::Transmit(t))) => ctx.out.push_back(Out::Transmit {
+                    from: t.source,
+                    to: t.destination,
+                    tcp: t.proto == Protocol::Tcp,
+                    bytes: t.contents.to_vec(),
+                }),
+                Some(Ok(Output::Event(e))) => self.on_event(now, e, ctx),
+            }
+        }
+    }
+
+    fn on_event(&mut self, now: Instant, event: Event, ctx: &mut Ctx<'_>) {
+        if let Event::IceConnectionStateChange(state) = event {
+            self.times.ice(state, now);
+            return;
+        }
+        if self.state != State::Open {
+            // A closing line sends what it has; nothing more goes up.
+            return;
+        }
+        match event {
+            Event::Connected => self.on_connected(now, ctx),
+            Event::ChannelOpen(id, label) => self.on_open(now, id, &label, ctx),
+            Event::ChannelData(data) => {
+                let Some(&stream) = self.ids.get(&data.id) else {
+                    return;
+                };
+                if stream == CONTROL {
+                    self.on_control(now, &data.data, ctx);
+                } else {
+                    self.up(now, Held::Data(stream, data.data), ctx);
+                }
+            }
+            Event::ChannelClose(id) => {
+                self.opening.retain(|o| *o != id);
+                let Some(stream) = self.ids.remove(&id) else {
+                    return;
+                };
+                self.streams.remove(&stream);
+                if stream <= SIGNAL {
+                    self.close(
+                        now,
+                        close::PROTOCOL,
+                        "the other end closed a fixed channel".into(),
+                        ctx,
+                    );
+                } else {
+                    self.exchanges = self.exchanges.saturating_sub(1);
+                    self.up(now, Held::Closed(stream), ctx);
+                }
+            }
+            Event::ChannelBufferedAmountLow(id) => {
+                if let Some(&channel) = self.ids.get(&id)
+                    && channel != CONTROL
+                    && self.gate.admitted()
+                {
+                    ctx.out.push_back(Out::Writable {
+                        link: self.link,
+                        channel,
+                    });
+                }
+            }
+            Event::Closed => self.fail(Why::Stack("the line was closed".into()), ctx),
+            _ => {}
+        }
+    }
+
+    fn on_connected(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        self.times.dtls = true;
+        let remote = self
+            .rtc
+            .direct_api()
+            .remote_dtls_fingerprint()
+            .filter(|f| f.hash_func.eq_ignore_ascii_case("sha-256"))
+            .and_then(|f| <[u8; 32]>::try_from(f.bytes.as_slice()).ok());
+        let Some(remote) = remote else {
+            self.fail(
+                Why::Stack("the other end has no SHA-256 fingerprint".into()),
+                ctx,
+            );
+            return;
+        };
+        self.line = Some(Line {
+            local: self.local,
+            remote,
+        });
+        self.gate.start(now + ctx.policy.hello);
+        ctx.out.push_back(Out::Connected {
+            link: self.link,
+            node: self.node,
+            local: self.local,
+            remote,
+        });
+    }
+
+    fn on_open(&mut self, now: Instant, id: ChannelId, label: &str, ctx: &mut Ctx<'_>) {
+        let Some(stream) = self.rtc.direct_api().sctp_stream_id_by_channel_id(id) else {
+            return;
+        };
+        let threshold = ctx
+            .policy
+            .send_buffer
+            .saturating_sub(ctx.policy.priority_reserve)
+            / 2;
+        let ours = self.opening.contains(&id);
+        self.opening.retain(|o| *o != id);
+        if stream > SIGNAL {
+            // In band: an exchange of this end or of the other end.
+            if !ours && (label != EXCHANGE || self.exchanges >= ctx.policy.max_exchanges) {
+                // A label this end does not know, or too many: close it.
+                let _ = self.guard(ctx, |rtc| rtc.direct_api().close_data_channel(id));
+                return;
+            }
+            self.exchanges += 1;
+        }
+        self.streams.insert(stream, id);
+        self.ids.insert(id, stream);
+        let rtc = &mut self.rtc;
+        let _ = shield(|| {
+            if let Some(mut ch) = rtc.channel(id) {
+                ch.set_buffered_amount_low_threshold(threshold);
+            }
+        });
+        if stream == CONTROL {
+            let challenge = self.gate.challenge(ctx.random.bytes32());
+            self.write_control(&challenge, ctx);
+        } else if ours {
+            ctx.out.push_back(Out::Opened {
+                link: self.link,
+                channel: stream,
+            });
+        } else if stream > SIGNAL {
+            self.up(now, Held::Open(stream), ctx);
+        }
+    }
+
+    /// Gives something of another channel up, or holds it until the line is
+    /// let in.
+    fn up(&mut self, now: Instant, held: Held, ctx: &mut Ctx<'_>) {
+        if self.gate.admitted() {
+            ctx.out.push_back(held_out(self.link, held));
+        } else if !self.gate.hold(held, ctx.policy.held_before_admit) {
+            self.close(
+                now,
+                close::PROTOCOL,
+                "too much came before the hello".into(),
+                ctx,
+            );
+        }
+    }
+
+    fn on_control(&mut self, now: Instant, bytes: &[u8], ctx: &mut Ctx<'_>) {
+        let fresh = ctx.random.bytes32();
+        let steps = self.gate.on_message(
+            bytes,
+            self.line.as_ref(),
+            self.node,
+            ctx.key,
+            ctx.policy,
+            fresh,
+        );
+        for step in steps {
+            match step {
+                Step::Send(message) => {
+                    self.write_control(&message, ctx);
+                }
+                Step::Ask { kind, key } => ctx.out.push_back(Out::Hello {
+                    link: self.link,
+                    kind,
+                    key,
+                }),
+                Step::AskSession { proof, to_check } => ctx.out.push_back(Out::HelloSession {
+                    link: self.link,
+                    proof,
+                    to_check,
+                }),
+                Step::Anonymous => ctx.out.push_back(Out::Anonymous { link: self.link }),
+                Step::Welcomed => {}
+                Step::Close { code, reason } => {
+                    self.close(now, code, reason, ctx);
+                    return;
+                }
+                Step::Remote { code, reason } => {
+                    self.end(Why::Remote { code, reason }, ctx);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Writes a message on a channel, whatever the gate says.
+    fn write(&mut self, stream: u16, bytes: &[u8], ctx: &mut Ctx<'_>) -> bool {
+        let Some(&id) = self.streams.get(&stream) else {
+            return false;
+        };
+        matches!(
+            self.guard(ctx, |rtc| rtc
+                .channel(id)
+                .map(|mut ch| ch.write(true, bytes))),
+            Some(Some(Ok(true)))
+        )
+    }
+
+    fn write_control(&mut self, message: &Control, ctx: &mut Ctx<'_>) -> bool {
+        let mut bytes = Vec::new();
+        if message.encode(&mut bytes).is_err() {
+            return false;
+        }
+        self.write(CONTROL, &bytes, ctx)
+    }
+
+    /// Sends on a channel for the upper layer. False when the line is not
+    /// let in, the channel is not open, or the send buffer has no room.
+    pub(crate) fn send(
+        &mut self,
+        now: Instant,
+        stream: u16,
+        bytes: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        if self.state != State::Open || stream == CONTROL || !self.gate.admitted() {
+            return false;
+        }
+        if !matches!(stream, TREE | SIGNAL) {
+            // Bulk may not use the part of the buffer kept for small
+            // messages.
+            let limit = ctx
+                .policy
+                .send_buffer
+                .saturating_sub(ctx.policy.priority_reserve);
+            let streams: Vec<u16> = self.streams.keys().copied().collect();
+            let total: usize = streams.into_iter().filter_map(|s| self.buffered(s)).sum();
+            if total + bytes.len() > limit {
+                return false;
+            }
+        }
+        let sent = self.write(stream, bytes, ctx);
+        self.drain(now, ctx);
+        sent
+    }
+
+    /// Opens an exchange in band. Gives its channel, which str0m picks.
+    pub(crate) fn open_exchange(&mut self, now: Instant, ctx: &mut Ctx<'_>) -> Option<u16> {
+        if self.state != State::Open
+            || !self.gate.admitted()
+            || self.exchanges + self.opening.len() >= ctx.policy.max_exchanges
+        {
+            return None;
+        }
+        let config = ChannelConfig {
+            label: EXCHANGE.into(),
+            ..ChannelConfig::default()
+        };
+        let id = self.guard(ctx, |rtc| rtc.direct_api().create_data_channel(config))?;
+        // str0m gives the stream id at its next timeout.
+        self.timeout(now, ctx);
+        let stream = self
+            .rtc
+            .direct_api()
+            .sctp_stream_id_by_channel_id(id)
+            .filter(|_| self.state == State::Open);
+        if let Some(stream) = stream {
+            if !self.streams.contains_key(&stream) {
+                self.opening.push(id);
+            }
+            Some(stream)
+        } else {
+            let _ = self.with_rtc(now, ctx, |rtc| rtc.direct_api().close_data_channel(id));
+            None
+        }
+    }
+
+    /// Closes an exchange channel.
+    pub(crate) fn close_channel(&mut self, now: Instant, stream: u16, ctx: &mut Ctx<'_>) -> bool {
+        if stream <= SIGNAL {
+            return false;
+        }
+        let Some(id) = self.streams.remove(&stream) else {
+            return false;
+        };
+        self.ids.remove(&id);
+        self.exchanges = self.exchanges.saturating_sub(1);
+        self.with_rtc(now, ctx, |rtc| rtc.direct_api().close_data_channel(id))
+            .is_some()
+    }
+
+    /// The upper layer lets the line in.
+    pub(crate) fn admit(&mut self, now: Instant, ctx: &mut Ctx<'_>) -> bool {
+        if self.state != State::Open {
+            return false;
+        }
+        let Some((messages, held)) = self.gate.admit(ctx.random.bytes32()) else {
+            return false;
+        };
+        for message in &messages {
+            self.write_control(message, ctx);
+        }
+        for held in held {
+            ctx.out.push_back(held_out(self.link, held));
+        }
+        self.drain(now, ctx);
+        true
+    }
+
+    /// This end closes the line: it says why on CONTROL, then closes when
+    /// that is sent (or after `close_linger`).
+    pub(crate) fn close(&mut self, now: Instant, code: u16, reason: String, ctx: &mut Ctx<'_>) {
+        if self.state != State::Open {
+            return;
+        }
+        let mut reason = reason;
+        if reason.len() > MAX_REASON {
+            let mut end = MAX_REASON;
+            while !reason.is_char_boundary(end) {
+                end -= 1;
+            }
+            reason.truncate(end);
+        }
+        ctx.out.push_back(Out::Closed {
+            link: self.link,
+            why: Why::Local {
+                code,
+                reason: reason.clone(),
+            },
+        });
+        let sent = self.write_control(&Control::Close { code, reason }, ctx);
+        if sent {
+            self.state = State::Closing {
+                until: now + ctx.policy.close_linger,
+            };
+            self.drain(now, ctx);
+        } else {
+            self.shut(ctx);
+        }
+    }
+
+    /// Ends the line now, and says why.
+    pub(crate) fn end(&mut self, why: Why, ctx: &mut Ctx<'_>) {
+        if self.state == State::Open {
+            ctx.out.push_back(Out::Closed {
+                link: self.link,
+                why,
+            });
+        }
+        self.shut(ctx);
+    }
+
+    /// Closes the WebRTC stack (SCTP shutdown, DTLS `close_notify`) and sends
+    /// what that gives.
+    fn shut(&mut self, ctx: &mut Ctx<'_>) {
+        self.state = State::Gone;
+        let rtc = &mut self.rtc;
+        if shield(|| rtc.close()).is_err() {
+            return;
+        }
+        // The close gives a few packets; send them, but no more events.
+        for _ in 0..64 {
+            let rtc = &mut self.rtc;
+            match shield(|| rtc.poll_output()) {
+                Ok(Ok(Output::Transmit(t))) => ctx.out.push_back(Out::Transmit {
+                    from: t.source,
+                    to: t.destination,
+                    tcp: t.proto == Protocol::Tcp,
+                    bytes: t.contents.to_vec(),
+                }),
+                Ok(Ok(Output::Event(_))) => {}
+                _ => break,
+            }
+        }
+    }
+
+    /// The stack broke: the line ends with no more packets.
+    fn fail(&mut self, why: Why, ctx: &mut Ctx<'_>) {
+        if self.state == State::Open {
+            ctx.out.push_back(Out::Closed {
+                link: self.link,
+                why,
+            });
+        }
+        self.state = State::Gone;
+        let rtc = &mut self.rtc;
+        let _ = shield(|| rtc.disconnect());
+    }
+
+    /// For the test of [`Conns::dangerously_panic_in_str0m`]: makes str0m
+    /// panic, with a second channel on the stream of CONTROL.
+    pub(crate) fn panic_in_str0m(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
+        let config = fixed_config(CONTROL, "control");
+        let _ = self.with_rtc(now, ctx, |rtc| rtc.direct_api().create_data_channel(config));
+    }
+}
+
+fn proto(tcp: bool) -> Protocol {
+    if tcp { Protocol::Tcp } else { Protocol::Udp }
+}
+
+fn held_out(link: Link, held: Held) -> Out {
+    match held {
+        Held::Open(channel) => Out::Opened { link, channel },
+        Held::Data(channel, bytes) => Out::Data {
+            link,
+            channel,
+            bytes,
+        },
+        Held::Closed(channel) => Out::ChannelClosed { link, channel },
+    }
+}
