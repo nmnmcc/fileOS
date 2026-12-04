@@ -204,7 +204,8 @@ arbitrary = { version = "1.5.0", default-features = false, features = [
 itertools = { version = "0.14.0", default-features = false, features = [
   "use_std",
 ] }
-# Our dcsctp fork itself, for the str0m fork.
+# Our dcsctp fork itself, for the str0m fork and the congestion tests of
+# fileos-sim.
 dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }
 # Our data-channel-only fork of str0m (vendor/str0m-dc, MIT OR Apache-2.0):
 # ICE, DTLS and SCTP glue. ICE (`is`) and the shared types (`str0m-proto`) come

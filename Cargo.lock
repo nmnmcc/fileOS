@@ -1245,6 +1245,9 @@ dependencies = [
 name = "fileos-sim"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "dcsctp",
+ "fastrand",
  "fileos-core",
  "fileos-dir",
  "fileos-id",
