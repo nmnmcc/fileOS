@@ -60,6 +60,7 @@ const topics = [
         "Self-hosting: authority, access and accounts",
         "自托管：权威、访问与账号",
       ),
+      page("dev/web", "fileos.app: how it is built", "fileos.app：怎样构建"),
       page("dev/identity", "Identity and finding nodes", "身份与查找节点"),
       page("dev/http", "HTTP and the browser", "HTTP 与浏览器"),
       page(

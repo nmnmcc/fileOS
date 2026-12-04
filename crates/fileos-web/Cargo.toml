@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "fileos-web"
+description = "fileOS in the browser: the WebAssembly module of fileos.app, with a plain extern \"C\" interface and CBOR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib is the .wasm for fileos.app (scripts/web.py); rlib lets the tests
+# run on the machine itself.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.fileos]
+portable = true
+
+# Only fileOS crates: no wasm-bindgen, js-sys or web-sys, and no procedural
+# macros of its own.
+[dependencies]
+fileos-core.workspace = true
+fileos-wire.workspace = true
+fileos-id.workspace = true
+
+[lints]
+workspace = true

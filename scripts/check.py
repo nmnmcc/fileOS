@@ -3,8 +3,9 @@
 """Run the checks CI runs.
 
 Formatting (treefmt), the WebAssembly apps, lints, tests, the browser build of
-portable crates, dependency policy and Python type safety (basedpyright,
-"standard" mode). Stops at the first check that fails.
+portable crates, fileos.app (its build, two times to compare the hashes, and its
+TypeScript types and tests), dependency policy and Python type safety
+(basedpyright, "standard" mode). Stops at the first check that fails.
 """
 
 import json
@@ -24,6 +25,9 @@ WASM_TARGET = "wasm32-unknown-unknown"
 # Apps use the standard library on WASI 0.2 (see scripts/apps.py).
 APPS_TARGET = "wasm32-wasip2"
 APPS = ["--package", "fileos-app", "--package", "chat", "--package", "photos"]
+# fileos.app: the TypeScript in web/, with the tools from web/package-lock.json.
+WEB = ROOT / "web"
+WEB_BIN = WEB / "node_modules" / ".bin"
 
 
 def portable_check() -> list[str]:
@@ -80,6 +84,26 @@ CHECKS: list[list[str] | Callable[[], list[str]]] = [
     ],
     ["cargo", "doc", "--workspace", "--no-deps", "--locked"],
     portable_check,  # shared with apps, phone shells and the web app
+    # The extern "C" interface of fileos-web is built only for WebAssembly.
+    [
+        "cargo",
+        "clippy",
+        "--package",
+        "fileos-web",
+        "--target",
+        WASM_TARGET,
+        "--all-targets",
+        "--locked",
+        "--",
+        "-D",
+        "warnings",
+    ],
+    ["npm", "ci", "--prefix", str(WEB), "--no-audit", "--no-fund"],
+    # Builds target/web/, then builds two more times in new folders and fails
+    # if a hash is not the same: two_builds_give_the_same_hash.
+    [sys.executable, str(ROOT / "scripts" / "web.py"), "--twice"],
+    [str(WEB_BIN / "tsc"), "--noEmit", "--project", str(WEB)],
+    [str(WEB_BIN / "vitest"), "run", "--root", str(WEB)],
     ["cargo", "deny", "check"],
     ["cargo", "machete"],
     ["uv", "run", "--locked", "basedpyright"],

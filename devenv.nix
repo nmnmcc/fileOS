@@ -174,7 +174,7 @@ in
     };
   };
 
-  # Every scripts/<name>.py is available as the command <name> (check, budget, docs, ...).
+  # Every scripts/<name>.py is available as the command <name> (check, budget, docs, web, ...).
   # The script comes from the checkout you are in, not from $DEVENV_ROOT, so the
   # commands also work in a worktree from a shell started in the main folder.
   scripts =

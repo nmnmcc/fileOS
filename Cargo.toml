@@ -42,6 +42,7 @@ fileos-auth = { path = "crates/fileos-auth", version = "0.1.0" }
 fileos-dir = { path = "crates/fileos-dir", version = "0.1.0" }
 fileos-content = { path = "crates/fileos-content", version = "0.1.0" }
 fileos-tree = { path = "crates/fileos-tree", version = "0.1.0" }
+fileos-wire = { path = "crates/fileos-wire", version = "0.1.0" }
 fileos-store = { path = "crates/fileos-store", version = "0.1.0" }
 fileos-runtime = { path = "crates/fileos-runtime", version = "0.1.0" }
 fileos-net = { path = "crates/fileos-net", version = "0.1.0" }
@@ -360,3 +361,13 @@ panic = "abort"
 [profile.bench]
 debug = "line-tables-only"
 strip = false
+
+# fileos-web, the WebAssembly module of fileos.app (scripts/web.py). Small,
+# because every page load gets it. Measured: "z" is the smallest (284 KB, 105
+# KB with gzip; "s" 291 KB, 3 is 319 KB).
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
