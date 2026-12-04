@@ -35,7 +35,9 @@ use fileos_core::{Error, Hash, PublicKey, SecretKey, Signature, decode, encode};
 use serde::{Deserialize, Serialize};
 
 pub mod address;
+pub mod fingerprint;
 pub mod name;
+pub mod reach;
 pub mod recovery;
 pub mod rendezvous;
 
