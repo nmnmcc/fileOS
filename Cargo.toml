@@ -204,7 +204,16 @@ arbitrary = { version = "1.5.0", default-features = false, features = [
 itertools = { version = "0.14.0", default-features = false, features = [
   "use_std",
 ] }
-
+# Our dcsctp fork itself, for the str0m fork.
+dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }
+# Our data-channel-only fork of str0m (vendor/str0m-dc, MIT OR Apache-2.0):
+# ICE, DTLS and SCTP glue. ICE (`is`) and the shared types (`str0m-proto`) come
+# unchanged from crates.io. combine parses SDP; crc (for ICE) is small.
+is = { version = "0.12.1", default-features = false }
+str0m-proto = { version = "0.8.0", default-features = false }
+combine = { version = "4.6.9", default-features = false, features = ["std"] }
+# Tests of the str0m fork only: str0m's sans-IO line emulation.
+str0m-netem = { version = "0.5.0", default-features = false }
 # Our fork of dimpl, DTLS for WebRTC (vendor/dimpl, MIT OR Apache-2.0). Its
 # only crypto back end is ring. The crates below it are for the fork only
 # (log is above, with dcsctp).
@@ -311,6 +320,12 @@ opt-level = 0
 # Give them the same level as other dependencies: the simulations in their
 # tests send hundreds of MB.
 [profile.dev.package.dcsctp]
+opt-level = 1
+
+[profile.dev.package.dimpl]
+opt-level = 1
+
+[profile.dev.package.str0m]
 opt-level = 1
 
 [profile.release]

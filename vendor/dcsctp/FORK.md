@@ -46,16 +46,17 @@ upstream.
    gave 0.22 MB/s; with the fix it gave 10.95 MB/s. TCP does the same on an
    RTO (RFC 5681 section 3.1, RFC 6582 section 4). The C++ dcsctp in browsers
    has the same code. Test: `a_t3_during_fast_recovery_lets_slow_start_grow`.
-4. The socket is `Send`. The event sink that the socket, the send queue and
+4. The socket is `Send` and `Sync`. The event sink that the socket, the send queue and
    the retransmission queue share was `Rc<RefCell<dyn EventSink>>`; it is now
    `Arc<Mutex<dyn EventSink>>`, and `EventSink` needs `Send` (`src/lib.rs`,
    `src/socket/*.rs`, `src/tx/send_queue.rs`,
    `src/tx/retransmission_queue.rs`). The socket time was
    `Rc<RefCell<SocketTime>>` and is now a plain `SocketTime` field. The
-   callback of `ThresholdWatcher` needs `Send`. The `DcSctpSocket` trait needs
-   `Send`, so `Box<dyn DcSctpSocket>` is `Send`. str0m checks that its `Rtc`
-   is `Send`. The lock is never held across a call, so it is never taken
-   twice. Test: `tests/send.rs` (`socket_is_send`).
+   callback of `ThresholdWatcher` needs `Send` and `Sync`. The `DcSctpSocket`
+   trait needs `Send` and `Sync`, so `Box<dyn DcSctpSocket>` is `Send` and
+   `Sync`. str0m checks that its `Rtc` is `Send` and `Sync` (upstream str0m's
+   `rtc_is_send` test). The lock is never held across a call, so it is never
+   taken twice. Test: `tests/send.rs` (`socket_is_send`).
 5. Runs that give the same result for a seed, for fileos-sim.
    - The new `dcsctp::seed_thread_rng(seed)` (`src/lib.rs`) seeds the
      fastrand generator of the calling thread. Sockets take their
@@ -69,6 +70,20 @@ upstream.
      request in that order.
    - Tests: `tests/seed.rs`.
 
+6. Undo a spurious T3-rtx expiry
+   (`RetransmissionQueue::maybe_undo_rto` in `src/tx/retransmission_queue.rs`).
+   When T3-rtx expires, cwnd goes to one MTU and ssthresh to half of cwnd.
+   If the round trip time only went up (the SACK was late, nothing was lost),
+   congestion avoidance then needs one round trip for each MTU to get back.
+   The peer reports each TSN that it gets again (RFC 9260, section 6.2). When
+   the TSN that T3-rtx expired for is reported as many times as T3-rtx sent it
+   again, every copy arrived, the first one too, so the expiry was spurious:
+   cwnd and ssthresh go back to what they were. This is the undo of RFC 3708
+   (D-SACK in TCP) for SCTP. A lost report only means no undo; any fast
+   retransmit (real loss) stops the undo. The str0m test `data_channel_flood`
+   (1 s of one-way delay that comes all at once) found it: 6022 of 10000
+   writes went in before, 9612 after (more than 9000 is needed).
+
 ## Tests we added
 
 All upstream tests are kept and pass (548 run, 2 are `#[ignore]` upstream).
@@ -76,6 +91,10 @@ Our tests:
 
 - `a_t3_during_fast_recovery_lets_slow_start_grow` in
   `src/tx/retransmission_queue.rs` (change 3).
+- `a_spurious_t3_is_undone_when_the_peer_reports_a_duplicate`,
+  `a_t3_is_undone_when_every_copy_arrived` and
+  `a_t3_is_not_undone_when_only_some_copies_arrived` in
+  `src/tx/retransmission_queue.rs` (change 6).
 - `tests/send.rs`: `socket_is_send` (change 4).
 - `tests/seed.rs`: the same seed gives the same packets and the same stream
   reset (change 5).

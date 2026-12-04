@@ -1,0 +1,54 @@
+# The fileOS fork of str0m: WebRTC data channels only (ICE, DTLS, SCTP), on
+# our forks of dcsctp and dimpl. See FORK.md for the upstream commit and every
+# change. The upstream Cargo.toml is at str0m commit 481357da.
+
+[package]
+name = "str0m"
+version = "0.26.0"
+authors = [
+  "Martin Algesten <martin@algesten.se>",
+  "Hugo Tunius <h@tunius.se>",
+  "Davide Bertola <dade@dadeb.it>",
+]
+description = "WebRTC data channels in Sans-IO style (the fileOS fork of str0m)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/algesten/str0m"
+readme = "README.md"
+keywords = ["webrtc", "datachannel", "sctp"]
+categories = ["network-programming"]
+edition = "2024"
+rust-version = "1.89.0"
+publish = false
+
+[features]
+# Redacts personally identifiable information (PII) from logs debug and above.
+pii = ["str0m-proto/pii", "is/pii"]
+
+[dependencies]
+tracing.workspace = true
+combine.workspace = true
+subtle.workspace = true
+serde = { workspace = true, features = ["derive"] }
+bytes.workspace = true
+ring.workspace = true
+
+# Our forks, in vendor/.
+dimpl.workspace = true
+dcsctp.workspace = true
+
+# ICE and the shared types, unchanged from crates.io.
+is.workspace = true
+str0m-proto.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+str0m-netem.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+
+# The fork keeps upstream's code style, not the lints of fileOS.
+[lints.cargo]
+missing_lints_inheritance = "allow"
+
+# Upstream's style: nested `if`, not let chains.
+[lints.clippy]
+collapsible_if = "allow"

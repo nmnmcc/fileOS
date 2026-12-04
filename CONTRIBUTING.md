@@ -121,6 +121,7 @@ wit/
 vendor/             forks of outside crates that we own, each with its own license
   dcsctp            SCTP for WebRTC data channels (Apache-2.0)
   dimpl             DTLS 1.2 and 1.3, with the fileOS ring provider (MIT OR Apache-2.0)
+  str0m-dc          WebRTC data channels only: ICE, DTLS on dimpl, SCTP on dcsctp (MIT OR Apache-2.0)
 ```
 
 `fileos-tree` is the data layer of the planned design (see the docs page "Self-hosting: the authority, access and accounts"). It is not in `default-members`, so `cargo build` and `budget` do not build it until the node uses it; `check` builds and tests it. Parts that are not built yet panic with "not built yet" and the name of the work package, so no test passes on an empty answer.
