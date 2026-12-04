@@ -165,6 +165,21 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
   shows a line with no limits and no fileOS policy that gives no `Closed` in
   600 s.
 
+## 6. STUN by its ICE credentials only
+
+- New `Rtc::accepts_stun` (in `src/lib.rs`, after `accepts`). It says if a
+  STUN packet is for this `Rtc` by the ICE agent's `accepts_message` only:
+  the user name and integrity of a binding request, or the transaction of a
+  response. It does not look at the address.
+- Why: `Rtc::accepts` takes every packet from the nominated address first,
+  STUN too, before it looks at the user name. When a peer starts again on
+  the same port and makes a new connection, the old `Rtc` took the STUN
+  checks of the new one, and the new one never connected (it was closed
+  after 30 s, when ICE found no way through). fileos-rtc gives STUN to the
+  line whose credentials it has, with this call. `accepts` is as upstream.
+- Test: fileos-rtc `a_node_that_starts_again_on_the_same_port_connects_at_once`
+  and `a_second_line_on_the_same_addresses_takes_the_place_of_the_first`.
+
 ## Tests
 
 Upstream `481357da` has unit tests in `src/` and test files in `tests/`.

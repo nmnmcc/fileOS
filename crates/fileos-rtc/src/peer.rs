@@ -102,6 +102,13 @@ pub(crate) struct Peer {
     /// Channels opened in band that are open now.
     exchanges: usize,
     pub gate: Gate,
+    /// Channels whose last send was refused for lack of room, with the size
+    /// of that send. [`Out::Writable`] comes for each when it fits again.
+    blocked: BTreeMap<u16, usize>,
+    /// A DTLS record came on this line. For WebRTC-direct, a session that a
+    /// browser really started gets one within a round trip; a spoofed one
+    /// made from one STUN packet does not.
+    pub dtls_seen: bool,
     next: Instant,
     state: State,
 }
@@ -125,12 +132,13 @@ impl Peer {
         local: [u8; 32],
         now: Instant,
     ) -> Self {
+        let direct = matches!(setup, Setup::Direct);
         Self {
             link,
             rtc,
             node,
             setup,
-            times: Times::new(now),
+            times: Times::new(now, direct),
             local,
             line: None,
             streams: BTreeMap::new(),
@@ -138,6 +146,8 @@ impl Peer {
             opening: Vec::new(),
             exchanges: 0,
             gate: Gate::default(),
+            blocked: BTreeMap::new(),
+            dtls_seen: false,
             next: now,
             state: State::Open,
         }
@@ -227,6 +237,26 @@ impl Peer {
         shield(|| rtc.accepts(&Input::Receive(now, r))).unwrap_or(false)
     }
 
+    /// Says if str0m takes this STUN packet by its ICE credentials only (not
+    /// by the address it came from). `None` when it is not STUN.
+    pub(crate) fn accepts_stun(
+        &mut self,
+        now: Instant,
+        from: SocketAddr,
+        to: SocketAddr,
+        tcp: bool,
+        bytes: &[u8],
+    ) -> Option<bool> {
+        if self.state == State::Gone {
+            return Some(false);
+        }
+        let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
+            return Some(false);
+        };
+        let rtc = &self.rtc;
+        shield(|| rtc.accepts_stun(&Input::Receive(now, r))).unwrap_or(Some(false))
+    }
+
     pub(crate) fn receive(
         &mut self,
         now: Instant,
@@ -242,6 +272,8 @@ impl Peer {
         let Ok(r) = Receive::new(proto(tcp), from, to, bytes) else {
             return;
         };
+        // RFC 7983: the first byte of a DTLS record is 20 to 63.
+        self.dtls_seen |= bytes.first().is_some_and(|b| (20..=63).contains(b));
         match self.guard(ctx, |rtc| rtc.handle_input(Input::Receive(now, r))) {
             None => return,
             // A bad datagram (junk, or a DTLS record that does not check)
@@ -255,6 +287,7 @@ impl Peer {
         }
         self.drain(now, ctx);
         self.settle(now, ctx);
+        self.wake_writers(ctx);
     }
 
     pub(crate) fn timeout(&mut self, now: Instant, ctx: &mut Ctx<'_>) {
@@ -271,6 +304,7 @@ impl Peer {
         }
         self.drain(now, ctx);
         self.settle(now, ctx);
+        self.wake_writers(ctx);
     }
 
     /// The timers of fileOS: the hello, the dead-line policy and the close.
@@ -307,6 +341,58 @@ impl Peer {
         shield(|| rtc.channel(id).map(|mut ch| ch.buffered_amount()))
             .ok()
             .flatten()
+    }
+
+    /// The bytes on all open channels that the other end has not
+    /// acknowledged.
+    fn total_buffered(&mut self) -> usize {
+        let streams: Vec<u16> = self.streams.keys().copied().collect();
+        streams.into_iter().filter_map(|s| self.buffered(s)).sum()
+    }
+
+    /// The most bytes that may wait on the line when one more message goes on
+    /// `stream`: bulk may not use the part of the buffer kept for small
+    /// messages.
+    fn limit(stream: u16, policy: &ConnPolicy) -> usize {
+        if matches!(stream, TREE | SIGNAL) {
+            policy.send_buffer
+        } else {
+            policy.send_buffer.saturating_sub(policy.priority_reserve)
+        }
+    }
+
+    /// Gives [`Out::Writable`] for every channel whose refused send fits now.
+    ///
+    /// It looks at the bytes of the whole line, not at one channel: with two
+    /// bulk channels, each can stay under a threshold of its own while
+    /// together they fill the buffer, and then no channel would ever cross
+    /// its threshold. To not wake the caller for every acknowledgement, a
+    /// channel is woken only when the line has at most half its limit
+    /// waiting.
+    fn wake_writers(&mut self, ctx: &mut Ctx<'_>) {
+        if self.blocked.is_empty() || self.state != State::Open || !self.gate.admitted() {
+            return;
+        }
+        let total = self.total_buffered();
+        let streams = &self.streams;
+        let mut woken = Vec::new();
+        self.blocked.retain(|&stream, &mut len| {
+            if !streams.contains_key(&stream) {
+                return false;
+            }
+            let limit = Self::limit(stream, ctx.policy);
+            if total + len <= limit && total <= limit / 2 {
+                woken.push(stream);
+                return false;
+            }
+            true
+        });
+        for channel in woken {
+            ctx.out.push_back(Out::Writable {
+                link: self.link,
+                channel,
+            });
+        }
     }
 
     /// The one rule of str0m: after every change, poll until a timeout.
@@ -373,17 +459,6 @@ impl Peer {
                     self.up(now, Held::Closed(stream), ctx);
                 }
             }
-            Event::ChannelBufferedAmountLow(id) => {
-                if let Some(&channel) = self.ids.get(&id)
-                    && channel != CONTROL
-                    && self.gate.admitted()
-                {
-                    ctx.out.push_back(Out::Writable {
-                        link: self.link,
-                        channel,
-                    });
-                }
-            }
             Event::Closed => self.fail(Why::Stack("the line was closed".into()), ctx),
             _ => {}
         }
@@ -421,11 +496,6 @@ impl Peer {
         let Some(stream) = self.rtc.direct_api().sctp_stream_id_by_channel_id(id) else {
             return;
         };
-        let threshold = ctx
-            .policy
-            .send_buffer
-            .saturating_sub(ctx.policy.priority_reserve)
-            / 2;
         let ours = self.opening.contains(&id);
         self.opening.retain(|o| *o != id);
         if stream > SIGNAL {
@@ -439,12 +509,6 @@ impl Peer {
         }
         self.streams.insert(stream, id);
         self.ids.insert(id, stream);
-        let rtc = &mut self.rtc;
-        let _ = shield(|| {
-            if let Some(mut ch) = rtc.channel(id) {
-                ch.set_buffered_amount_low_threshold(threshold);
-            }
-        });
         if stream == CONTROL {
             let challenge = self.gate.challenge(ctx.random.bytes32());
             self.write_control(&challenge, ctx);
@@ -542,24 +606,24 @@ impl Peer {
         bytes: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        if self.state != State::Open || stream == CONTROL || !self.gate.admitted() {
+        if self.state != State::Open
+            || stream == CONTROL
+            || !self.gate.admitted()
+            || !self.streams.contains_key(&stream)
+        {
             return false;
         }
-        if !matches!(stream, TREE | SIGNAL) {
-            // Bulk may not use the part of the buffer kept for small
-            // messages.
-            let limit = ctx
-                .policy
-                .send_buffer
-                .saturating_sub(ctx.policy.priority_reserve);
-            let streams: Vec<u16> = self.streams.keys().copied().collect();
-            let total: usize = streams.into_iter().filter_map(|s| self.buffered(s)).sum();
-            if total + bytes.len() > limit {
-                return false;
-            }
+        let limit = Self::limit(stream, ctx.policy);
+        let fits = self.total_buffered() + bytes.len() <= limit;
+        let sent = fits && self.write(stream, bytes, ctx);
+        if !sent && self.state == State::Open && bytes.len() <= limit {
+            // No room now: say when there is. (A message larger than the
+            // limit never fits; no `Writable` comes for it.)
+            self.blocked.insert(stream, bytes.len());
         }
-        let sent = self.write(stream, bytes, ctx);
-        self.drain(now, ctx);
+        if fits {
+            self.drain(now, ctx);
+        }
         sent
     }
 
@@ -693,8 +757,9 @@ impl Peer {
         }
     }
 
-    /// The stack broke: the line ends with no more packets.
-    fn fail(&mut self, why: Why, ctx: &mut Ctx<'_>) {
+    /// The stack broke, or the line lost its place: it ends with no more
+    /// packets.
+    pub(crate) fn fail(&mut self, why: Why, ctx: &mut Ctx<'_>) {
         if self.state == State::Open {
             ctx.out.push_back(Out::Closed {
                 link: self.link,

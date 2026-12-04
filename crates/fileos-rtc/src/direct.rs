@@ -21,6 +21,16 @@
 //! and [`ConnPolicy::max_unadmitted`](crate::ConnPolicy::max_unadmitted)),
 //! so a flood of STUN packets cannot fill memory.
 //!
+//! That first packet needs no way back, so its address can be a lie, and
+//! a flood of them costs one packet each. So at the limit a new session
+//! takes the place of an old one with no DTLS yet (one that got no DTLS
+//! record at all goes first, then the oldest), and a session with no DTLS
+//! after [`ConnPolicy::direct_dtls`](crate::ConnPolicy::direct_dtls)
+//! closes. A real browser sends its `ClientHello` one round trip after its
+//! first check, so the flood does not push it out. A direct session never
+//! takes the address pair of a line made by signaling, or of a session with
+//! DTLS.
+//!
 //! The browser is the DTLS client and opens the SCTP association; the node
 //! is the DTLS server. Both make the four fixed channels, negotiated out of
 //! band.

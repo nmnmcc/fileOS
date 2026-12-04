@@ -9,10 +9,14 @@
 //! is no aws-lc, OpenSSL or `RustCrypto` back end, and no sctp-proto.
 //!
 //! Everything here is sans-IO: [`Conns`] has no sockets, no threads and no
-//! clock. The caller gives it datagrams and the time (`Instant`), and takes
-//! packets to send and events. One `Conns` serves many lines on the same
-//! sockets: a datagram goes to the line that took datagrams from its address
-//! before, else to the line whose ICE takes it.
+//! clock. The caller gives it datagrams and the time (an `Instant`, and the
+//! wall clock in milliseconds since 1970), and takes packets to send and
+//! events. One `Conns` serves many lines on the same sockets. A STUN packet
+//! goes to the line whose ICE credentials it has. Another datagram goes to
+//! the line that took datagrams from its address pair before, else to the
+//! line whose ICE takes it. One address pair is for one line: a good STUN
+//! check of a new line moves the pair to it, and the old line closes
+//! ([`Why::Replaced`]).
 //!
 //! - [`dtls`]: the DTLS key and certificate of the node, made once at random
 //!   and kept in the data directory. The node key signs its fingerprint

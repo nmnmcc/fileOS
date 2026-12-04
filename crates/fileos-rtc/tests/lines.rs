@@ -14,7 +14,7 @@ use common::*;
 use fileos_id::fingerprint::{FingerprintProof, to_sdp};
 use fileos_id::reach::{Candidate, CandidateKind};
 use fileos_id::rendezvous::SignalPayload;
-use fileos_rtc::{ConnPolicy, MAX_DATAGRAM, Out, Why};
+use fileos_rtc::{ConnPolicy, Link, MAX_DATAGRAM, Out, Why};
 use fileos_wire::{CONTENT, CONTROL, MAX_FRAME, SIGNAL, TREE};
 
 #[test]
@@ -1056,4 +1056,179 @@ fn candidates_trickle_to_a_line_that_connects() {
     w.node(a).conns.on_signal(now, Some(kb), answer).unwrap();
     assert!(w.run_until(Duration::from_secs(5), |w| admitted(w.node(a))
         && admitted(w.node(b))));
+}
+
+/// Whether the node let in the line `link` (a known key said hello on it).
+fn let_in(node: &Node, link: Link) -> bool {
+    node.log
+        .iter()
+        .any(|(_, o)| matches!(o, Out::Hello { link: l, .. } if *l == link))
+}
+
+/// The lines of a node, both ways, carry a message.
+fn carries(w: &mut World, a: usize, la: Link, b: usize, lb: Link) {
+    let (to_b, to_a) = (format!("to b on {la}"), format!("to a on {lb}"));
+    assert!(w.node(a).conns.send(la, TREE, to_b.as_bytes()));
+    assert!(w.node(b).conns.send(lb, TREE, to_a.as_bytes()));
+    w.run_for(Duration::from_millis(200));
+    assert_eq!(w.node(b).got(lb, TREE), to_b.as_bytes());
+    assert_eq!(w.node(a).got(la, TREE), to_a.as_bytes());
+}
+
+/// B stops and starts again on the same address (nodes keep their ports),
+/// while A still has the old line. B connects again at once: the STUN
+/// checks of the new line go to it by their ICE credentials, not to the old
+/// line by the address, and the old line on A gives its place.
+#[test]
+fn a_node_that_starts_again_on_the_same_port_connects_at_once() {
+    let (mut w, a, b, la, _) = two_nodes(ConnPolicy::default());
+    let (ka, kb) = (key(1).public(), key(2).public());
+    let now = w.now;
+    let mut fresh = Node::new(2, identity(1), ConnPolicy::default(), now);
+    fresh.known.push(ka);
+    w.ends[b] = End::Node(Box::new(fresh));
+    let (lb, offer) = w.node(b).conns.connect(now, ka).unwrap();
+    let answer = w
+        .node(a)
+        .conns
+        .on_signal(now, Some(kb), offer)
+        .unwrap()
+        .unwrap();
+    w.node(b).conns.on_signal(now, Some(ka), answer).unwrap();
+    let start = w.now;
+    let up = w.run_until(Duration::from_secs(5), |w| {
+        let la2 = w.node(a).connected().get(1).map(|c| c.0);
+        let_in(w.node(b), lb) && la2.is_some_and(|l| let_in(w.node(a), l))
+    });
+    assert!(up, "the new line is up on both ends");
+    println!("connected again after {:?}", w.now - start);
+    assert!(w.now - start < Duration::from_secs(1));
+    let la2 = w.node(a).connected()[1].0;
+    assert_eq!(w.node(a).closed(la), Some(&Why::Replaced { by: la2 }));
+    assert_eq!(w.node(a).conns.stats().replaced, 1);
+    assert_eq!(w.node(a).conns.stats().lines, 1);
+    assert!(w.node(b).closed(lb).is_none());
+    carries(&mut w, a, la2, b, lb);
+}
+
+/// A second line between the same two addresses while the first lives: the
+/// datagrams of one address pair can go to one line only, so the new line
+/// takes the place of the old one on both ends.
+#[test]
+fn a_second_line_on_the_same_addresses_takes_the_place_of_the_first() {
+    let (mut w, a, b, la, lb) = two_nodes(ConnPolicy::default());
+    let (ka, kb) = (key(1).public(), key(2).public());
+    let now = w.now;
+    let (la2, offer) = w.node(a).conns.connect(now, kb).unwrap();
+    let answer = w
+        .node(b)
+        .conns
+        .on_signal(now, Some(ka), offer)
+        .unwrap()
+        .unwrap();
+    w.node(a).conns.on_signal(now, Some(kb), answer).unwrap();
+    let up = w.run_until(Duration::from_secs(5), |w| {
+        let lb2 = w.node(b).connected().get(1).map(|c| c.0);
+        let_in(w.node(a), la2) && lb2.is_some_and(|l| let_in(w.node(b), l))
+    });
+    assert!(up, "the second line is up on both ends");
+    let lb2 = w.node(b).connected()[1].0;
+    assert_eq!(w.node(a).closed(la), Some(&Why::Replaced { by: la2 }));
+    assert_eq!(w.node(b).closed(lb), Some(&Why::Replaced { by: lb2 }));
+    carries(&mut w, a, la2, b, lb2);
+}
+
+/// One STUN check with the credentials of a new line (anyone who read its
+/// SDP, such as a relay of the signals, can make one), sent from the address
+/// of a line that works: the new line takes it, but it does not take the
+/// address pair from the old line, because ICE of the new line is not up.
+#[test]
+fn one_stun_check_does_not_take_the_pair_of_a_working_line() {
+    let (mut w, a, b, la, lb) = two_nodes(ConnPolicy::default());
+    let (a_addr, b_addr) = (w.node(a).addr, w.node(b).addr);
+    let now = w.now;
+    // A starts a second line to B; the offer goes only to the relay.
+    let (la2, offer) = w.node(a).conns.connect(now, key(2).public()).unwrap();
+    let SignalPayload::Offer { sdp, .. } = offer else {
+        panic!("an offer");
+    };
+    let (ufrag, pwd) = ice_creds(&sdp);
+    let before = w.node(a).conns.stats().unrouted;
+    w.node(a)
+        .conns
+        .datagram(now, b_addr, a_addr, false, &check(&ufrag, &pwd));
+    assert_eq!(
+        w.node(a).conns.stats().unrouted,
+        before,
+        "the new line took the check"
+    );
+    w.flush();
+    assert_eq!(w.node(a).conns.stats().replaced, 0);
+    assert!(w.node(a).closed(la).is_none());
+    assert!(w.node(a).closed(la2).is_none());
+    carries(&mut w, a, la, b, lb);
+}
+
+/// Two bulk channels (CONTENT and an exchange, as a proxy has) fill the
+/// bulk part of the send buffer together, while each stays under half of
+/// it. `Writable` still comes for both, and then they can send again.
+#[test]
+fn two_bulk_channels_get_writable() {
+    let (mut w, a, b, la, lb) = two_nodes(ConnPolicy::default());
+    let exchange = w.node(a).conns.open_exchange(la).unwrap();
+    w.run_for(Duration::from_millis(200));
+    w.bottlenecks.insert(
+        addr(1),
+        Bottleneck {
+            rate: 1_000_000,
+            queue: Duration::from_millis(100),
+        },
+    );
+    let chunk = vec![7u8; 16 * 1024];
+    let mut sent = 0;
+    loop {
+        let x = w.node(a).conns.send(la, CONTENT, &chunk);
+        let y = w.node(a).conns.send(la, exchange, &chunk);
+        sent += usize::from(x) + usize::from(y);
+        if !x && !y {
+            break;
+        }
+    }
+    let before = w.node(a).log.len();
+    let writable = |w: &mut World, channel: u16| {
+        w.node(a).log[before..].iter().any(|(_, o)| {
+            matches!(o, Out::Writable { link, channel: c } if *link == la && *c == channel)
+        })
+    };
+    let both = w.run_until(Duration::from_secs(10), |w| {
+        writable(w, CONTENT) && writable(w, exchange)
+    });
+    println!(
+        "{sent} chunks of 16 KiB were taken; Writable for both after {:?}",
+        w.elapsed()
+    );
+    assert!(both, "a Writable comes for each refused channel");
+    assert!(w.node(a).conns.send(la, CONTENT, &chunk));
+    assert!(w.node(a).conns.send(la, exchange, &chunk));
+    w.run_for(Duration::from_secs(5));
+    let got = w.node(b).got(lb, CONTENT).len() + w.node(b).got(lb, exchange).len();
+    assert_eq!(got, (sent + 2) * chunk.len(), "every byte came");
+}
+
+/// The wall clock is the caller's: the proofs of a node expire by the time
+/// given to `Conns::new`, and no clock of the host is read.
+#[test]
+fn proofs_use_the_wall_clock_of_the_caller() {
+    let mut w = World::new();
+    let a = w.add_node(1, identity(0), ConnPolicy::default());
+    let now = w.now;
+    let (_, offer) = w.node(a).conns.connect(now, key(2).public()).unwrap();
+    let SignalPayload::Offer {
+        proof: Some(proof), ..
+    } = offer
+    else {
+        panic!("an offer with a proof");
+    };
+    let lifetime = w.node(a).conns.policy().proof_lifetime;
+    assert_eq!(proof.expires, UNIX + lifetime.as_millis() as u64);
 }

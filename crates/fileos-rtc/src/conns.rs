@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fileos_core::{Error, Hash, PublicKey, SecretKey};
 use fileos_id::fingerprint::FingerprintProof;
@@ -90,8 +90,9 @@ pub enum Out {
     Opened { link: Link, channel: u16 },
     /// An exchange channel closed.
     ChannelClosed { link: Link, channel: u16 },
-    /// The send buffer of the line has room again: try every channel that
-    /// waits.
+    /// A send on `channel` was refused for lack of room, and the line has
+    /// room for it again: send again. It comes once for each refused
+    /// channel, when the whole line has at most half of its limit waiting.
     Writable { link: Link, channel: u16 },
     /// The line is over. Nothing more comes for it.
     Closed { link: Link, why: Why },
@@ -118,6 +119,14 @@ pub enum Why {
     /// The WebRTC stack ended it: DTLS or SCTP closed, an error (such as a
     /// fingerprint that does not match), or a panic.
     Stack(String),
+    /// A newer line on the same address pair took its place. All datagrams
+    /// of one address pair go to one line, so the old line cannot work any
+    /// more. This is what happens when the other end started again on the
+    /// same port and made a new line.
+    Replaced { by: Link },
+    /// A WebRTC-direct session with no DTLS yet gave its place to a newer
+    /// one, at [`ConnPolicy::max_direct`].
+    Evicted,
 }
 
 /// Numbers about the lines, for tests and for the logs.
@@ -140,6 +149,11 @@ pub struct Stats {
     pub unrouted: u64,
     /// Offers and sessions refused by a limit.
     pub refused: u64,
+    /// WebRTC-direct sessions with no DTLS that gave their place to newer
+    /// ones.
+    pub evicted: u64,
+    /// Lines that a newer line on the same address pair took the place of.
+    pub replaced: u64,
 }
 
 /// Random bytes: from the system, or from a seed in tests.
@@ -217,11 +231,18 @@ pub struct Conns {
 }
 
 impl Conns {
-    /// The lines of the node with this DTLS identity and node key.
-    pub fn new(identity: DtlsIdentity, key: SecretKey, now: Instant, policy: ConnPolicy) -> Self {
-        let unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+    /// The lines of the node with this DTLS identity and node key. The
+    /// caller gives the time: `now`, and `unix_ms`, the wall clock at `now`
+    /// in milliseconds since 1970. Fingerprint proofs need the wall clock:
+    /// the proofs of this node expire by it, and those of other ends are
+    /// checked against it.
+    pub fn new(
+        identity: DtlsIdentity,
+        key: SecretKey,
+        now: Instant,
+        unix_ms: u64,
+        policy: ConnPolicy,
+    ) -> Self {
         Self {
             identity,
             key,
@@ -234,15 +255,14 @@ impl Conns {
             next_link: 1,
             random: Random::System(SystemRandom::new()),
             seed: None,
-            clock: (now, unix),
+            clock: (now, unix_ms),
             last_now: now,
             stats: Stats::default(),
         }
     }
 
     /// Says that the wall clock shows `unix_ms` (milliseconds since 1970) at
-    /// `now`. Fingerprint proofs need the wall clock. Without this call, it
-    /// is read once in [`Self::new`].
+    /// `now`: for when the caller sees that the wall clock moved.
     pub fn set_unix_time(&mut self, now: Instant, unix_ms: u64) {
         self.clock = (now, unix_ms);
     }
@@ -425,15 +445,48 @@ impl Conns {
     }
 
     /// Says if a line from another end may come now.
-    fn room_for_incoming(&mut self, direct: bool) -> bool {
+    fn has_room(&self, direct: bool) -> bool {
         let stats = self.stats();
-        let room = stats.lines < self.policy.max_lines
+        stats.lines < self.policy.max_lines
             && stats.unadmitted < self.policy.max_unadmitted
-            && (!direct || stats.direct_unadmitted < self.policy.max_direct);
+            && (!direct || stats.direct_unadmitted < self.policy.max_direct)
+    }
+
+    /// Says if a line from another end may come now, and counts a refusal.
+    fn room_for_incoming(&mut self, direct: bool) -> bool {
+        let room = self.has_room(direct);
         if !room {
             self.stats.refused += 1;
         }
         room
+    }
+
+    /// Makes room for a new WebRTC-direct session: a session with no DTLS
+    /// yet goes. A session is made from one STUN packet that needs no way
+    /// back, so its sender can lie about its address; if the newest were
+    /// refused, a few such packets would keep every browser out. A session
+    /// with DTLS has shown that it gets packets back, so it stays. Of the
+    /// others, one that got no DTLS record at all goes first (a browser sends
+    /// its `ClientHello` one round trip after its first check), then the
+    /// oldest.
+    fn evict_direct(&mut self) -> bool {
+        let victim = self
+            .peers
+            .values()
+            .filter(|p| {
+                matches!(p.setup, Setup::Direct)
+                    && p.is_open()
+                    && !p.gate.admitted()
+                    && !p.times.dtls
+            })
+            .min_by_key(|p| (p.dtls_seen, p.times.started, p.link))
+            .map(|p| p.link);
+        let Some(victim) = victim else {
+            return false;
+        };
+        self.stats.evicted += 1;
+        self.on_peer(victim, |peer, ctx| peer.fail(Why::Evicted, ctx));
+        true
     }
 
     /// Starts a line to `node`. Gives the line and the offer to send to
@@ -749,24 +802,42 @@ impl Conns {
         }
         let stun = bytes.first().is_some_and(|b| *b < 2);
         let route = (from, to, tcp);
-        // First the line that took datagrams from this address before: the
-        // first DTLS packet may come before str0m knows the address as
-        // nominated, and `accepts` would say no (spike S1, finding 3).
-        let mut link = self.routes.get(&route).copied().filter(|link| {
-            !stun
-                || self
-                    .peers
-                    .get_mut(link)
-                    .is_some_and(|p| p.accepts(now, from, to, tcp, bytes))
-        });
-        if link.is_none() {
-            link = self
-                .peers
-                .values_mut()
-                .find_map(|p| p.accepts(now, from, to, tcp, bytes).then_some(p.link));
-        }
+        let routed = self.routes.get(&route).copied();
+        // STUN goes to the line whose ICE credentials it has, never by its
+        // address alone: when the other end starts again on the same port
+        // and makes a new line, the old line would take the checks of the
+        // new one (str0m's `accepts` takes everything from the nominated
+        // address first).
+        let mut by_credentials = false;
+        let mut link = if stun {
+            let mut takes = |p: &mut Peer| match p.accepts_stun(now, from, to, tcp, bytes) {
+                Some(yes) => {
+                    by_credentials = yes;
+                    yes
+                }
+                None => p.accepts(now, from, to, tcp, bytes),
+            };
+            routed
+                .filter(|l| self.peers.get_mut(l).is_some_and(&mut takes))
+                .or_else(|| {
+                    self.peers
+                        .values_mut()
+                        .find_map(|p| takes(p).then_some(p.link))
+                })
+        } else {
+            // Other packets first go to the line that took datagrams from
+            // this address before: the first DTLS packet may come before
+            // str0m knows the address as nominated, and `accepts` would say
+            // no (spike S1, finding 3).
+            routed.or_else(|| {
+                self.peers
+                    .values_mut()
+                    .find_map(|p| p.accepts(now, from, to, tcp, bytes).then_some(p.link))
+            })
+        };
         if link.is_none() && stun && self.policy.direct && self.policy.unknown_peers {
             link = self.new_direct(now, from, to, tcp, bytes);
+            by_credentials = link.is_some();
         }
         let Some(link) = link else {
             self.stats.unrouted += 1;
@@ -774,14 +845,59 @@ impl Conns {
         };
         // A line has a few addresses (one for each candidate pair), so a
         // peer that sends from very many addresses does not grow the map.
-        if !self.routes.contains_key(&route)
-            && self.routes.values().filter(|l| **l == link).count() < MAX_ROUTES
-        {
+        if routed.is_none() && self.routes.values().filter(|l| **l == link).count() < MAX_ROUTES {
             self.routes.insert(route, link);
         }
         self.on_peer(link, |peer, ctx| {
             peer.receive(now, from, to, tcp, bytes, ctx);
         });
+        if let Some(old) = routed
+            && old != link
+            && by_credentials
+            && self
+                .peers
+                .get(&link)
+                .is_some_and(|p| p.times.ice_up.is_some())
+        {
+            self.move_route(route, old, link);
+        }
+    }
+
+    /// STUN with the credentials of the line `new` came on the address pair
+    /// `route` of the line `old`, and ICE of `new` is up. Then the other end
+    /// uses `new` on that pair now, and the datagrams of the pair go to it.
+    /// When `old` has no other pair, it cannot work any more, and it closes
+    /// with [`Why::Replaced`].
+    ///
+    /// ICE of the new line works on the pair before this (its STUN goes by
+    /// credentials, not by the pair), so the pair moves only when ICE says
+    /// the other end answers there, and before DTLS starts on it. One STUN
+    /// packet that a relay of the signals could make is not enough.
+    ///
+    /// A line made by signaling may take the pair from any line. A
+    /// WebRTC-direct session is made by anyone who sends one packet, from an
+    /// address that may be a lie, and an ICE-lite end has ICE up when a
+    /// check says so, with no answer back. So a session takes the pair only
+    /// from another direct session with no DTLS yet: never from a line made
+    /// by signaling or from a session that works.
+    fn move_route(&mut self, route: (SocketAddr, SocketAddr, bool), old: Link, new: Link) {
+        let Some(peer) = self.peers.get(&new) else {
+            return;
+        };
+        if matches!(peer.setup, Setup::Direct) {
+            let old_is_weak = self
+                .peers
+                .get(&old)
+                .is_none_or(|p| matches!(p.setup, Setup::Direct) && !p.times.dtls);
+            if !old_is_weak {
+                return;
+            }
+        }
+        self.routes.insert(route, new);
+        if !self.routes.values().any(|l| *l == old) && self.peers.contains_key(&old) {
+            self.stats.replaced += 1;
+            self.on_peer(old, |peer, ctx| peer.fail(Why::Replaced { by: new }, ctx));
+        }
     }
 
     fn new_direct(
@@ -793,6 +909,9 @@ impl Conns {
         bytes: &[u8],
     ) -> Option<Link> {
         let (ours, theirs) = direct::session(bytes)?;
+        if !self.has_room(true) {
+            self.evict_direct();
+        }
         if !self.room_for_incoming(true) {
             return None;
         }

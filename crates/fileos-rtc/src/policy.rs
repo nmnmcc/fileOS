@@ -47,6 +47,10 @@ pub struct ConnPolicy {
     pub disconnected: Duration,
     /// A line with ICE up but no DTLS this long after it is closed.
     pub dtls: Duration,
+    /// A WebRTC-direct session with no DTLS this long after its first STUN
+    /// check is closed. It is shorter than `checking`: a browser starts
+    /// DTLS at once, and a session costs its sender only one packet.
+    pub direct_dtls: Duration,
     /// A line that is not let in (a hello taken) this long after DTLS is up
     /// is closed with `close::TOO_SLOW`.
     pub hello: Duration,
@@ -77,7 +81,9 @@ pub struct ConnPolicy {
     /// The most lines from other ends that are not let in yet. New offers
     /// and WebRTC-direct sessions are refused past it.
     pub max_unadmitted: usize,
-    /// The most WebRTC-direct sessions that are not let in yet.
+    /// The most WebRTC-direct sessions that are not let in yet. When there
+    /// are this many, a new session takes the place of the oldest one that
+    /// has no DTLS yet; it is refused only when all of them have DTLS.
     pub max_direct: usize,
     /// Bytes that may come on other channels than CONTROL before the line is
     /// let in. They are held and given after `admit`. A line that sends more
@@ -100,6 +106,7 @@ impl fmt::Debug for ConnPolicy {
             .field("checking", &self.checking)
             .field("disconnected", &self.disconnected)
             .field("dtls", &self.dtls)
+            .field("direct_dtls", &self.direct_dtls)
             .field("hello", &self.hello)
             .field("send_buffer", &self.send_buffer)
             .field("receive_window", &self.receive_window)
@@ -120,6 +127,7 @@ impl Default for ConnPolicy {
             checking: Duration::from_secs(30),
             disconnected: Duration::from_secs(30),
             dtls: Duration::from_secs(15),
+            direct_dtls: Duration::from_secs(10),
             hello: Duration::from_secs(10),
             close_linger: Duration::from_secs(2),
             proof_lifetime: Duration::from_mins(10),
@@ -158,6 +166,9 @@ impl ConnPolicy {
     /// Says why the line is dead now, or `None` while it may live.
     pub(crate) fn dead(&self, times: &Times, now: Instant) -> Option<&'static str> {
         if !times.dtls {
+            if times.direct && now >= times.started + self.direct_dtls {
+                return Some("the WebRTC-direct session had no DTLS in time");
+            }
             match times.ice_up {
                 None if now >= times.started + self.checking => {
                     return Some("ICE found no way through in time");
@@ -180,6 +191,9 @@ impl ConnPolicy {
         let mut next = None::<Instant>;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
         if !times.dtls {
+            if times.direct {
+                at(times.started + self.direct_dtls);
+            }
             match times.ice_up {
                 None => at(times.started + self.checking),
                 Some(up) => at(up + self.dtls),
@@ -204,16 +218,19 @@ pub(crate) struct Times {
     pub ice_up: Option<Instant>,
     /// DTLS is connected.
     pub dtls: bool,
+    /// A WebRTC-direct session.
+    pub direct: bool,
 }
 
 impl Times {
-    pub(crate) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant, direct: bool) -> Self {
         Self {
             started: now,
             ice: IceConnectionState::New,
             ice_since: now,
             ice_up: None,
             dtls: false,
+            direct,
         }
     }
 

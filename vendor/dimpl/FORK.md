@@ -122,6 +122,21 @@ is the DTLS of the WebRTC data channels of fileOS.
 - Counts: upstream has 391 unit tests and 348 integration tests; the fork has
   388 and 318.
 
+### The ring provider is checked once in a process
+
+- `ConfigBuilder::build` checks the crypto provider every time
+  (`CryptoProvider::validate`, which does key exchanges with every group).
+  That took about 2 ms of the 2.4 ms that a new str0m `Rtc` took (release
+  build, a Mac with Apple silicon). When the provider is the built-in ring
+  provider (none given, none installed as the default), the fork checks it
+  once in the process and keeps the result (`src/config.rs`). A provider
+  that is given or installed is checked every time, as upstream.
+- Why: a WebRTC-direct session of fileos-rtc is made from one STUN packet,
+  which can come from a lie of an address. With the check every time, a
+  new session cost 3.5 ms, so a few hundred such packets a second kept one
+  core busy. Now it costs 30 µs (measured: 2000 sessions in a row on one
+  `Conns`).
+
 ### Other
 
 - `Cargo.toml` is ours: no features, workspace dependencies,

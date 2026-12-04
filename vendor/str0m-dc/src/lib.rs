@@ -1023,6 +1023,26 @@ impl Rtc {
         self.ice.has_viable_remote_candidate(r.source)
     }
 
+    // fileOS fork: a check of STUN by its ICE credentials only.
+    /// Says if a STUN packet is for this `Rtc`, by its ICE credentials only:
+    /// the user name and the integrity of a binding request, or the
+    /// transaction of a response. `None` when `input` is not STUN.
+    ///
+    /// [`Rtc::accepts()`] takes every packet from the nominated address
+    /// first, STUN too. So when two `Rtc` have the same address pair (a peer
+    /// that started again on the same port and makes a new connection), the
+    /// old one takes the STUN of the new one. This check does not look at
+    /// the address.
+    pub fn accepts_stun(&self, input: &Input) -> Option<bool> {
+        let Input::Receive(_, r) = input else {
+            return None;
+        };
+        match &r.contents.inner {
+            DatagramRecvInner::Stun(v) => Some(self.ice.accepts_message(v)),
+            _ => None,
+        }
+    }
+
     /// Provide input to this `Rtc` instance. Input is either a [`Input::Timeout`] for some
     /// time that was previously obtained from [`Rtc::poll_output()`], or [`Input::Receive`]
     /// for network data.

@@ -66,8 +66,7 @@ pub struct Node {
 impl Node {
     pub fn new(n: u8, identity: DtlsIdentity, policy: ConnPolicy, now: Instant) -> Self {
         let key = key(n);
-        let mut conns = Conns::new(identity, key.clone(), now, policy);
-        conns.set_unix_time(now, UNIX);
+        let mut conns = Conns::new(identity, key.clone(), now, UNIX, policy);
         let addr = addr(n);
         conns.add_local(Candidate {
             kind: CandidateKind::Host,
@@ -725,4 +724,39 @@ pub fn forge(proof: &FingerprintProof) -> FingerprintProof {
     let mut bad = proof.clone();
     bad.sig.0[0] ^= 1;
     bad
+}
+
+fn sha1_hmac(key: &[u8], payloads: &[&[u8]]) -> [u8; 20] {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+    let mut ctx = ring::hmac::Context::with_key(&key);
+    for p in payloads {
+        ctx.update(p);
+    }
+    ctx.sign().as_ref().try_into().unwrap()
+}
+
+/// A STUN binding request with the user name `<ours>:abcd`, signed with
+/// `password`: the first check of a browser in WebRTC-direct (where the
+/// password is `ours`), or a check made by someone who read an SDP.
+pub fn check(ours: &str, password: &str) -> Vec<u8> {
+    use str0m::ice::{StunMessage, TransId};
+    let username = format!("{ours}:abcd");
+    let message = StunMessage::binding_request(&username, TransId::new(), true, 7, 100, false);
+    let mut buf = vec![0; 1500];
+    let n = message
+        .to_bytes(Some(password.as_bytes()), &mut buf, sha1_hmac)
+        .unwrap();
+    buf.truncate(n);
+    buf
+}
+
+/// The `a=ice-ufrag` and `a=ice-pwd` of an SDP.
+pub fn ice_creds(sdp: &str) -> (String, String) {
+    let find = |key: &str| {
+        sdp.lines()
+            .find_map(|l| l.trim().strip_prefix(key))
+            .unwrap()
+            .to_owned()
+    };
+    (find("a=ice-ufrag:"), find("a=ice-pwd:"))
 }

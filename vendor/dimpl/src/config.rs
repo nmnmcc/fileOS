@@ -568,13 +568,25 @@ impl ConfigBuilder {
             }
         }
 
-        let crypto_provider = self
+        let given = self
             .crypto_provider
-            .or_else(|| CryptoProvider::get_default().cloned())
-            .unwrap_or_else(ring::default_provider);
+            .or_else(|| CryptoProvider::get_default().cloned());
+        let ring_default = given.is_none();
+        let crypto_provider = given.unwrap_or_else(ring::default_provider);
 
-        // Always validate the crypto provider
-        crypto_provider.validate()?;
+        // Always validate the crypto provider.
+        // fileOS fork: the built-in ring provider is the same in the whole
+        // process, so it is checked once. The checks do key exchanges and
+        // took about 2 ms, for every new connection.
+        if ring_default {
+            static RING_CHECKED: std::sync::OnceLock<Result<(), Error>> =
+                std::sync::OnceLock::new();
+            RING_CHECKED
+                .get_or_init(|| crypto_provider.validate())
+                .clone()?;
+        } else {
+            crypto_provider.validate()?;
+        }
 
         // Validate MTU: must be large enough for DTLS record + handshake headers
         if self.mtu < 64 {
