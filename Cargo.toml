@@ -5,6 +5,7 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 # What `cargo build` and `budget` build. It is a list, not "crates/*", so a
 # new crate is not in the budget until a pull request adds it here on purpose.
+# Not fileos-wire: it has no users yet. `check` still checks every crate.
 default-members = [
   "crates/fileos",
   "crates/fileos-auth",

@@ -1158,6 +1158,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileos-wire"
+version = "0.1.0"
+dependencies = [
+ "fileos-core",
+ "serde_json",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"

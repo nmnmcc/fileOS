@@ -106,6 +106,7 @@ crates/
   fileos-dir        files and dirs: signed logs, the tree, grants, keys, checkpoints and sync (sans-IO, portable)
   fileos-auth       sign-in: passkeys, tokens and DPoP
   fileos-id         identities: did:fileos, node certificates, identity links (portable)
+  fileos-wire       frames on WebRTC data channels: channels, HTTP exchanges, credit, the hello (portable; not used yet)
   fileos-core       formats: CBOR, ed25519, BLAKE3 (bottom of the graph, portable)
   fileos-sim        deterministic multi-node simulation, for tests
 apps/               guest crates, built for wasm32-wasip2 by `apps`
