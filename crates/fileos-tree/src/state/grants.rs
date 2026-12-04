@@ -9,10 +9,19 @@
 //!   takes back every grant given on from it, with no more work.
 //! - Loops of givers are cut: a check that is under way gives nothing.
 //! - Groups nest at most [`DEPTH`] deep.
-//! - One check does at most [`STEPS`] steps. A check that needs more is
-//!   refused (it gives `false`), so groups that one account makes cannot
-//!   make the authority slow. Answers are kept for the rest of the check,
-//!   so a group that is met on many ways is checked once.
+//! - The work is limited. Steps are spent on each check, dir, grant and
+//!   member of a group that the engine looks at, about by the time each
+//!   takes. One check by itself does at most
+//!   [`STEPS`] steps; all the checks of one change together do at most
+//!   [`CHANGE_STEPS`]. A check that needs more gives `false`, and `take`
+//!   refuses a change that needs more with
+//!   [`Refusal::TooLarge`](crate::outcome::Refusal::TooLarge). So groups
+//!   and grants that one account makes cannot make the authority slow:
+//!   the time of a check, and of a change, has a fixed upper limit.
+//! - Answers are kept in a [`Budget`]: for the rest of a check, and in
+//!   `take` for the rest of the change, until an act changes grants,
+//!   groups, accounts, devices or places. So a group that is met on many
+//!   ways, or by many acts, is checked once.
 //! - An admin account holds every permission everywhere, so the admin never
 //!   loses access.
 //! - A grant to an account is for every device of it that is not taken
@@ -25,10 +34,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use fileos_core::PublicKey;
 
+use super::Account;
 use super::layer::Tx;
 use crate::entry::{Effect, Id, Permission, Principal, Resource};
 
@@ -38,9 +49,27 @@ pub(crate) const DEPTH: u32 = 12;
 /// The most members of one group. More people fit in groups in groups.
 pub(crate) const MEMBERS_MAX: usize = 1024;
 
-/// The most steps (checks that are not answered from what is kept) in one
-/// check. Checks of real trees and groups take some tens of steps.
-pub(crate) const STEPS: u32 = 1 << 14;
+/// The most steps of one check by itself, as in
+/// [`State::may`](super::State::may). Checks of real trees and groups take
+/// some tens of steps; a step is some nanoseconds, so this is at most some
+/// milliseconds.
+pub(crate) const STEPS: u32 = 1 << 20;
+
+/// The most steps of all the checks of one change: some tens of
+/// milliseconds at most, about what the other work of a large change takes.
+pub(crate) const CHANGE_STEPS: u32 = 1 << 24;
+
+/// What a step costs, by what the engine looks at, so that the steps of a
+/// budget are about the same time whatever they are spent on (measured in
+/// a release build: about 2 ns for a member of a group, 30 ns for a grant,
+/// 60 ns for a check with its lookups).
+const MEMBER_COST: u32 = 1;
+const DIR_COST: u32 = 4;
+const GRANT_COST: u32 = 16;
+const CHECK_COST: u32 = 32;
+
+/// The most answers a [`Budget`] keeps. When it is full it is emptied.
+const KEPT_MAX: usize = 1 << 16;
 
 /// What a permission is checked against.
 #[derive(Clone, Debug)]
@@ -64,18 +93,82 @@ impl Target {
 /// One check under way: who, the permission, and on what.
 type Check = (Principal, Permission, Id);
 
-/// One run of the grant engine on a state, with the checks under way.
+/// The work of the grant engine for one check, or for all the checks of
+/// one change: the steps it took and the answers it keeps.
+///
+/// An answer is kept only when it does not hang on a check that was under
+/// way (see [`Engine`]), so it holds for later checks on the same state.
+/// The owner calls [`Budget::forget`] when the state changes in a way that
+/// can change answers.
+pub(crate) struct Budget {
+    kept: RefCell<BTreeMap<(Check, u32), bool>>,
+    steps: Cell<u32>,
+    limit: u32,
+}
+
+impl Budget {
+    /// A budget of `limit` steps.
+    pub(crate) fn new(limit: u32) -> Self {
+        Self {
+            kept: RefCell::new(BTreeMap::new()),
+            steps: Cell::new(0),
+            limit,
+        }
+    }
+
+    /// Says if all the steps are used. A check that is not done gives
+    /// nothing: its answer is then `false`.
+    pub(crate) fn spent(&self) -> bool {
+        self.steps.get() > self.limit
+    }
+
+    /// Forgets the kept answers, after a change to grants, groups,
+    /// accounts, devices or places. The steps taken stay taken.
+    pub(crate) fn forget(&self) {
+        self.kept.borrow_mut().clear();
+    }
+
+    /// Takes `cost` steps. `false` when there are no more.
+    fn step(&self, cost: u32) -> bool {
+        self.steps.set(self.steps.get().saturating_add(cost));
+        !self.spent()
+    }
+
+    fn get(&self, key: &(Check, u32)) -> Option<bool> {
+        self.kept.borrow().get(key).copied()
+    }
+
+    fn keep(&self, key: (Check, u32), answer: bool) {
+        let mut kept = self.kept.borrow_mut();
+        if kept.len() >= KEPT_MAX {
+            kept.clear();
+        }
+        kept.insert(key, answer);
+    }
+}
+
+impl fmt::Debug for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Budget({} of {} steps, {} kept)",
+            self.steps.get(),
+            self.limit,
+            self.kept.borrow().len()
+        )
+    }
+}
+
+/// One check of the grant engine on a state, with the checks under way.
 struct Engine<'a, 's> {
     tx: &'a Tx<'s>,
+    budget: &'a Budget,
     chain: RefCell<Vec<Check>>,
-    /// The answers of this run, by check and depth. An answer is kept
-    /// only when no check above it in the chain was cut in it, so it does
-    /// not depend on the checks that are under way.
-    kept: RefCell<BTreeMap<(Check, u32), bool>>,
     /// The lowest place in the chain that a cut went to, in the check
+    /// under way. An answer is kept only when no check above it in the
+    /// chain was cut in it, so it does not depend on the checks that are
     /// under way.
     low: Cell<usize>,
-    steps: Cell<u32>,
 }
 
 impl Tx<'_> {
@@ -91,40 +184,62 @@ impl Tx<'_> {
         }
     }
 
-    /// Says if `who` holds `permission` on `target`.
+    /// Says if `who` holds `permission` on `target`, in a check by itself.
     pub(crate) fn holds(&self, who: Principal, permission: Permission, target: &Target) -> bool {
-        let engine = Engine::new(self);
-        engine.holds_inner(who, permission, target, 0) && !engine.spent()
+        self.holds_in(&Budget::new(STEPS), who, permission, target)
+    }
+
+    /// Says if `who` holds `permission` on `target`, with the steps and
+    /// kept answers of `budget`.
+    pub(crate) fn holds_in(
+        &self,
+        budget: &Budget,
+        who: Principal,
+        permission: Permission,
+        target: &Target,
+    ) -> bool {
+        let engine = Engine::new(self, budget);
+        engine.holds_inner(who, permission, target, 0) && !budget.spent()
     }
 
     /// Says if `who` acts as `as_`: it is `as_`, a device of the account
     /// `as_`, or in the group `as_`.
     pub(crate) fn acts_as(&self, who: Principal, as_: Principal) -> bool {
-        let engine = Engine::new(self);
-        engine.acts_as(who, as_, 0) && !engine.spent()
+        self.acts_as_in(&Budget::new(STEPS), who, as_)
+    }
+
+    /// [`Tx::acts_as`] with the steps and kept answers of `budget`.
+    pub(crate) fn acts_as_in(&self, budget: &Budget, who: Principal, as_: Principal) -> bool {
+        let engine = Engine::new(self, budget);
+        engine.acts_as(who, as_, 0) && !budget.spent()
+    }
+
+    /// The account that `who` acts for, while it is on: the account itself,
+    /// or the account of a device that is not taken back.
+    pub(crate) fn account_for(&self, who: Principal) -> Option<&Account> {
+        let id = match who {
+            Principal::Account(a) => a,
+            Principal::Key(k) => {
+                let device = self.device(&k)?;
+                if device.taken_back {
+                    return None;
+                }
+                device.account
+            }
+            Principal::Group(_) => return None,
+        };
+        self.account(&id).filter(|a| !a.off)
     }
 
     /// Says if `who` acts as an admin account that is on.
     pub(crate) fn is_admin(&self, who: Principal) -> bool {
-        self.valid(who)
-            && self
-                .accounts()
-                .any(|a| a.admin && !a.off && self.is_account(who, a.id))
+        self.account_for(who).is_some_and(|a| a.admin)
     }
 
     /// Says if `who` is the account `account`, or one of its devices that
     /// is not taken back, while the account is on.
     pub(crate) fn is_account(&self, who: Principal, account: Id) -> bool {
-        if self.account(&account).is_none_or(|a| a.off) {
-            return false;
-        }
-        match who {
-            Principal::Account(a) => a == account,
-            Principal::Key(k) => self
-                .device(&k)
-                .is_some_and(|d| d.account == account && !d.taken_back),
-            Principal::Group(_) => false,
-        }
+        self.account_for(who).is_some_and(|a| a.id == account)
     }
 
     /// Says if `who` can act at all: a device that is taken back, an
@@ -152,31 +267,25 @@ impl Tx<'_> {
             return false;
         };
         let target = self.target(&g.on);
-        let engine = Engine::new(self);
+        let budget = Budget::new(STEPS);
+        let engine = Engine::new(self, &budget);
         engine.holds_inner(g.giver, Permission::AccessGive, &target, 1)
             && (g.effect == Effect::Deny
                 || g.permissions
                     .iter()
                     .all(|p| engine.holds_inner(g.giver, *p, &target, 1)))
-            && !engine.spent()
+            && !budget.spent()
     }
 }
 
 impl<'a, 's> Engine<'a, 's> {
-    fn new(tx: &'a Tx<'s>) -> Self {
+    fn new(tx: &'a Tx<'s>, budget: &'a Budget) -> Self {
         Self {
             tx,
+            budget,
             chain: RefCell::new(Vec::new()),
-            kept: RefCell::new(BTreeMap::new()),
             low: Cell::new(usize::MAX),
-            steps: Cell::new(0),
         }
-    }
-
-    /// Says if the check used all its steps. Its answer is then `false`,
-    /// whatever the steps found: a check that is not done gives nothing.
-    fn spent(&self) -> bool {
-        self.steps.get() > STEPS
     }
 
     fn holds_inner(
@@ -186,6 +295,9 @@ impl<'a, 's> Engine<'a, 's> {
         target: &Target,
         depth: u32,
     ) -> bool {
+        if !self.budget.step(CHECK_COST) {
+            return false;
+        }
         // A check that is under way gives nothing: a loop of givers can
         // only add steps, and any way through a loop is also a way without
         // it.
@@ -195,15 +307,8 @@ impl<'a, 's> Engine<'a, 's> {
             self.low.set(self.low.get().min(place));
             return false;
         }
-        if let Some(answer) = self.kept.borrow().get(&(check, depth)) {
-            return *answer;
-        }
-        if self.spent() {
-            return false;
-        }
-        self.steps.set(self.steps.get() + 1);
-        if self.spent() {
-            return false;
+        if let Some(answer) = self.budget.get(&(check, depth)) {
+            return answer;
         }
         let me = self.chain.borrow().len();
         self.chain.borrow_mut().push(check);
@@ -213,8 +318,8 @@ impl<'a, 's> Engine<'a, 's> {
         let low = self.low.get();
         // Keep the answer when every cut in it went to this check or to a
         // check in it: then it does not hang on a check above it.
-        if low >= me && !self.spent() {
-            self.kept.borrow_mut().insert((check, depth), out);
+        if low >= me && !self.budget.spent() {
+            self.budget.keep((check, depth), out);
         }
         self.low.set(outer.min(low));
         out
@@ -240,9 +345,7 @@ impl<'a, 's> Engine<'a, 's> {
         match target {
             Target::Node(_, above) => {
                 // An account holds everything in its home dir.
-                allowed = tx
-                    .accounts()
-                    .any(|a| above.contains(&a.home) && tx.is_account(who, a.id));
+                allowed = tx.account_for(who).is_some_and(|a| above.contains(&a.home));
                 on.extend(above.iter().map(|n| Resource::Node(*n)));
             }
             Target::Group(g) => {
@@ -253,14 +356,20 @@ impl<'a, 's> Engine<'a, 's> {
                     return true;
                 }
                 if permission == Permission::Member {
-                    allowed = group.members.iter().any(|m| self.acts_as(who, *m, depth));
+                    allowed = self.listed(who, *g, &group.members, depth);
                 }
                 on.push(Resource::Group(*g));
             }
             Target::Account(a) => return tx.is_account(who, *a),
         }
         for resource in on {
+            if !self.budget.step(DIR_COST) {
+                return false;
+            }
             for id in tx.grants_on(resource) {
+                if !self.budget.step(GRANT_COST) {
+                    return false;
+                }
                 let Some(g) = tx.grant(&id) else {
                     continue;
                 };
@@ -286,6 +395,28 @@ impl<'a, 's> Engine<'a, 's> {
             }
         }
         allowed && !denied
+    }
+
+    /// Says if `who` is listed in the group `group`, with `members`: itself
+    /// or its account by the index, else through a group in it.
+    fn listed(&self, who: Principal, group: Id, members: &[Principal], depth: u32) -> bool {
+        let tx = self.tx;
+        if tx.member_of(&(who, group)).is_some()
+            || tx
+                .account_for(who)
+                .is_some_and(|a| tx.member_of(&(Principal::Account(a.id), group)).is_some())
+        {
+            return true;
+        }
+        for m in members {
+            if !self.budget.step(MEMBER_COST) {
+                return false;
+            }
+            if matches!(m, Principal::Group(_)) && self.acts_as(who, *m, depth) {
+                return true;
+            }
+        }
+        false
     }
 
     fn acts_as(&self, who: Principal, as_: Principal, depth: u32) -> bool {

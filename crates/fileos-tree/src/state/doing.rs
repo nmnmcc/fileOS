@@ -20,7 +20,8 @@ use fileos_core::{Hash, PublicKey};
 use super::layer::Tx;
 use super::tree::{Choice, nfc};
 use super::{
-    Account, AppPassword, Child, Device, Grant, Group, MAKES_KEPT, Node, Passkey, Version,
+    Account, AppPassword, Budget, CHANGE_STEPS, Child, Device, Grant, Group, MAKES_KEPT, Node,
+    Passkey, Version,
 };
 use crate::entry::{
     AccountAct, Act, Content, FileKind, Header, Id, IfExists, Pos, Principal, Resource, StaleWrite,
@@ -29,7 +30,7 @@ use crate::entry::{
 use crate::outcome::{Effects, Touch};
 
 /// Who does a change, and when.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Doing {
     pub(crate) make: Hash,
     pub(crate) author: PublicKey,
@@ -44,6 +45,8 @@ pub(crate) struct Doing {
     pub(crate) now: u64,
     /// The place of the record.
     pub(crate) pos: Pos,
+    /// The work of the grant engine for all the checks of the change.
+    pub(crate) budget: Budget,
 }
 
 impl Doing {
@@ -60,6 +63,7 @@ impl Doing {
             time: header.time,
             now,
             pos,
+            budget: Budget::new(CHANGE_STEPS),
         }
     }
 
@@ -492,7 +496,7 @@ impl Tx<'_> {
             versions: Vec::new(),
             heads: Vec::new(),
             refs: BTreeMap::new(),
-            owner: d.account,
+            owner: self.payer(d, dir),
             bytes: 0,
         };
         let content = content.filter(|_| kind == FileKind::File);
@@ -506,9 +510,20 @@ impl Tx<'_> {
         self.put_place(dir, name, id);
         fx.made_node(id, kind);
         if let Some(content) = content {
+            let owner = self.node(&id).and_then(|n| n.owner);
             self.add_bytes(id, content.size as i64, fx);
-            self.add_account_bytes(d.account, content.size as i64, fx);
+            self.add_account_bytes(owner, content.size as i64, fx);
         }
+    }
+
+    /// The account that a node made in `dir` by `d` belongs to: its bytes
+    /// count for it. It is the account of the device. A key that is not a
+    /// device (an app key) has no account, so what it makes belongs to the
+    /// account that owns `dir`: the one whose home or dir it is, who let
+    /// the key in. In the top dir, which no account owns, it belongs to no
+    /// account, and only quotas on dirs hold.
+    pub(crate) fn payer(&self, d: &Doing, dir: Id) -> Option<Id> {
+        d.account.or_else(|| self.node(&dir).and_then(|n| n.owner))
     }
 
     fn version(d: &Doing, id: VersionId, content: Content) -> Version {
@@ -761,6 +776,7 @@ impl Tx<'_> {
                 account,
                 key,
                 label,
+                ..
             } => {
                 self.put_device(
                     *key,

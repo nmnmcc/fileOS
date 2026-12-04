@@ -664,3 +664,111 @@ fn a_group_has_at_most_so_many_members() {
     ));
     group(&mut j, &admin, owner, &members[..crate::state::MEMBERS_MAX]);
 }
+
+/// Makes, as Ann, a group `T` whose members are `width` groups of
+/// [`MEMBERS_MAX`](crate::state::MEMBERS_MAX) keys each, owned by `T`, and
+/// gives `T`'s owner to a key that no one uses. Each check of a member of
+/// `T` looks at every key in it, and no answer in `T` is kept by itself,
+/// as each comes back to `T`. Gives `T`.
+fn wide_group(j: &mut Journal, ann: &SecretKey, ann_account: Id, width: u32) -> Id {
+    let t = group(j, ann, Principal::Account(ann_account), &[]);
+    let mut groups = Vec::new();
+    let per_change = 16;
+    for start in (0..width).step_by(per_change) {
+        let number = j.state.last_number(&ann.public()) + 1;
+        let make = Header::make_of(ann.public(), number);
+        let acts: Vec<Act> = (start..width.min(start + per_change as u32))
+            .map(|i| {
+                let members = (0..crate::state::MEMBERS_MAX as u32)
+                    .map(|m| {
+                        let mut bytes = [0; 32];
+                        bytes[..4].copy_from_slice(&i.to_le_bytes());
+                        bytes[4..8].copy_from_slice(&m.to_le_bytes());
+                        Principal::Key(fileos_core::PublicKey(bytes))
+                    })
+                    .collect();
+                Act::Group {
+                    group: Id {
+                        entry: make,
+                        index: i - start,
+                    },
+                    members,
+                    owner: Principal::Group(t),
+                }
+            })
+            .collect();
+        for index in 0..acts.len() as u32 {
+            groups.push(Principal::Group(Id { entry: make, index }));
+        }
+        j.take(ann, &acts)
+            .unwrap_or_else(|r| panic!("groups: {r:?}"));
+    }
+    j.take(
+        ann,
+        &[Act::Group {
+            group: t,
+            members: groups,
+            owner: Principal::Key(fileos_core::PublicKey([9; 32])),
+        }],
+    )
+    .unwrap();
+    t
+}
+
+#[test]
+fn groups_one_account_makes_do_not_make_a_change_slow() {
+    let mut j = Journal::new();
+    let (ann_account, ann) = j.person(2, "Ann");
+    let home = id(2, 1);
+    // A check of Ann in her home goes through all of T: about 32 * 1024
+    // steps.
+    let t = wide_group(&mut j, &ann, ann_account, 32);
+    j.take(
+        &ann,
+        &[Act::Give {
+            to: Principal::Group(t),
+            on: Resource::Node(home),
+            permissions: vec![Permission::FilesCreate],
+            effect: Effect::Deny,
+        }],
+    )
+    .unwrap();
+    // The answers are kept for the whole change, so 2000 acts pay for T
+    // once.
+    let acts: Vec<Act> = (0..2000)
+        .map(|i| create(FileKind::Dir, home, &format!("d{i}"), None))
+        .collect();
+    let start = std::time::Instant::now();
+    j.take(&ann, &acts).unwrap();
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "2000 acts took {took:?}"
+    );
+    // An act that changes groups forgets the kept answers, so the next
+    // check pays again. All the checks of a change have one budget of
+    // steps: a change that needs more is refused, and fast.
+    let tiny = group(&mut j, &ann, Principal::Account(ann_account), &[]);
+    let pairs = crate::state::CHANGE_STEPS / (32 * 1024) + 1;
+    let acts: Vec<Act> = (0..pairs)
+        .flat_map(|i| {
+            [
+                create(FileKind::Dir, home, &format!("e{i}"), None),
+                Act::Group {
+                    group: tiny,
+                    members: Vec::new(),
+                    owner: Principal::Account(ann_account),
+                },
+            ]
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(j.take(&ann, &acts), Err(Refusal::TooLarge));
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "a change over its steps took {took:?}"
+    );
+    // Fewer such acts fit.
+    j.take(&ann, &acts[..acts.len() / 4]).unwrap();
+}

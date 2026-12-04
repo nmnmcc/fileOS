@@ -415,6 +415,12 @@ pub enum AccountAct {
         account: Id,
         key: PublicKey,
         label: String,
+        /// A signature by `key` of [`AccountAct::device_proof`]: the one who
+        /// adds the device holds its key, so no one makes a key of another
+        /// (an app key, say) a device of their own. A change needs it. A
+        /// record of the authority may leave it out: `fileos-auth` checked
+        /// the new key in the pairing or the sign-in.
+        proof: Option<Signature>,
     },
     RemoveDevice {
         key: PublicKey,
@@ -441,6 +447,25 @@ pub enum AccountAct {
     RemoveAppPassword {
         id: Id,
     },
+}
+
+impl AccountAct {
+    /// What a new device key signs for [`AccountAct::AddDevice`]: the tree,
+    /// the account and the key.
+    pub fn device_proof(tree: Hash, account: Id, key: PublicKey) -> Vec<u8> {
+        encode(&("fileOS device", tree, account, key))
+    }
+
+    /// [`AccountAct::AddDevice`] for the device key `key`, with its proof.
+    pub fn add_device(tree: Hash, account: Id, key: &SecretKey, label: &str) -> Self {
+        let public = key.public();
+        Self::AddDevice {
+            account,
+            key: public,
+            label: label.to_string(),
+            proof: Some(key.sign(&Self::device_proof(tree, account, public))),
+        }
+    }
 }
 
 /// The most bytes in the body of one change.

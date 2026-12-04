@@ -34,7 +34,7 @@ use crate::keys::{Wrapped, unwrap};
 use crate::outcome::Refusal;
 
 pub(crate) use doing::{Doing, Fx};
-pub(crate) use grants::{DEPTH, MEMBERS_MAX, ReadCache};
+pub(crate) use grants::{Budget, CHANGE_STEPS, DEPTH, MEMBERS_MAX, ReadCache};
 pub(crate) use layer::Tx;
 pub(crate) use tree::{Choice, nfc};
 
@@ -152,7 +152,9 @@ pub(crate) struct Node {
     pub(crate) heads: Vec<VersionId>,
     /// The dirs that show it by reference, with the name key there.
     pub(crate) refs: BTreeMap<Id, String>,
-    /// The account that made it: its bytes count for that account.
+    /// The account its bytes count for: the account of the device that
+    /// made it, or for a key that is not a device, the owner of the dir it
+    /// was made in (see `Tx::payer`).
     pub(crate) owner: Option<Id>,
     /// The bytes of the versions it keeps, and for a dir, of everything
     /// placed under it (also what is in the trash from there).
@@ -500,6 +502,11 @@ impl State {
     // Access.
 
     /// Says if `who` has `permission` on `on` now.
+    ///
+    /// A check by itself has fewer steps than a change (see
+    /// `state::grants`): in a tree with very large groups it can say no
+    /// where a change is taken. When it says yes, a change with that act
+    /// alone passes the check.
     pub fn may(&self, who: &Principal, permission: Permission, on: &Resource) -> bool {
         let tx = self.tx();
         if let Resource::Node(id) = on

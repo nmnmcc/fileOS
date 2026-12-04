@@ -51,6 +51,7 @@ fn a_make_signed_again_by_the_same_account_keeps_its_ids() {
             account: id(0, 1),
             key: key(9).public(),
             label: "tablet".into(),
+            proof: None,
         },
         Ceremony::Pairing,
     );
@@ -216,11 +217,12 @@ fn a_device_adds_an_app_password_for_its_own_account_only() {
     // A device adds a device for its own account, and takes it back.
     j.take(
         &ann,
-        &[Act::Account(AccountAct::AddDevice {
-            account: ann_account,
-            key: key(5).public(),
-            label: "laptop".into(),
-        })],
+        &[Act::Account(AccountAct::add_device(
+            j.tree(),
+            ann_account,
+            &key(5),
+            "laptop",
+        ))],
     )
     .unwrap();
     assert_eq!(j.state.account_of(&key(5).public()), Ok(ann_account));
@@ -263,6 +265,7 @@ fn a_grant_to_an_account_is_for_every_device_of_it() {
             account: ann_account,
             key: key(5).public(),
             label: "laptop".into(),
+            proof: None,
         },
         Ceremony::Pairing,
     );
@@ -315,6 +318,7 @@ fn a_device_taken_back_is_refused_and_the_others_keep_access() {
             account: ann_account,
             key: key(5).public(),
             label: "laptop".into(),
+            proof: None,
         },
         Ceremony::Pairing,
     );
@@ -350,6 +354,7 @@ fn a_write_taken_before_the_take_back_stays() {
             account: ann_account,
             key: key(5).public(),
             label: "laptop".into(),
+            proof: None,
         },
         Ceremony::Pairing,
     );
@@ -417,6 +422,7 @@ fn a_make_is_kept_only_when_it_made_ids_and_for_a_time() {
             account: id(0, 1),
             key: key(9).public(),
             label: "tablet".into(),
+            proof: None,
         },
         Ceremony::Pairing,
     );
@@ -489,4 +495,149 @@ fn a_make_is_kept_only_when_it_made_ids_and_for_a_time() {
     assert_eq!(j.submit(&late), Err(Refusal::IdTaken));
     assert_eq!(j.state.lookup(&a, "late"), None);
     assert!(j.state.makes_kept() as u64 <= MAKES_KEPT);
+}
+
+#[test]
+fn a_new_device_proves_it_holds_its_key() {
+    let mut j = Journal::new();
+    let tree = j.tree();
+    let (ann_account, ann) = j.person(2, "Ann");
+    let (bob_account, _) = j.person(3, "Bob");
+    let laptop = key(5);
+    let add = |proof| {
+        Act::Account(AccountAct::AddDevice {
+            account: ann_account,
+            key: laptop.public(),
+            label: "laptop".into(),
+            proof,
+        })
+    };
+    // No proof, a proof by another key, and a proof for another account
+    // or tree are refused.
+    let other = key(6).sign(&AccountAct::device_proof(
+        tree,
+        ann_account,
+        laptop.public(),
+    ));
+    let for_bob = laptop.sign(&AccountAct::device_proof(
+        tree,
+        bob_account,
+        laptop.public(),
+    ));
+    let elsewhere = laptop.sign(&AccountAct::device_proof(
+        Hash::of(b"another tree"),
+        ann_account,
+        laptop.public(),
+    ));
+    for proof in [None, Some(other), Some(for_bob), Some(elsewhere)] {
+        assert_eq!(j.take(&ann, &[add(proof)]), Err(Refusal::BadSignature));
+    }
+    // The admin needs a proof too.
+    assert_eq!(j.take(&key(1), &[add(None)]), Err(Refusal::BadSignature));
+    j.take(
+        &ann,
+        &[Act::Account(AccountAct::add_device(
+            tree,
+            ann_account,
+            &laptop,
+            "laptop",
+        ))],
+    )
+    .unwrap();
+    assert_eq!(j.state.account_of(&laptop.public()), Ok(ann_account));
+}
+
+#[test]
+fn no_account_takes_over_a_key_that_is_in_use() {
+    let mut j = Journal::new();
+    let tree = j.tree();
+    let (admin, top) = (key(1), j.top());
+    let (ann_account, ann) = j.person(2, "Ann");
+    // The admin lets an app key work in a dir, and the app writes there.
+    let app = key(40);
+    let d = mkdir(&mut j, &admin, top, "app");
+    j.take(
+        &admin,
+        &[give(
+            who(&app),
+            &[Permission::FilesRead, Permission::FilesCreate],
+            d,
+        )],
+    )
+    .unwrap();
+    put(&mut j, &app, d, "x");
+    // Ann cannot make it her device, even with a proof (she might hold the
+    // key): it would act for her account, and she could take it back.
+    let take_over = |k: &SecretKey| Act::Account(AccountAct::add_device(tree, ann_account, k, "x"));
+    assert_eq!(j.take(&ann, &[take_over(&app)]), Err(Refusal::IdTaken));
+    assert!(j.state.device(&app.public()).is_none());
+    assert!(
+        j.state
+            .may(&who(&app), Permission::FilesRead, &Resource::Node(d))
+    );
+    put(&mut j, &app, d, "y");
+    // Nor a key that a group lists, or that signed a change, or that gets
+    // a grant earlier in the same change.
+    let listed = key(41);
+    let owner = Principal::Account(ann_account);
+    let number = j.state.last_number(&ann.public()) + 1;
+    let g = Id {
+        entry: Header::make_of(ann.public(), number),
+        index: 0,
+    };
+    j.take(
+        &ann,
+        &[Act::Group {
+            group: g,
+            members: vec![who(&listed)],
+            owner,
+        }],
+    )
+    .unwrap();
+    assert_eq!(j.take(&ann, &[take_over(&listed)]), Err(Refusal::IdTaken));
+    let signed = key(42);
+    j.push(What::Refused {
+        author: signed.public(),
+        number: 1,
+        change: Hash::of(b"c"),
+        reason: Refusal::UnknownDevice,
+    });
+    assert_eq!(j.take(&ann, &[take_over(&signed)]), Err(Refusal::IdTaken));
+    let home = id(2, 1);
+    let fresh_key = key(43);
+    assert_eq!(
+        j.take(
+            &ann,
+            &[
+                give(who(&fresh_key), &[Permission::FilesRead], home),
+                take_over(&fresh_key),
+            ]
+        ),
+        Err(Refusal::IdTaken)
+    );
+    // A node key is never a device, also for the admin.
+    j.push(What::System {
+        act: SystemAct::ReplicaAdded {
+            key: key(44).public(),
+            trusted: true,
+        },
+        effects: Effects::default(),
+    });
+    for node in [key(100), key(44)] {
+        assert_eq!(
+            j.take(
+                &admin,
+                &[Act::Account(AccountAct::add_device(
+                    tree,
+                    ann_account,
+                    &node,
+                    "node"
+                ))]
+            ),
+            Err(Refusal::IdTaken)
+        );
+    }
+    // An admin may make a key in use a device of an account.
+    j.take(&admin, &[take_over(&listed)]).unwrap();
+    assert_eq!(j.state.account_of(&listed.public()), Ok(ann_account));
 }

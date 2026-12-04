@@ -1027,3 +1027,96 @@ fn lacks_reports_a_gap_and_missing_content() {
         Err(Refusal::BadForm(_))
     ));
 }
+
+#[test]
+fn what_a_key_that_is_not_a_device_makes_counts_for_the_owner_of_the_dir() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (ann_account, ann) = j.person(2, "Ann");
+    let home = id(2, 1);
+    j.take(
+        &admin,
+        &[Act::SetQuota {
+            on: Resource::Account(ann_account),
+            bytes: Some(10),
+        }],
+    )
+    .unwrap();
+    // Ann lets a key she made up create in her home, through a group.
+    let k = key(50);
+    let number = j.state.last_number(&ann.public()) + 1;
+    let g = Id {
+        entry: Header::make_of(ann.public(), number),
+        index: 0,
+    };
+    j.take(
+        &ann,
+        &[
+            Act::Group {
+                group: g,
+                members: vec![who(&k)],
+                owner: Principal::Account(ann_account),
+            },
+            give(Principal::Group(g), &[Permission::FilesCreate], home),
+        ],
+    )
+    .unwrap();
+    // Its bytes count for Ann, so her quota holds.
+    let file =
+        |name: &str, bytes: &[u8]| create(FileKind::File, home, name, Some(Content::of(bytes)));
+    assert_eq!(
+        j.take(&k, &[file("big", &[7; 1000])]),
+        Err(Refusal::QuotaFull {
+            on: Resource::Account(ann_account),
+            used: 0,
+            limit: 10
+        })
+    );
+    // A dir it makes is Ann's too, and so is what it puts in there.
+    j.take(
+        &k,
+        &[create(FileKind::Dir, home, "in", None), file("a", b"12345")],
+    )
+    .unwrap();
+    assert_eq!(j.state.used(&Resource::Account(ann_account)), 5);
+    let (inner, a) = (made(&j, &k, 0), made(&j, &k, 1));
+    assert_eq!(
+        j.take(
+            &k,
+            &[create(
+                FileKind::File,
+                inner,
+                "b",
+                Some(Content::of(b"123456"))
+            )]
+        ),
+        Err(Refusal::QuotaFull {
+            on: Resource::Account(ann_account),
+            used: 5,
+            limit: 10
+        })
+    );
+    // A write to the file counts for Ann as well.
+    assert_eq!(
+        j.take(&ann, &[write(a, Some(a), b"123456")]),
+        Err(Refusal::QuotaFull {
+            on: Resource::Account(ann_account),
+            used: 5,
+            limit: 10
+        })
+    );
+    // In the top dir, which no account owns, only quotas on dirs hold.
+    j.take(&admin, &[give(who(&k), &[Permission::FilesCreate], top)])
+        .unwrap();
+    j.take(
+        &k,
+        &[create(
+            FileKind::File,
+            top,
+            "free",
+            Some(Content::of(&[1; 100])),
+        )],
+    )
+    .unwrap();
+    assert_eq!(j.state.used(&Resource::Account(ann_account)), 5);
+}

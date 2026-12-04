@@ -94,7 +94,11 @@ impl fmt::Debug for Ctx<'_> {
 ///    that is here is good.
 /// 6. The acts, in order, each on what the ones before it did. An ID that
 ///    an act makes and that is in use already gives
-///    [`Refusal::IdTaken`].
+///    [`Refusal::IdTaken`]. All the checks of access in the change share
+///    one budget of steps and keep their answers until an act changes
+///    grants, groups, accounts, devices or places; a change that needs more
+///    steps is refused with [`Refusal::TooLarge`]. So the time of `take`
+///    has an upper limit, whatever groups and grants others made.
 ///
 /// The [`Extras`] are always empty: `take` has no randomness, so the
 /// authority makes the new keys and wraps them (package D3).
@@ -237,13 +241,40 @@ fn run<'s>(
     for (i, act) in acts.iter().enumerate() {
         let index = u32::try_from(i).map_err(|_too_many| Refusal::TooLarge)?;
         if judge {
-            check(&tx, d, index, act)?;
+            let checked = check(&tx, d, index, act);
+            // A change whose checks need more than their steps is too
+            // large, whatever a check said.
+            if d.budget.spent() {
+                return Err(Refusal::TooLarge);
+            }
+            checked?;
         }
         tx.exec(d, index, act, &mut fx);
+        if changes_access(act) {
+            d.budget.forget();
+        }
     }
     let reads = fx.reads;
     let effects = fx.finish(&mut tx, d.pos, Some((d.make, d.giver)));
     Ok((tx, effects, reads))
+}
+
+/// Says if `act` can change what the grant engine answers: it changes
+/// grants, groups, accounts, devices or the places of nodes. The other
+/// acts only add nodes and versions, or change settings that access does
+/// not look at, so the answers kept for the change stay good.
+fn changes_access(act: &Act) -> bool {
+    !matches!(
+        act,
+        Act::Create { .. }
+            | Act::Write { .. }
+            | Act::Ref { .. }
+            | Act::Unref { .. }
+            | Act::Resolve { .. }
+            | Act::SetRetention { .. }
+            | Act::SetPolicy { .. }
+            | Act::SetQuota { .. }
+    )
 }
 
 /// One place only: a change moves, deletes, restores or purges a node at
@@ -279,7 +310,7 @@ fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(), Refusal> {
 /// Refuses unless the author of the change holds `permission` on `on`.
 fn need(tx: &Tx<'_>, d: &Doing, permission: Permission, on: Resource) -> Result<(), Refusal> {
     let target = tx.target(&on);
-    if tx.holds(Principal::Key(d.author), permission, &target) {
+    if tx.holds_in(&d.budget, Principal::Key(d.author), permission, &target) {
         Ok(())
     } else {
         Err(Refusal::Denied {
@@ -379,6 +410,7 @@ fn system(state: &mut State, act: &SystemAct, record: &Record) {
                     account: *admin,
                     key: *device,
                     label: label.clone(),
+                    proof: None,
                 },
             ] {
                 tx.account_act(&act, &mut fx);

@@ -9,7 +9,9 @@
 //! - A move needs `files.change` on the node and `files.create` in the new
 //!   dir; `files.delete` is not enough. The `from` of a move or a delete is
 //!   only for people: the last move wins.
-//! - Quotas hold on create, write, and a move in.
+//! - Quotas hold on create, write, and a move in. What a device makes
+//!   counts for its account; what a key that is not a device makes counts
+//!   for the account that owns the dir it is made in.
 //! - A write or delete from an old version follows the dir's policy.
 
 use std::collections::BTreeSet;
@@ -45,7 +47,7 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
             if let Some(c) = content {
                 let mut dirs = vec![*dir];
                 dirs.extend(tx.above(dir));
-                quota(tx, &dirs, d.account, c.size)?;
+                quota(tx, &dirs, tx.payer(d, *dir), c.size)?;
             }
             Ok(())
         }

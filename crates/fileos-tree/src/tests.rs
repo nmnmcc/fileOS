@@ -208,6 +208,7 @@ impl Journal {
                 account,
                 key: key(n).public(),
                 label: "phone".into(),
+                proof: None,
             },
             invite,
         );
@@ -379,10 +380,12 @@ fn every_account_act() -> Vec<AccountAct> {
             account: a,
             on: true,
         },
+        AccountAct::add_device(Hash::of(b"t"), a, &key(2), "phone"),
         AccountAct::AddDevice {
             account: a,
-            key: key(2).public(),
-            label: "phone".into(),
+            key: key(3).public(),
+            label: "tablet".into(),
+            proof: None,
         },
         AccountAct::RemoveDevice {
             key: key(2).public(),
@@ -737,11 +740,9 @@ fn a_new_invitee_device_is_registered_by_the_authority() {
         &phone,
         tree,
         1,
-        &[Act::Account(AccountAct::AddDevice {
-            account: ann,
-            key: phone.public(),
-            label: "phone".into(),
-        })],
+        &[Act::Account(AccountAct::add_device(
+            tree, ann, &phone, "phone",
+        ))],
     );
     assert_eq!(take(&j.state, &own, &ctx()), Err(Refusal::UnknownDevice));
 
@@ -771,6 +772,7 @@ fn a_new_invitee_device_is_registered_by_the_authority() {
             account: ann,
             key: phone.public(),
             label: "phone".into(),
+            proof: None,
         },
         invite,
     );
@@ -805,11 +807,7 @@ fn the_account_view_follows_the_journal() {
                 name: "Ann".into(),
                 home: id(7, 1),
             }),
-            Act::Account(AccountAct::AddDevice {
-                account: ann,
-                key: key(2).public(),
-                label: "phone".into(),
-            }),
+            Act::Account(AccountAct::add_device(tree, ann, &key(2), "phone")),
             Act::Account(AccountAct::AddAppPassword {
                 account: ann,
                 id: id(7, 2),

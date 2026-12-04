@@ -57,7 +57,7 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
         Act::Take { grant } => {
             let g = tx.grant(grant).ok_or(Refusal::NotThere { id: *grant })?;
             // The giver can always take back what it gave.
-            if !tx.acts_as(me, g.giver) {
+            if !tx.acts_as_in(&d.budget, me, g.giver) {
                 need(tx, d, Permission::AccessTake, g.on)?;
             }
             Ok(())
@@ -77,7 +77,7 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
                 on: *group,
             };
             if let Some(old) = tx.group(group) {
-                if !tx.acts_as(me, old.owner) && !tx.is_admin(me) {
+                if !tx.acts_as_in(&d.budget, me, old.owner) && !tx.is_admin(me) {
                     return Err(denied);
                 }
             } else {
@@ -87,7 +87,7 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
                 fresh(tx, *group)?;
                 // You make groups that you own, or that a group you are in
                 // owns.
-                if !tx.acts_as(me, *owner) && !tx.is_admin(me) {
+                if !tx.acts_as_in(&d.budget, me, *owner) && !tx.is_admin(me) {
                     return Err(denied);
                 }
             }
