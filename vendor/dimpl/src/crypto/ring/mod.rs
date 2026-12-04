@@ -4,9 +4,8 @@
 //! [ring](https://github.com/briansmith/ring), the library rustls in fileOS
 //! already uses. It is a port of dimpl's aws-lc-rs provider. There are no
 //! crypto features: the fork always builds this provider, and nothing else.
-//! So the build has no aws-lc, OpenSSL or RustCrypto back end. The small
-//! `aes` crate does one AES block for the DTLS 1.3 record number mask, which
-//! ring does not have.
+//! So the build has no aws-lc, OpenSSL or RustCrypto back end. The DTLS 1.3
+//! record number mask comes from ring's QUIC header protection.
 //!
 //! # Usage
 //!

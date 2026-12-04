@@ -916,7 +916,6 @@ dependencies = [
 name = "dimpl"
 version = "0.9.0"
 dependencies = [
- "aes",
  "arrayvec",
  "env_logger",
  "log",

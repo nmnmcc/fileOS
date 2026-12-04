@@ -3,10 +3,12 @@
 //! fileOS fork: ported from the aws-lc-rs provider of dimpl. Two changes:
 //! - There is no `PSK_AES128_CCM_8`: ring has no AES-CCM, and WebRTC does
 //!   not use PSK. `ECDHE_PSK_CHACHA20_POLY1305_SHA256` stays.
-//! - ring has no single AES block (ECB), which the DTLS 1.3 record number
-//!   mask needs. The small `aes` crate does that one block.
+//! - ring has no plain AES block (ECB) call. The DTLS 1.3 record number
+//!   mask uses ring's QUIC header protection, which is the same AES-ECB of
+//!   the same 16-byte sample (RFC 9001 section 5.4.3, RFC 9147 section
+//!   4.2.3), but gives only the first 5 bytes of the mask. The record number
+//!   needs at most 2 of them.
 
-use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use ring::aead::quic::{self as ring_quic, HeaderProtectionKey};
 use ring::aead::{AES_128_GCM, AES_256_GCM, CHACHA20_POLY1305, UnboundKey};
 use ring::aead::{Aad as RingAad, LessSafeKey, Nonce as RingNonce};
@@ -431,18 +433,23 @@ pub(super) static ALL_DTLS13_CIPHER_SUITES: &[&dyn SupportedDtls13CipherSuite] =
     &TLS13_CHACHA20_POLY1305_SHA256,
 ];
 
-/// AES-ECB single block encryption for record number protection.
+/// The DTLS 1.3 record number mask of an AES suite: the first 5 bytes of
+/// AES-ECB(`key`, `sample`), from ring's QUIC header protection. The other 11
+/// bytes are zero; the record number uses at most 2 bytes of the mask.
 ///
 /// The key length picks AES-128 or AES-256.
-fn aes_ecb_encrypt(key: &[u8], input: &[u8; 16]) -> [u8; 16] {
-    let mut block = Array::from(*input);
-    match key.len() {
-        // unwrap: the length is checked by the match
-        16 => aes::Aes128::new(key.try_into().unwrap()).encrypt_block(&mut block),
-        // unwrap: key length is validated by caller (matches algorithm)
-        _ => aes::Aes256::new(key.try_into().unwrap()).encrypt_block(&mut block),
-    }
-    block.into()
+fn aes_ecb_encrypt(key: &[u8], sample: &[u8; 16]) -> [u8; 16] {
+    let algorithm = match key.len() {
+        16 => &ring_quic::AES_128,
+        _ => &ring_quic::AES_256,
+    };
+    // unwrap: key length is validated by caller (matches algorithm)
+    let hp_key = HeaderProtectionKey::new(algorithm, key).unwrap();
+    // unwrap: sample is exactly 16 bytes as required
+    let mask = hp_key.new_mask(sample).unwrap();
+    let mut out = [0u8; 16];
+    out[..5].copy_from_slice(&mask);
+    out
 }
 
 #[cfg(test)]

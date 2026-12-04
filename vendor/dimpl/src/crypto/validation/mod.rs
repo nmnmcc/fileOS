@@ -619,7 +619,8 @@ const SN_TEST_VECTORS: &[SnTestVector] = &[
             0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb, 0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a,
             0x0b, 0x32,
         ],
-        check_len: 16,
+        // fileOS fork: ring gives only the first 5 bytes of the mask.
+        check_len: 5,
     },
     // NIST FIPS 197 Appendix C.3: AES-256-ECB
     SnTestVector {
@@ -637,7 +638,8 @@ const SN_TEST_VECTORS: &[SnTestVector] = &[
             0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
             0x60, 0x89,
         ],
-        check_len: 16,
+        // fileOS fork: ring gives only the first 5 bytes of the mask.
+        check_len: 5,
     },
     // RFC 9001 §A.5: ChaCha20 header protection
     // Only first 5 bytes are checked (aws-lc-rs and ring zero bytes 5-15, rust_crypto fills all 16)

@@ -28,15 +28,19 @@ is the DTLS of the WebRTC data channels of fileOS.
   provider to ring, with the same file layout. It is the provider that
   `Config` uses when none is set, so `Config::default()` always works.
   (`git log --follow` shows the port as changes to the aws-lc-rs files.)
-  - ring has no single AES block, which the DTLS 1.3 record number mask
-    needs, so the small `aes` crate does that one block.
+  - ring has no plain AES block call. The DTLS 1.3 record number mask of
+    the AES suites uses ring's QUIC header protection, which is the same
+    AES-ECB of the same sample but gives only the first 5 bytes (the record
+    number needs at most 2). The ChaCha20 mask did this already upstream.
+    So the record number check data in `src/crypto/validation/` checks the
+    first 5 bytes of the two AES masks, not all 16.
   - There is no `PSK_AES128_CCM_8`: ring has no AES-CCM, and WebRTC does not
     use PSK. `ECDHE_PSK_CHACHA20_POLY1305_SHA256` stays.
   - Keys are PKCS#8 DER only (P-256 or P-384). ring reads no SEC1 or PEM keys.
 - `src/crypto/rust_crypto/` and `src/crypto/ccm_cipher.rs` are gone, and so
   are the `aes_gcm::aead::Buffer` impls in `src/buffer.rs`.
-- The provider check data in `src/crypto/validation/` is the same; its tests
-  run on the ring provider.
+- The provider check data in `src/crypto/validation/` is the same, but for
+  the 5 bytes of the AES masks (above); its tests run on the ring provider.
 - The dependencies are in the root `Cargo.toml` of fileOS, like every other
   dependency there, with `default-features = false`.
 
