@@ -1,0 +1,23 @@
+started 2026-12-04 07:18:23 +0800 (one hour per target)
+ 07:18:23  up 3 days  8:15,  6 users,  load average: 47.31, 50.96, 50.54
+== datagram
+#214242	DONE   cov: 7315 ft: 20405 corp: 2006/70Kb lim: 522 exec/s: 59 rss: 61Mb
+Done 214242 runs in 3601 second(s)
+#214006	DONE   cov: 7315 ft: 20419 corp: 2011/70Kb lim: 489 exec/s: 59 rss: 60Mb
+Done 214006 runs in 3601 second(s)
+#214316	DONE   cov: 7314 ft: 20414 corp: 1992/70Kb lim: 522 exec/s: 59 rss: 60Mb
+Done 214316 runs in 3601 second(s)
+#213429	DONE   cov: 7316 ft: 20421 corp: 1998/70Kb lim: 540 exec/s: 59 rss: 61Mb
+Done 213429 runs in 3601 second(s)
+#212035	DONE   cov: 7317 ft: 20429 corp: 2002/71Kb lim: 473 exec/s: 58 rss: 63Mb
+Done 212035 runs in 3601 second(s)
+#215009	DONE   cov: 7316 ft: 20404 corp: 1987/70Kb lim: 522 exec/s: 59 rss: 60Mb
+Done 215009 runs in 3601 second(s)
+== sdp_offer
+#1116914	DONE   cov: 7745 ft: 26604 corp: 2023/913Kb lim: 1031 exec/s: 310 rss: 36Mb
+Done 1116914 runs in 3601 second(s)
+#1114367	DONE   cov: 7745 ft: 26606 corp: 2026/908Kb lim: 1131 exec/s: 309 rss: 36Mb
+Done 1114367 runs in 3601 second(s)
+== channel_data
+#54201808	DONE   cov: 166 ft: 1065 corp: 606/820Kb lim: 70000 exec/s: 15051 rss: 28Mb
+Done 54201808 runs in 3601 second(s)

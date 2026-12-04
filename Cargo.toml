@@ -4,6 +4,8 @@
 resolver = "3"
 members = ["crates/*", "apps/*"]
 default-members = ["crates/*"]
+# Spikes are throwaway tests with their own lockfiles (never merged).
+exclude = ["spikes/*"]
 
 [workspace.package]
 version = "0.1.0"

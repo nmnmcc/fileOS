@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Spike S5: networks that stop UDP, TURN over TCP 443, ICE-TCP and fuzzing.
+# This is not part of the fileOS workspace and is never merged.
+
+[package]
+name = "s5-udp-blocked"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "s5"
+path = "src/lib.rs"
+
+[[bin]]
+name = "s5node"
+path = "src/bin/s5node.rs"
+
+[dependencies]
+# str0m main at the commit the research report read (0.26.0 and later fixes).
+str0m = { git = "https://github.com/algesten/str0m", rev = "481357da9c53a86b995b9e0a202a2fca47da350e", default-features = false }
+dimpl = { version = "0.9.0", default-features = false, features = [
+  "rust-crypto",
+] }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+hkdf = { version = "0.13", default-features = false }
+aes = { version = "0.9", default-features = false }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+ctr = { version = "0.10", default-features = false }
+p256 = { version = "0.14", default-features = false, features = [
+  "ecdsa",
+  "pkcs8",
+] }
+x509-cert = { version = "0.3.1", default-features = false, features = [
+  "builder",
+  "std",
+] }
+getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
+
+[profile.release]
+debug = 1
+
+# Its own workspace: the fileOS workspace also excludes "spikes/*".
+[workspace]

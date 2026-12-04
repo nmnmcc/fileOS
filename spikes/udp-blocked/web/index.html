@@ -1,0 +1,193 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Spike S5 test page. Query: ?turn=<url>,<url>&policy=all|relay&n=<MiB>&empty=1 -->
+<meta charset="utf-8" />
+<title>S5</title>
+<pre id="log"></pre>
+<script>
+  const log = (m) => (document.getElementById("log").textContent += m + "\n");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function within(ms, p, what) {
+    return Promise.race([
+      p,
+      sleep(ms).then(() => Promise.reject(new Error("timeout: " + what))),
+    ]);
+  }
+  function parseCand(line) {
+    // candidate:<f> <c> <proto> <prio> <addr> <port> typ <type> ...
+    const p = line.replace(/^a=/, "").split(" ");
+    const o = {
+      proto: p[2].toLowerCase(),
+      addr: p[4],
+      port: +p[5],
+      type: p[7],
+    };
+    const i = p.indexOf("tcptype");
+    if (i > 0) o.tcptype = p[i + 1];
+    return o;
+  }
+
+  async function runTest() {
+    const q = new URLSearchParams(location.search);
+    const turn = (q.get("turn") || "").split(",").filter(Boolean);
+    const policy = q.get("policy") || "all";
+    const mib = +(q.get("n") || 8);
+    const res = { turn, policy, ua: navigator.userAgent, candidates: [] };
+    const iceServers = [];
+    if (turn.length) {
+      const c = await (await fetch("/ice")).json();
+      iceServers.push({
+        urls: turn,
+        username: c.username,
+        credential: c.credential,
+      });
+    }
+    const t0 = performance.now();
+    const pc = new RTCPeerConnection({
+      iceServers,
+      iceTransportPolicy: policy,
+    });
+    window.pc = pc;
+    const dc = pc.createDataChannel("fileos");
+    dc.binaryType = "arraybuffer";
+    const errors = [];
+    pc.onicecandidateerror = (e) =>
+      errors.push(`${e.url} ${e.errorCode} ${e.errorText}`);
+    pc.onicecandidate = (e) =>
+      e.candidate &&
+      e.candidate.candidate &&
+      res.candidates.push(parseCand(e.candidate.candidate));
+    await pc.setLocalDescription(await pc.createOffer());
+    await within(
+      15000,
+      new Promise((r) => {
+        if (pc.iceGatheringState === "complete") r();
+        pc.onicegatheringstatechange = () =>
+          pc.iceGatheringState === "complete" && r();
+      }),
+      "ice gathering",
+    ).catch((e) => errors.push(e.message));
+    res.gatherMs = Math.round(performance.now() - t0);
+    res.offer = pc.localDescription.sdp;
+    res.candidateErrors = errors;
+    const r = await fetch("/offer", {
+      method: "POST",
+      body: pc.localDescription.sdp,
+    });
+    const answer = await r.text();
+    if (!r.ok) throw new Error("offer refused: " + answer);
+    res.answer = answer;
+    res.answerCandidates = answer
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("a=candidate"))
+      .map(parseCand);
+    const tAns = performance.now();
+    // Listen before setRemoteDescription: on a fast line the channel can
+    // open while that call is still running, and the event would be missed.
+    const open = new Promise((ok, bad) => {
+      dc.onopen = ok;
+      dc.onerror = (e) =>
+        bad(new Error("dc error " + (e.error && e.error.message)));
+    });
+    await pc.setRemoteDescription({ type: "answer", sdp: answer });
+    try {
+      await within(30000, open, "data channel open");
+    } catch (e) {
+      res.error = e.message;
+      res.iceState = pc.iceConnectionState;
+      res.connState = pc.connectionState;
+      res.pairs = await pairs(pc);
+      pc.close();
+      return res;
+    }
+    res.openMs = Math.round(performance.now() - tAns);
+    res.totalMs = Math.round(performance.now() - t0);
+
+    // Round trips: 50 text pings, one at a time.
+    let waiter = null;
+    dc.onmessage = (e) => waiter && waiter(e.data);
+    const ask = (m) => new Promise((ok) => ((waiter = ok), dc.send(m)));
+    if (q.get("empty")) {
+      // An empty text message; the node echoes text back.
+      res.emptyEcho = await within(3000, ask(""), "empty echo").then(
+        (m) => "got " + JSON.stringify(m),
+        (e) => e.message,
+      );
+      res.afterEmpty = await within(
+        3000,
+        ask("ping:after-empty"),
+        "ping after empty",
+      ).then(
+        (m) => "got " + m,
+        (e) => e.message,
+      );
+      pc.close();
+      return res;
+    }
+    const rtts = [];
+    for (let i = 0; i < 50; i++) {
+      const t = performance.now();
+      await within(5000, ask("ping:" + i), "ping");
+      rtts.push(performance.now() - t);
+    }
+    rtts.sort((a, b) => a - b);
+    res.rttMedianMs = +rtts[25].toFixed(2);
+    res.rttP95Ms = +rtts[47].toFixed(2);
+
+    // Upload: mib MiB in 16 KiB messages, then ask the node how much came.
+    const chunk = new Uint8Array(16384).fill(7);
+    const total = mib * 1024 * 1024;
+    dc.bufferedAmountLowThreshold = 1 << 20;
+    const tu = performance.now();
+    for (let sent = 0; sent < total; sent += chunk.length) {
+      if (dc.bufferedAmount > 4 << 20)
+        await new Promise((ok) => (dc.onbufferedamountlow = ok));
+      dc.send(chunk);
+    }
+    const got = await within(120000, ask("count?"), "count");
+    const secs = (performance.now() - tu) / 1000;
+    res.upload = {
+      bytes: total,
+      nodeGot: got,
+      seconds: +secs.toFixed(3),
+      mbit: +((total * 8) / secs / 1e6).toFixed(1),
+    };
+    res.pairs = await pairs(pc);
+    pc.close();
+    return res;
+  }
+
+  async function pairs(pc) {
+    const st = await pc.getStats();
+    const by = {};
+    st.forEach((s) => (by[s.id] = s));
+    const out = [];
+    st.forEach((s) => {
+      if (s.type !== "candidate-pair") return;
+      const l = by[s.localCandidateId] || {};
+      const r = by[s.remoteCandidateId] || {};
+      out.push({
+        state: s.state,
+        nominated: !!s.nominated,
+        selected: !!s.selected,
+        local: `${l.candidateType}/${l.protocol}${l.relayProtocol ? "/relay-" + l.relayProtocol : ""}${l.tcpType ? "/" + l.tcpType : ""}`,
+        remote: `${r.candidateType}/${r.protocol} ${r.address || r.ip}:${r.port}`,
+        bytesSent: s.bytesSent,
+      });
+    });
+    let sel = null;
+    st.forEach(
+      (s) =>
+        s.type === "transport" &&
+        s.selectedCandidatePairId &&
+        (sel = s.selectedCandidatePairId),
+    );
+    if (sel)
+      out.forEach(
+        (p, i) =>
+          [...st.values()].filter((x) => x.type === "candidate-pair")[i].id ===
+            sel && (p.selected = true),
+      );
+    return out;
+  }
+</script>
