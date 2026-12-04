@@ -554,9 +554,11 @@ impl Tx<'_> {
         let owner = node.owner;
         let policy = self.policy(&file);
         // A write to a file in the trash brings it back, when the policy
-        // says so.
+        // says so and the file was put in the trash itself (the check
+        // refuses a write to a file in a dir in the trash).
         if policy.write_to_trashed == WriteToTrashed::Restore
             && let Some(item) = self.trashed_item(&file)
+            && item == file
         {
             fx.reads = true;
             self.restore(item, None, fx);

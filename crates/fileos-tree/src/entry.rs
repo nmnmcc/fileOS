@@ -202,7 +202,10 @@ pub enum DeleteStale {
 /// What happens to a write to a file in the trash.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum WriteToTrashed {
-    /// The file comes back from the trash with the new version.
+    /// The file comes back from the trash with the new version. This is
+    /// only for a file that was put in the trash itself: a write to a file
+    /// in a dir that is in the trash is refused, because only a
+    /// [`Act::Restore`] brings back a dir.
     #[default]
     Restore,
     KeepInTrash,

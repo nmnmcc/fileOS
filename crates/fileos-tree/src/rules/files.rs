@@ -6,9 +6,20 @@
 //!   taken is handled by [`IfExists`] and the dir's policy.
 //! - A dir never goes under itself, the top dir does not move, and dirs
 //!   are at most [`DEPTH_MAX`] deep.
-//! - A move needs `files.change` on the node and `files.create` in the new
-//!   dir; `files.delete` is not enough. The `from` of a move or a delete is
-//!   only for people: the last move wins.
+//! - A move needs `files.change` on the node, `files.delete` in the dir it
+//!   is in now and `files.create` in the new dir; a rename in one dir needs
+//!   `files.change` only. `files.delete` alone is not enough. So someone
+//!   who may only change a file cannot take it out of the dir of its owner.
+//!   The `from` of a move or a delete is only for people: the dir the node
+//!   is in now is checked, and the last move wins.
+//! - A write to a file in the trash brings it back only when the file was
+//!   put in the trash itself. A file in a dir that is in the trash is not
+//!   brought back by a write: the dir comes back with a `Restore`, which
+//!   needs its own permissions.
+//! - A node in the trash keeps its place, so the grants on the dirs it was
+//!   in still count for it (unlike in `fileos-dir`, where only grants on
+//!   the node itself counted): who could read it there can still read it,
+//!   and who could delete it there can bring it back.
 //! - Quotas hold on create, write, and a move in. What a device makes
 //!   counts for its account; what a key that is not a device makes counts
 //!   for the account that owns the dir it is made in.
@@ -68,12 +79,13 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
             }
             let policy = tx.policy(file);
             if let Some(item) = tx.trashed_item(file) {
-                match policy.write_to_trashed {
-                    WriteToTrashed::KeepInTrash => return Err(Refusal::NotThere { id: *file }),
-                    WriteToTrashed::Restore => {
-                        restorable(tx, item, None)?;
-                    }
+                // Only the file itself comes back. A write does not bring
+                // back a whole dir: that is a `Restore`, which needs
+                // `files.delete` on the dir and `files.create` where it goes.
+                if policy.write_to_trashed == WriteToTrashed::KeepInTrash || item != *file {
+                    return Err(Refusal::NotThere { id: *file });
                 }
+                restorable(tx, item, None)?;
             }
             if !from_head(&node.heads, *base) && policy.stale_write == StaleWrite::Refuse {
                 return Err(Refusal::ChangedSinceSeen {
@@ -103,8 +115,12 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
             live_dir(tx, *to)?;
             no_cycle(tx, *node, *to)?;
             need(tx, d, Permission::FilesChange, Resource::Node(*node))?;
+            // The dir the node is in now, not the `from` of the act.
             let from = n.place.as_ref().map(|p| p.0);
             if from != Some(*to) {
+                if let Some(from) = from {
+                    need(tx, d, Permission::FilesDelete, Resource::Node(from))?;
+                }
                 need(tx, d, Permission::FilesCreate, Resource::Node(*to))?;
             }
             not_too_deep(tx, *node, *to)?;

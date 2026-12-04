@@ -310,6 +310,56 @@ fn a_move_needs_files_change_and_delete_is_not_change() {
 }
 
 #[test]
+fn a_move_needs_files_delete_on_the_old_dir() {
+    let mut j = Journal::new();
+    let (ann_account, ann) = j.person(2, "Ann");
+    let (bob_account, bob) = j.person(3, "Bob");
+    let (ann_home, bob_home) = (id(2, 1), id(3, 1));
+    let ann_p = Principal::Account(ann_account);
+    let bob_p = Principal::Account(bob_account);
+    let f = put(&mut j, &ann, ann_home, "f");
+    j.take(
+        &ann,
+        &[give(
+            bob_p,
+            &[Permission::FilesRead, Permission::FilesChange],
+            f,
+        )],
+    )
+    .unwrap();
+    // Bob may change f, but he may not take it out of Ann's home.
+    assert_eq!(
+        j.take(&bob, &[mv(f, ann_home, bob_home, "f")]),
+        Err(Refusal::Denied {
+            permission: Permission::FilesDelete,
+            on: ann_home
+        })
+    );
+    // The `from` of the act does not matter: the dir f is in is checked.
+    assert_eq!(
+        j.take(&bob, &[mv(f, bob_home, bob_home, "f")]),
+        Err(Refusal::Denied {
+            permission: Permission::FilesDelete,
+            on: ann_home
+        })
+    );
+    assert_eq!(j.state.parent(&f), Some(ann_home));
+    assert!(j.state.may_read(&ann_p, &f));
+    assert!(
+        j.state
+            .may(&ann_p, Permission::FilesChange, &Resource::Node(f))
+    );
+    // A rename in the same dir is a change of f, and needs no more.
+    j.take(&bob, &[mv(f, ann_home, ann_home, "g")]).unwrap();
+    assert_eq!(j.state.lookup(&ann_home, "g"), Some(f));
+    // With files.delete in Ann's home, Bob can move f to his home.
+    j.take(&ann, &[give(bob_p, &[Permission::FilesDelete], ann_home)])
+        .unwrap();
+    j.take(&bob, &[mv(f, ann_home, bob_home, "f")]).unwrap();
+    assert_eq!(j.state.parent(&f), Some(bob_home));
+}
+
+#[test]
 fn one_change_cannot_put_a_file_or_dir_in_two_places() {
     let mut j = Journal::new();
     let (owner, top) = (key(1), j.top());
@@ -722,6 +772,57 @@ fn a_write_to_a_file_in_the_trash_restores_it() {
         j.take(&admin, &[write(f, Some(head), b"x")]),
         Err(Refusal::NotThere { id: f })
     );
+}
+
+#[test]
+fn a_write_does_not_bring_back_a_dir_from_the_trash() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (bob_account, bob) = j.person(3, "Bob");
+    let bob_p = Principal::Account(bob_account);
+    let d = mkdir(&mut j, &admin, top, "d");
+    let f = put(&mut j, &admin, d, "f");
+    j.take(
+        &admin,
+        &[give(
+            bob_p,
+            &[Permission::FilesRead, Permission::FilesChange],
+            d,
+        )],
+    )
+    .unwrap();
+    j.take(
+        &admin,
+        &[Act::Delete {
+            node: d,
+            from: top,
+            base: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        j.take(&bob, &[Act::Restore { node: d, to: None }]),
+        Err(Refusal::Denied {
+            permission: Permission::FilesDelete,
+            on: d
+        })
+    );
+    // A write to f does not bring d back, for Bob or for the admin: only a
+    // Restore does.
+    for by in [&bob, &admin] {
+        assert_eq!(
+            j.take(by, &[write(f, Some(f), b"again")]),
+            Err(Refusal::NotThere { id: f })
+        );
+    }
+    assert!(j.state.in_trash(&d));
+    assert!(j.state.in_trash(&f));
+    assert_eq!(j.state.file(&f).unwrap().heads.len(), 1);
+    // When d is back, Bob writes to f.
+    j.take(&admin, &[Act::Restore { node: d, to: None }])
+        .unwrap();
+    j.take(&bob, &[write(f, Some(f), b"again")]).unwrap();
+    assert!(j.state.in_tree(&f));
 }
 
 #[test]
