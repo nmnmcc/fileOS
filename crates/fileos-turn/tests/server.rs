@@ -1109,7 +1109,7 @@ fn the_relay_never_sends_to_addresses_of_the_node_it_has_seen() {
     };
     let mut a = Client::new("198.51.100.140:40000", Transport::Udp);
     let mut b = Client::new("198.51.100.141:40000", Transport::Udp);
-    a.allocate(&mut world);
+    let a_relay = a.allocate(&mut world);
     let (_, answer) = b.call(
         &mut world,
         method::ALLOCATE,
@@ -1139,9 +1139,7 @@ fn the_relay_never_sends_to_addresses_of_the_node_it_has_seen() {
         addr("[::ffff:93.184.216.34]:3478"),
         "IPv4-mapped",
     );
-    // Another allocation's relay address, another port on a relay IP, and
-    // another host in the node's IPv6 /64.
-    all(&mut a, &mut world, b_relays[0], "another relay");
+    // Another port on a relay IP, and another host in the node's IPv6 /64.
     all(&mut a, &mut world, addr("93.184.216.40:22"), "a relay IP");
     b.socket = world
         .relays
@@ -1153,15 +1151,38 @@ fn the_relay_never_sends_to_addresses_of_the_node_it_has_seen() {
         a.permit(&mut world, addr("93.184.216.35:3478")).class,
         Class::Success
     );
+    // Another allocation's relay address that is open now (the exact
+    // address and port) is good: what goes there reaches only that
+    // allocation, which checks its own permissions. So two clients of one
+    // server, both on relays, reach each other.
+    let b_v4 = world
+        .relays
+        .iter()
+        .find_map(|(id, r)| (*r == b_relays[0]).then_some(*id))
+        .unwrap();
+    assert_eq!(a.permit(&mut world, b_relays[0]).class, Class::Success);
+    let bytes = a.send_indication(b_relays[0], b"to b");
+    let sent = to_peers(&world.datagram(a.from, a.transport, &bytes), a.from);
+    assert_eq!(sent, vec![(a_relay, b_relays[0], b"to b".to_vec())]);
+    nothing(
+        &world.relayed(b_v4, a_relay, b"to b"),
+        "b has no permission for a's relay",
+    );
+    assert_eq!(b.permit(&mut world, a_relay).class, Class::Success);
+    assert_eq!(
+        to_client(&world.relayed(b_v4, a_relay, b"to b"), b.from).len(),
+        1
+    );
     // The node's addresses stay refused after the relay is freed.
     let (_, answer) = b.call(&mut world, method::REFRESH, &[Attr::Lifetime(0)]);
     assert_eq!(Message::parse(&answer).unwrap().class, Class::Success);
     all(&mut a, &mut world, b_relays[0], "a freed relay");
 
     // `own_ports` opens a port on the node (a WebRTC socket on the same
-    // port as TURN), but never a relay address. And what comes from a
-    // relay of this server to the listener is dropped: no TURN inside
-    // TURN, even when the port is open.
+    // port as TURN), and other ports stay closed. A relay address that is
+    // open now is good, as above. And what comes from a relay of this
+    // server to the listener is dropped: no TURN inside TURN, even when
+    // the port is open.
     let mut world = World::new(RelayPolicy {
         own_ports: vec![3478, 50_002],
         ..RelayPolicy::default()
@@ -1175,9 +1196,17 @@ fn the_relay_never_sends_to_addresses_of_the_node_it_has_seen() {
     assert_eq!(b_relay, addr("93.184.216.34:50002"));
     let listener = world.to;
     assert_eq!(a.permit(&mut world, listener).class, Class::Success);
-    assert_eq!(a.permit(&mut world, b_relay).error_code(), Some(403));
+    assert_eq!(
+        a.permit(&mut world, addr("93.184.216.34:50003"))
+            .error_code(),
+        Some(403)
+    );
+    assert_eq!(a.permit(&mut world, b_relay).class, Class::Success);
     let bytes = a.send_indication(b_relay, b"x");
-    nothing(&world.datagram(a.from, a.transport, &bytes), "to b's relay");
+    assert_eq!(
+        to_peers(&world.datagram(a.from, a.transport, &bytes), a.from),
+        vec![(a_relay, b_relay, b"x".to_vec())]
+    );
     let mut nested = Client::new("93.184.216.34:50001", Transport::Udp);
     assert_eq!(nested.from, a_relay);
     let bytes = nested.request(method::ALLOCATE, &[Attr::RequestedTransport(UDP)]);

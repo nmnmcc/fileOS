@@ -31,8 +31,10 @@ pub struct RelayPolicy {
     pub own: Vec<IpAddr>,
     /// Ports on the node's own addresses that the relay may send to: the
     /// node's WebRTC socket, so that a browser on a network that stops UDP
-    /// can reach the node that is its relay. Empty by default. The server's
-    /// own relay addresses stay closed, whatever the port.
+    /// can reach the node that is its relay. Empty by default. Other ports
+    /// on the addresses of the server's relays stay closed; a relay address
+    /// that is open now (address and port) is always good, because it goes
+    /// only to its allocation (see [`crate::server`]).
     pub own_ports: Vec<u16>,
 }
 

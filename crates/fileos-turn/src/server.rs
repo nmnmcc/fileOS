@@ -37,10 +37,13 @@
 //!   (486, and relayed bytes over the rate are dropped).
 //! - The node's own addresses: the server learns them from the `to`
 //!   address of every message and from every relay address it gives out.
-//!   It never sends to them (except to the policy's `own_ports`), never to
-//!   a relay address of its own, and it drops all that comes from its own
-//!   relay addresses. So a client cannot reach other services on the node,
-//!   and cannot use TURN inside TURN.
+//!   It never sends to them (except to the policy's `own_ports`), and it
+//!   drops all that comes from its own relay addresses to the listener. So
+//!   a client cannot reach other services on the node, and cannot use TURN
+//!   inside TURN. The one exception is a relay address of its own that is
+//!   open now, the exact address and port: what goes there reaches only
+//!   that allocation, which checks its own permissions. So two clients of
+//!   one server, both on relays, reach each other.
 //! - Answers before the credentials are good (401, 438, 400) count against
 //!   the source's binding limit on UDP, where a source address can be
 //!   false. On TCP they do not: there the source is true, and a client
@@ -311,18 +314,26 @@ impl TurnServer {
         self.own.insert(own_key(ip));
     }
 
-    /// Whether the relay may send to this peer, and take data from it: the
-    /// policy lets it, it is not a relay address of this server, and it is
-    /// not on one of the node's own addresses the server has seen (except
-    /// on the policy's `own_ports`).
+    /// Whether the relay may send to this peer, and take data from it.
+    ///
+    /// A relay address of this server that is open now (the exact address
+    /// and port) is good when the policy's `refuse` lets its IP through:
+    /// what is sent there goes only to that allocation, which checks its
+    /// own permissions. So two clients of one server, both on relays (two
+    /// devices on networks that stop UDP, or a browser and a node behind a
+    /// hard NAT), reach each other, as on other TURN servers. Every other
+    /// peer must pass the whole policy and must not be on one of the
+    /// node's own addresses the server has seen, except on the policy's
+    /// `own_ports`.
     pub fn may_send_to(&self, peer: SocketAddr) -> bool {
+        let canon = canonical_addr(peer);
+        if self.relay_addrs.contains(&canon) {
+            return !(self.policy.refuse)(canon.ip());
+        }
         if !self.policy.may_send_to(peer) {
             return false;
         }
-        let peer = canonical_addr(peer);
-        if self.relay_addrs.contains(&peer) {
-            return false;
-        }
+        let peer = canon;
         if self.own.contains(&own_key(peer.ip())) {
             return self.policy.own_ports.contains(&peer.port());
         }
