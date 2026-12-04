@@ -507,6 +507,26 @@ impl Node {
         }
     }
 
+    /// Takes the mark that the next answer of an app on this node must
+    /// clear the data of the browser for its origin: the name was used by
+    /// another app before.
+    ///
+    /// The gateway that answers the browser takes it. The mark is kept on
+    /// disk until it is taken.
+    pub fn take_clear_site_data(&self, app: &str) -> bool {
+        if !lock(&self.shared.work.clear).remove(app) {
+            return false;
+        }
+        let inner = self.inner();
+        let mut origins = inner.store.local_load(ORIGINS);
+        if origins.remove(&format!("{CLEAR}{app}")).is_some()
+            && let Err(e) = inner.store.local_save(ORIGINS, &origins)
+        {
+            tracing::warn!("{e}");
+        }
+        true
+    }
+
     /// Runs one schedule of an app now: sends `POST
     /// /.well-known/fileos/schedule/<name>` with `fileos-event: schedule` to the
     /// app. Gives the status of its answer.

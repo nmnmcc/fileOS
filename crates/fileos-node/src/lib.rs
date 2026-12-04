@@ -54,10 +54,7 @@ mod work;
 pub use app::{CACHE_BUDGET, Installed, app_id, pack_app};
 pub use auth::{LINK_MAX_TTL, LINK_TTL, MAX_TAKEN_BACK};
 #[doc(inline)]
-pub use fileos_dir::work::{
-    Answer as WorkAnswer, Fetch, Kind as EventKind, Route, list_text as node_list_text,
-    parse_list as parse_node_list,
-};
+pub use fileos_dir::work::Kind as EventKind;
 pub use fileos_id::rendezvous::Limits as RendezvousLimits;
 #[doc(inline)]
 pub use identity::{IDENTITY_AT, Identity, NameCheck, parse_key, parse_principal};
@@ -170,7 +167,7 @@ struct Shared {
     /// The port of the gateway, once it runs. The origins of the apps
     /// have it.
     gateway_port: Mutex<Option<u16>>,
-    /// Which node handles each event, and requests to other nodes.
+    /// Which node handles each event.
     work: work::WorkState,
 }
 
@@ -1451,16 +1448,7 @@ impl Inner {
         let mut names = self.list_in(who, space, &name)?;
         if space == self.home {
             names.retain(|n| {
-                ![
-                    ".mounts",
-                    ".views",
-                    ".appdata",
-                    ".requests",
-                    ".work",
-                    ".always-on",
-                    ".done",
-                ]
-                .contains(&n.as_str())
+                ![".mounts", ".views", ".appdata", ".requests", ".done"].contains(&n.as_str())
             });
             let here = clean(path);
             for (at, _) in self.mounts() {

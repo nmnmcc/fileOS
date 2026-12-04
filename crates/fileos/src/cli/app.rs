@@ -50,23 +50,6 @@ pub enum AppCommand {
     },
     /// Say no to a request.
     Refuse { id: String },
-    /// The ordered list of nodes that may handle one kind of event of an
-    /// app: `fetch` (HTTP requests), `change` (files it watches) or
-    /// `schedule`. The first online node in the list handles the event; the
-    /// next one takes over when it does not. With NODE keys, set the list for
-    /// every node of the person; with --default, use the default again; with
-    /// neither, show the list.
-    Nodes {
-        /// The ID of the app, such as `photos`.
-        app: String,
-        /// fetch, change or schedule.
-        kind: String,
-        /// Node keys, in order.
-        nodes: Vec<String>,
-        /// Use the default list again.
-        #[arg(long, conflicts_with = "nodes")]
-        default: bool,
-    },
 }
 
 pub fn run(command: AppCommand, dir: &Path) -> Result<(), Error> {
@@ -117,24 +100,6 @@ pub fn run(command: AppCommand, dir: &Path) -> Result<(), Error> {
             &format!("/v0/requests/{}?path={}", enc(&id), enc(&path)),
             &[],
         )?),
-        AppCommand::Nodes {
-            app,
-            kind,
-            nodes,
-            default,
-        } => {
-            let url = format!("/v0/apps/{}/nodes/{}", enc(&app), enc(&kind));
-            let client = Client::new(dir)?;
-            if default {
-                client.call("DELETE", &url, &[]).map(drop)
-            } else if nodes.is_empty() {
-                print(&client.call("GET", &url, &[])?)
-            } else {
-                client
-                    .call("PUT", &url, nodes.join("\n").as_bytes())
-                    .map(drop)
-            }
-        }
         AppCommand::Refuse { id } => Client::new(dir)?
             .call("DELETE", &format!("/v0/requests/{}", enc(&id)), &[])
             .map(drop),

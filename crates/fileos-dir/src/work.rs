@@ -2,13 +2,15 @@
 
 //! Where the events of apps are handled, with no I/O.
 //!
-//! Each event of an app has an ordered list of nodes that may handle it.
-//! The first node in the list that is online handles the event. The k-th
-//! node waits k × T after it sees the event, and takes it over when it sees
-//! no "done" mark in that time. A node that works on a long job sends
-//! heartbeats, so that the others wait longer. When no node in the list is
-//! online, the event waits: a node of the list handles it when it comes
-//! back and sees the event.
+//! Each event of an app has an ordered list of nodes that may handle it:
+//! the nodes of the person, in a fixed order ([`default_list`]). People do
+//! not set these lists; apps will run on the authority. The first node in
+//! the list that is online handles the event. The k-th node waits k × T
+//! after it sees the event, and takes it over when it sees no "done" mark
+//! in that time. A node that works on a long job sends heartbeats, so that
+//! the others wait longer. When no node in the list is online, the event
+//! waits: a node of the list handles it when it comes back and sees the
+//! event.
 //!
 //! The host gives the time, the nodes that are online and the "done" marks
 //! that it has; [`Work`] says what to run and when. Every node works out the
@@ -17,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fileos_core::{Error, Hash, PublicKey};
+use fileos_core::{Hash, PublicKey};
 use serde::{Deserialize, Serialize};
 
 /// The kinds of event, each with its own list of nodes.
@@ -51,21 +53,6 @@ impl std::fmt::Display for Kind {
     }
 }
 
-impl std::str::FromStr for Kind {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self, Error> {
-        Kind::ALL
-            .into_iter()
-            .find(|k| k.name() == text)
-            .ok_or_else(|| {
-                Error::invalid(format!(
-                    "{text:?} is not a kind of event: give fetch, change or schedule"
-                ))
-            })
-    }
-}
-
 /// The ID of a schedule event: the app, the schedule and the time slot.
 pub fn schedule_id(app: &str, schedule: &str, slot: u64) -> Hash {
     Hash::of_value(&("fileos/schedule", app, schedule, slot))
@@ -78,56 +65,19 @@ pub fn next_slot(now: u64, period: u64, last: u64) -> u64 {
     (now / period.max(1) + 1).max(last + 1)
 }
 
-/// The list of nodes for an event when the person has set none (a policy,
-/// with a default):
+/// The list of nodes for an event (a policy, with a default):
 ///
 /// - `fetch`: only the node that got the request, because it is fastest and
 ///   works offline;
-/// - `change` and `schedule`: the nodes that are always on first, then the
-///   others, each group in the order of their keys.
-pub fn default_list(
-    kind: Kind,
-    here: PublicKey,
-    nodes: &[PublicKey],
-    always_on: &BTreeSet<PublicKey>,
-) -> Vec<PublicKey> {
+/// - `change` and `schedule`: every node of the person, in the order of
+///   their keys, so every node works out the same list.
+pub fn default_list(kind: Kind, here: PublicKey, nodes: &[PublicKey]) -> Vec<PublicKey> {
     if kind == Kind::Fetch {
         return vec![here];
     }
     let mut all: BTreeSet<PublicKey> = nodes.iter().copied().collect();
     all.insert(here);
-    let (mut list, rest): (Vec<PublicKey>, Vec<PublicKey>) =
-        all.into_iter().partition(|k| always_on.contains(k));
-    list.extend(rest);
-    list
-}
-
-/// Reads a list of nodes: node keys, one on each line or with commas or
-/// spaces between them.
-///
-/// # Errors
-///
-/// When a part is not a node key, or a key is in the list two times.
-pub fn parse_list(text: &str) -> Result<Vec<PublicKey>, Error> {
-    let mut list = Vec::new();
-    for part in text
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|p| !p.is_empty())
-    {
-        let key: PublicKey = part
-            .parse()
-            .map_err(|e: Error| e.context(format!("{part:?} is not a node key")))?;
-        if list.contains(&key) {
-            return Err(Error::invalid(format!("{part} is in the list two times")));
-        }
-        list.push(key);
-    }
-    Ok(list)
-}
-
-/// A list of nodes as text: one key on each line.
-pub fn list_text(list: &[PublicKey]) -> String {
-    list.iter().map(|k| format!("{k}\n")).collect()
+    all.into_iter().collect()
 }
 
 /// The place of `me` among the nodes of `list` that are online: 0 when no
@@ -136,28 +86,6 @@ pub fn list_text(list: &[PublicKey]) -> String {
 pub fn rank(list: &[PublicKey], me: PublicKey, online: &BTreeSet<PublicKey>) -> Option<usize> {
     let at = list.iter().position(|k| *k == me)?;
     Some(list[..at].iter().filter(|k| online.contains(k)).count())
-}
-
-/// Where an HTTP request goes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Route {
-    /// This node handles it.
-    Here,
-    /// Send it to this node, and send its answer back.
-    To(PublicKey),
-    /// No node in the list is online. A request cannot wait, so it fails.
-    NoNode,
-}
-
-/// Where a request goes: here when this node is in the list, or else the
-/// first node in the list that is online.
-pub fn route(list: &[PublicKey], me: PublicKey, online: &BTreeSet<PublicKey>) -> Route {
-    if list.contains(&me) {
-        return Route::Here;
-    }
-    list.iter()
-        .find(|k| online.contains(k))
-        .map_or(Route::NoNode, |k| Route::To(*k))
 }
 
 /// An event, as the host gives it to [`Work`].
@@ -348,42 +276,14 @@ impl Work {
     }
 }
 
-/// A request from one node of a person to another, over the network. It is
-/// not kept anywhere.
+/// A message from one node of a person to another, over the network. It
+/// is not kept anywhere, and it gets no answer.
+///
+/// It goes with an ID before it, which is always 0 now: the ID was for
+/// answers to requests that are gone. The ID and the name of the variant
+/// stay, so that nodes of before and after read each other.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Request {
     /// "I am working on this event, and I am done in `ms` milliseconds."
     Busy { event: Hash, ms: u64 },
-    /// An HTTP request for an app, sent on by a node that is not in the
-    /// list for `fetch`.
-    Fetch(Fetch),
-}
-
-/// An HTTP request for an app, with all of its body.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct Fetch {
-    /// The app, by its ID.
-    pub app: String,
-    pub method: String,
-    /// The path and the query.
-    pub path: String,
-    pub headers: Vec<(String, Vec<u8>)>,
-    pub body: Vec<u8>,
-}
-
-/// The answer to a [`Request`].
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Answer {
-    /// Heard.
-    Ok,
-    /// The answer of the app.
-    Fetched {
-        status: u16,
-        headers: Vec<(String, Vec<u8>)>,
-        body: Vec<u8>,
-    },
-    /// The request could not be done.
-    Failed(String),
-    /// The app does not run on this node (yet): try another node.
-    NoApp,
 }

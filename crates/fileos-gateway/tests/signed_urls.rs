@@ -4,8 +4,7 @@
 //! kernel for a signed URL, which then works with no token, as in an
 //! `<img>`; one for another path or method, one that has ended, and one
 //! that was taken back do not. A link that one node signed works at
-//! another node of the person, also when that node sends the request on.
-//! Uses the chat app from `target/apps` (run `apps` first).
+//! another node of the person. Uses the chat app from `target/apps` (run `apps` first).
 
 mod common;
 
@@ -14,7 +13,7 @@ use std::time::Duration;
 
 use common::{http, json, now, sign_in};
 use fileos_auth::dpop::testing::Key;
-use fileos_node::{EventKind, NetConfig, Node, Route};
+use fileos_node::{NetConfig, Node};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 fn apps() -> PathBuf {
@@ -281,7 +280,7 @@ async fn get(port: u16, host: &str, path: &str) -> common::Answer {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_link_of_one_node_works_at_another_node_and_through_a_forward() {
+async fn a_link_of_one_node_works_at_another_node() {
     let apps = apps();
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     Node::init(dir_a.path()).unwrap();
@@ -334,12 +333,7 @@ async fn a_link_of_one_node_works_at_another_node_and_through_a_forward() {
     assert_eq!(a.status, 200, "{}", a.body);
     assert!(a.body.contains(&format!("Signed in: {did}")), "{}", a.body);
 
-    // The laptop sends the requests of the app to the VPS: the laptop
-    // checks the link, and the VPS gets the person.
-    laptop
-        .set_event_nodes(&chat, EventKind::Fetch, Some(&[vps.key()]))
-        .unwrap();
-    assert_eq!(laptop.fetch_route(&chat), Route::To(vps.key()));
+    // The laptop signs a link; it works at the laptop, for that path only.
     let (url, _) = laptop
         .sign_link(&format!("{app}/"), "GET", now(), 600)
         .unwrap();
@@ -364,9 +358,6 @@ async fn a_link_of_one_node_works_at_another_node_and_through_a_forward() {
     // A node taken away from the identity: its links are no longer good.
     let (url, _) = vps
         .sign_link(&format!("{app}/"), "GET", now(), 600)
-        .unwrap();
-    laptop
-        .set_event_nodes(&chat, EventKind::Fetch, None)
         .unwrap();
     assert_eq!(get(port, &host, &path_of(&url)).await.status, 200);
     laptop.identity_remove_node(vps.key()).unwrap();

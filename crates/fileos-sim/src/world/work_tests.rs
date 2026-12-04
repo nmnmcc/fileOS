@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Lists of nodes for each event, with fallback and heartbeats
-//! ([`fileos_dir::work`]). "Done" marks are files in a space that every
+//! The nodes of the person handle each event in a fixed order, with
+//! fallback and heartbeats ([`fileos_dir::work`]). "Done" marks are files in a space that every
 //! node keeps, as in the home space of a person; heartbeats are messages
 //! between nodes that are connected, and are kept nowhere.
 
 use fileos_dir::Permission::{DataKeep, FilesChange, FilesCreate, FilesDelete, FilesRead};
-use fileos_dir::work::{self, Job, Kind, Next, Route, Work};
+use fileos_dir::work::{self, Job, Kind, Next, Work};
 
 use super::*;
 
@@ -282,56 +282,25 @@ fn every_node_works_out_the_same_event_ids() {
 }
 
 #[test]
-fn default_lists_put_nodes_that_are_always_on_first() {
+fn default_lists_are_the_nodes_of_the_person_in_the_order_of_their_keys() {
     let keys: Vec<PublicKey> = (1..=3u8)
         .map(|n| SecretKey::from_seed(&[n; 32]).public())
         .collect();
-    let (laptop, vps, phone) = (keys[0], keys[1], keys[2]);
-    let always_on: BTreeSet<PublicKey> = [vps].into();
-    assert_eq!(
-        work::default_list(Kind::Fetch, phone, &keys, &always_on),
-        [phone]
-    );
+    let (laptop, phone) = (keys[0], keys[2]);
+    assert_eq!(work::default_list(Kind::Fetch, phone, &keys), [phone]);
+    let mut sorted = keys.clone();
+    sorted.sort();
     for kind in [Kind::Change, Kind::Schedule] {
-        let list = work::default_list(kind, phone, &keys, &always_on);
-        assert_eq!(list[0], vps);
-        assert_eq!(list.len(), 3);
-        assert!(list.contains(&laptop) && list.contains(&phone));
-        // Every node works out the same default.
-        assert_eq!(list, work::default_list(kind, laptop, &keys, &always_on));
+        let list = work::default_list(kind, phone, &keys);
+        assert_eq!(list, sorted);
+        // Every node works out the same default, whatever order it has the
+        // nodes in.
+        let mut other = keys.clone();
+        other.reverse();
+        assert_eq!(list, work::default_list(kind, laptop, &other));
+        // The node itself is always in it.
+        assert_eq!(work::default_list(kind, phone, &keys[..2]), sorted);
     }
-}
-
-#[test]
-fn a_request_goes_to_the_first_online_node_in_the_list() {
-    let keys: Vec<PublicKey> = (1..=3u8)
-        .map(|n| SecretKey::from_seed(&[n; 32]).public())
-        .collect();
-    let (laptop, home_box, vps) = (keys[0], keys[1], keys[2]);
-    let list = [home_box, vps];
-    let all: BTreeSet<PublicKey> = keys.iter().copied().collect();
-    assert_eq!(work::route(&list, home_box, &all), Route::Here);
-    assert_eq!(work::route(&list, laptop, &all), Route::To(home_box));
-    let no_box: BTreeSet<PublicKey> = [laptop, vps].into();
-    assert_eq!(work::route(&list, laptop, &no_box), Route::To(vps));
-    assert_eq!(work::route(&list, laptop, &[laptop].into()), Route::NoNode);
-}
-
-#[test]
-fn lists_are_read_from_text() {
-    let keys: Vec<PublicKey> = (1..=2u8)
-        .map(|n| SecretKey::from_seed(&[n; 32]).public())
-        .collect();
-    let text = work::list_text(&keys);
-    assert_eq!(work::parse_list(&text).unwrap(), keys);
-    assert_eq!(
-        work::parse_list(&format!("{}, {}", keys[0], keys[1])).unwrap(),
-        keys
-    );
-    work::parse_list(&format!("{0}\n{0}", keys[0])).unwrap_err();
-    work::parse_list("not-a-key").unwrap_err();
-    assert_eq!("change".parse::<Kind>().unwrap(), Kind::Change);
-    "watch".parse::<Kind>().unwrap_err();
 }
 
 #[test]

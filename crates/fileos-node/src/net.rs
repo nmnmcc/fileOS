@@ -12,12 +12,10 @@ use super::{Inner, Node};
 
 /// The channel of sync messages ([`Msg`]), in CBOR.
 const TREE: u16 = 1;
-/// The channel of work requests from other nodes: an ID and a
-/// [`fileos_dir::work::Request`], in CBOR. Only until event lists go.
-pub(super) const WORK_ASK: u16 = 14;
-/// The channel of answers to work requests: the ID of the request and a
-/// [`fileos_dir::work::Answer`], in CBOR. Only until event lists go.
-pub(super) const WORK_ANSWER: u16 = 15;
+/// The channel of heartbeats from other nodes: the ID 0 and a
+/// [`fileos_dir::work::Request`], in CBOR. They get no answer. Channel 15,
+/// for answers to requests sent on to another node, is not used any more.
+pub(super) const HEARTBEAT: u16 = 14;
 
 /// Where to listen, whom to dial, and whether to find local nodes.
 #[derive(Clone, Debug, Default)]
@@ -127,8 +125,6 @@ impl Node {
                         inner.links.remove(&peer);
                         inner.node.disconnected(peer);
                     }
-                    drop(inner);
-                    self.link_lost(link);
                     return;
                 }
                 Some(fileos_net::Event::Data {
@@ -150,9 +146,9 @@ impl Node {
                                 return;
                             }
                         },
-                        WORK_ASK | WORK_ANSWER => {
+                        HEARTBEAT => {
                             drop(inner);
-                            self.on_work_bytes(from, link, channel, &bytes);
+                            self.on_heartbeat_bytes(from, &bytes);
                             return;
                         }
                         _ => return,
@@ -165,13 +161,10 @@ impl Node {
                     | fileos_net::Event::Writable { .. },
                 ) => return,
                 Some(fileos_net::Event::SendFailed { link, channel }) => {
-                    if channel == TREE {
-                        if let Some(&peer) = inner.link_nodes.get(&link) {
-                            inner.send_failed(peer, None);
-                        }
-                    } else if channel == WORK_ASK {
-                        drop(inner);
-                        self.link_lost(link);
+                    if channel == TREE
+                        && let Some(&peer) = inner.link_nodes.get(&link)
+                    {
+                        inner.send_failed(peer, None);
                     }
                     return;
                 }
