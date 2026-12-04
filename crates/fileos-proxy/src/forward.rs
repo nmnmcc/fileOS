@@ -9,6 +9,12 @@
 //! small for any size of body. `Range` and `206` pass as they are, and so
 //! does `Accept-Encoding` (but see [`crate::shim`]). Trailers of the
 //! answer are dropped, and hyper drops informational answers (1xx).
+//!
+//! The time to send the request body does not count against
+//! [`Limits::head`]: a service such as Immich reads all of an upload
+//! before it answers, and a large upload may take an hour. While the body
+//! is sent, only [`Limits::idle`] counts; `head` starts when the body has
+//! been sent.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -24,7 +30,7 @@ use hyper::body::{Frame, Incoming};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::http::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
 use crate::headers::{self, Session, Visible};
@@ -47,11 +53,15 @@ pub struct Limits {
     pub connections: usize,
     /// Time to connect to the service. Default 10 s.
     pub connect: Duration,
-    /// Time from sending the request to the head of the answer. Default
+    /// Time from the end of the request body to the head of the answer.
+    /// The time to send the body does not count, so an upload may take as
+    /// long as it needs while bytes keep going (see `idle`). It is also the
+    /// most time to wait for a connection before the body starts. Default
     /// 60 s.
     pub head: Duration,
-    /// Time with no bytes of the answer body before the answer is cut.
-    /// Default 120 s.
+    /// Time with no bytes of a body, in either way, before the exchange is
+    /// cut: no bytes of the request body taken while it is sent, or no
+    /// bytes of the answer body. Default 120 s.
     pub idle: Duration,
     /// The largest request body in bytes, or `None`. Default `None`:
     /// uploads of video may be very large, and bodies are streamed.
@@ -282,12 +292,19 @@ impl Proxy {
             Some(n) => Limited::new(body, n).boxed_unsync(),
             None => body,
         };
+        let progress = Arc::new(Progress::new());
+        let body = Upload {
+            body,
+            progress: Arc::clone(&progress),
+        }
+        .boxed_unsync();
         let request = Request::from_parts(head, body);
         let pool = self.pool(svc);
-        let (answer, slot) =
-            tokio::time::timeout(inner.limits.head, send(&pool, &inner.limits, request))
-                .await
-                .map_err(|_elapsed| Error::Timeout)??;
+        let (answer, slot) = tokio::select! {
+            biased;
+            sent = send(&pool, &inner.limits, request) => sent?,
+            timeout = progress.watch(&inner.limits) => return Err(timeout),
+        };
         let (mut head, incoming) = answer.into_parts();
         let visible =
             headers::from_upstream(svc, session, &path, &mut head, &mut lock(&inner.jars), now)
@@ -320,6 +337,136 @@ impl Proxy {
             })
         });
         Arc::clone(pool)
+    }
+}
+
+/// Where the sending of a request body is, for the timers before the
+/// head of the answer comes.
+#[derive(Debug)]
+struct Progress {
+    state: Mutex<Sending>,
+    changed: Notify,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Sending {
+    /// Waiting for a connection, or sending the head; since this time.
+    Waiting(Instant),
+    /// Sending the body; the last bytes went at this time.
+    Body(Instant),
+    /// The body was sent, or hyper dropped it, at this time.
+    Done(Instant),
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(Sending::Waiting(Instant::now())),
+            changed: Notify::new(),
+        }
+    }
+
+    /// hyper asked for the body for the first time: the head went out.
+    fn started(&self) {
+        let mut state = lock(&self.state);
+        if matches!(*state, Sending::Waiting(_)) {
+            *state = Sending::Body(Instant::now());
+            self.changed.notify_one();
+        }
+    }
+
+    /// Bytes of the body went out.
+    fn moved(&self) {
+        let mut state = lock(&self.state);
+        match *state {
+            Sending::Waiting(_) => {
+                *state = Sending::Body(Instant::now());
+                self.changed.notify_one();
+            }
+            Sending::Body(_) => *state = Sending::Body(Instant::now()),
+            Sending::Done(_) => {}
+        }
+    }
+
+    /// The body is at its end.
+    fn done(&self) {
+        let mut state = lock(&self.state);
+        if !matches!(*state, Sending::Done(_)) {
+            *state = Sending::Done(Instant::now());
+            self.changed.notify_one();
+        }
+    }
+
+    fn deadline(&self, limits: &Limits) -> Instant {
+        match *lock(&self.state) {
+            Sending::Waiting(at) | Sending::Done(at) => at + limits.head,
+            Sending::Body(last) => last + limits.idle,
+        }
+    }
+
+    /// Ends with [`Error::Timeout`] when a timer runs out: `head` while
+    /// waiting and after the body, `idle` while the body is sent.
+    async fn watch(&self, limits: &Limits) -> Error {
+        loop {
+            // A change between here and the wait keeps a permit in the
+            // `Notify`, so it is not lost.
+            let deadline = self.deadline(limits);
+            if deadline <= Instant::now() {
+                return Error::Timeout;
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => {}
+                () = self.changed.notified() => {}
+            }
+        }
+    }
+}
+
+/// The request body, as hyper sends it. It tells [`Progress`] how far
+/// it is.
+struct Upload {
+    body: Body,
+    progress: Arc<Progress>,
+}
+
+impl hyper::body::Body for Upload {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.body).poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(_))) => {
+                this.progress.moved();
+                if this.body.is_end_stream() {
+                    this.progress.done();
+                }
+            }
+            Poll::Ready(None | Some(Err(_))) => this.progress.done(),
+            // No bytes from the browser yet: the timer goes on.
+            Poll::Pending => this.progress.started(),
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Drop for Upload {
+    // hyper drops the body when it has sent all of it (when the length is
+    // known, it may not ask for the end), and when the exchange ends.
+    fn drop(&mut self) {
+        self.progress.done();
     }
 }
 

@@ -161,6 +161,18 @@ async fn lab(counts: Arc<Counts>, req: Request<Incoming>) -> Response<Body> {
             }
             Ok(Response::new(full(n.to_string())))
         }
+        "/upload-then-wait" => {
+            // Reads all of the body, and then takes a long time to answer.
+            let n = req
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes()
+                .len();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Ok(Response::new(full(n.to_string())))
+        }
         "/range" => {
             let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
             let range = req
@@ -1084,4 +1096,121 @@ async fn connections_are_used_again_and_capped() {
     }
     let made = counts.accepted.load(Ordering::SeqCst) - before;
     assert!((1..=3).contains(&made), "{made} connections");
+}
+
+fn proxy_limits(addr: SocketAddr, limits: Limits) -> Proxy {
+    let mut table = Services::new();
+    table.insert(service("immich", addr)).unwrap();
+    Proxy::new(table, limits, Caps::default())
+}
+
+/// A request body that the test sends a piece at a time.
+fn upload(path: &str, len: usize) -> (Request<Body>, tokio::sync::mpsc::Sender<Bytes>) {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(1);
+    let r = Request::post(path)
+        .header("content-length", len)
+        .body(Channel(rx).boxed_unsync())
+        .unwrap();
+    (r, tx)
+}
+
+#[tokio::test]
+async fn a_slow_upload_may_take_longer_than_the_head_timer() {
+    // The service reads all of the upload before it answers, as Immich
+    // does. The upload takes 1.5 s; `head` is 0.3 s.
+    let (addr, _) = start_lab().await;
+    let head = Duration::from_millis(300);
+    let p = proxy_limits(
+        addr,
+        Limits {
+            head,
+            idle: Duration::from_secs(1),
+            ..Limits::default()
+        },
+    );
+    let (pieces, piece) = (20, 1000);
+    let (r, tx) = upload("/upload", pieces * piece);
+    tokio::spawn(async move {
+        for _ in 0..pieces {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            if tx.send(Bytes::from(vec![b'u'; piece])).await.is_err() {
+                return;
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let f = p
+        .forward("immich", &session(), None, r, NOW)
+        .await
+        .expect("a slow upload is not cut");
+    let took = started.elapsed();
+    assert_eq!(
+        bytes_of(f.response).await,
+        (pieces * piece).to_string().as_bytes()
+    );
+    assert!(took > head * 4, "the upload took only {took:?}");
+}
+
+#[tokio::test]
+async fn the_head_timer_starts_when_the_body_is_sent() {
+    let (addr, _) = start_lab().await;
+    let p = proxy_limits(
+        addr,
+        Limits {
+            head: Duration::from_millis(300),
+            idle: Duration::from_secs(10),
+            ..Limits::default()
+        },
+    );
+    let (r, tx) = upload("/upload-then-wait", 2000);
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if tx.send(Bytes::from(vec![b'u'; 1000])).await.is_err() {
+                return;
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let e = p
+        .forward("immich", &session(), None, r, NOW)
+        .await
+        .unwrap_err();
+    let took = started.elapsed();
+    assert!(matches!(e, Error::Timeout), "{e}");
+    assert_eq!(e.status(), StatusCode::GATEWAY_TIMEOUT);
+    // 0.8 s of body, then 0.3 s with no answer; the service would answer
+    // only after 3 s.
+    assert!(
+        took >= Duration::from_millis(1050) && took < Duration::from_millis(2500),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_upload_that_stops_is_cut_after_idle() {
+    let (addr, counts) = start_lab().await;
+    let p = proxy_limits(
+        addr,
+        Limits {
+            head: Duration::from_secs(30),
+            idle: Duration::from_millis(400),
+            ..Limits::default()
+        },
+    );
+    let (r, tx) = upload("/upload", 10_000);
+    tx.send(Bytes::from(vec![b'u'; 1000])).await.unwrap();
+    let started = std::time::Instant::now();
+    let e = p
+        .forward("immich", &session(), None, r, NOW)
+        .await
+        .unwrap_err();
+    let took = started.elapsed();
+    assert!(matches!(e, Error::Timeout), "{e}");
+    assert!(
+        took >= Duration::from_millis(400) && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+    assert_eq!(counts.consumed.load(Ordering::SeqCst), 1000);
+    drop(tx);
 }

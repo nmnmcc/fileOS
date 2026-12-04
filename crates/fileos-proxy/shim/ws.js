@@ -1,74 +1,61 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// fileOS WebSocket shim. The service worker puts it first in every HTML page
-// and every dedicated worker. It replaces WebSocket with a class that sends
-// the frames over a MessagePort to a hidden fileos.app frame (the bridge).
+// fileOS WebSocket shim. When the WebSocket switch of a service is on, the
+// reverse proxy puts it first in the <head> of every HTML page of the service.
+// The page is in a same-origin iframe of the top page of its origin, a small
+// fileOS page that holds the WebRTC line. The shim puts a class that acts the
+// same in the place of WebSocket, and sends the frames to the top page.
+//
+// With the top page: the shim posts 'fileos.ws/1' to top, only to its own
+// origin, with a control port; the top page takes it only from its own origin
+// and answers 'ready' on it at once (it holds sockets itself while the line is
+// not up). For each socket, { open: url, protocols } goes on the control port
+// with the port of the socket. On that port the shim sends { t: 'send', data }
+// and { t: 'close', code, reason }, and gets { t: 'open', protocol,
+// extensions }, { t: 'msg', data }, { t: 'ack', n, buf }, { t: 'buf', buf },
+// { t: 'error' } and { t: 'close', code, reason, wasClean }. When the line
+// breaks, the top page sends error and close 1006 on every socket.
+//
+// Not covered: workers (the shim goes only in pages, so a worker has the
+// browser's own WebSocket), and a page with no fileOS top page (its sockets
+// fail after WAIT ms, as after a lost network).
 // prettier-ignore
 (() => {
   'use strict';
   const G = globalThis, KEY = Symbol.for('fileos.ws');
-  if (G[KEY]) return;
-  const isWindow = !!G.document;
-  if (!isWindow && typeof DedicatedWorkerGlobalScope !== 'function') return;
+  if (G[KEY] || !G.document) return;
   Object.defineProperty(G, KEY, { value: true });
 
-  const BRIDGE = 'http://127.0.0.1:8002/bridge.html';
-  const MARK = '__fileosBridge';
+  const HELLO = 'fileos.ws/1';
   const enc = new TextEncoder();
   const size = d => (typeof d === 'string' ? enc.encode(d).length : d.byteLength ?? d.size);
   const tag = x => Object.prototype.toString.call(x);
   const err = (m, n) => new DOMException(m, n);
 
-  // The control port to the bridge comes later; work waits for it, but not
-  // for ever: after WAIT ms without a bridge the socket fails as a lost network does.
+  // The control port comes from the top page. Work waits for it, but not
+  // for ever: after WAIT ms with no port the socket fails as a lost network does.
   const WAIT = 5000;
   let ctl;
   const waiting = new Set();
   const withCtl = (f, fail) => {
     if (ctl) return f(ctl);
-    const w = { f, t: setTimeout(() => { waiting.delete(w); fail && fail(); }, WAIT) };
+    const w = { f, t: setTimeout(() => { waiting.delete(w); fail(); }, WAIT) };
     waiting.add(w);
   };
-  const setCtl = p => { ctl = p; for (const w of waiting) { clearTimeout(w.t); w.f(p); } waiting.clear(); };
-
-  const S = new WeakMap(), live = new Set();
-  const drop = () => { for (const ws of live) { const s = S.get(ws); recv(ws, s, { t: 'error' }); recv(ws, s, { t: 'close', code: 1006, reason: '', wasClean: false }); } };
-  let frame;
-  const bridge = () => {
-    ctl = null;
-    const f = frame = document.createElement('iframe');
-    f.src = BRIDGE;
-    f.hidden = true;
-    f.tabIndex = -1;
-    f.setAttribute('aria-hidden', 'true');
-    // Every load is a new bridge (first load, or a reload after the frame was
-    // moved): the old lines are gone. Use the port only when the bridge says so.
-    f.addEventListener('load', () => {
-      if (frame !== f) return;
-      if (ctl) { ctl = null; drop(); }
-      const c = new MessageChannel();
-      c.port1.onmessage = e => { if (e.data === 'ready' && frame === f) { c.port1.onmessage = null; setCtl(c.port1); } };
-      f.contentWindow.postMessage(MARK, new URL(BRIDGE).origin, [c.port2]);
-    });
-    (document.head || document.documentElement).appendChild(f);
-  };
-  // If the page takes the frame out, its lines are gone: end the sockets the
-  // way a lost network does (error, close 1006), and make a new frame.
-  const heal = () => {
-    if (frame.isConnected) return;
-    bridge();
-    drop();
-  };
-
-  if (isWindow) {
-    bridge(); // now, before any <meta> CSP of the page can stop the frame
-    setInterval(() => live.size && heal(), 1000);
-  } else {
-    // A dedicated worker gets its port as the first message (see Worker below).
-    G.addEventListener('message', e => {
-      if (e.data && e.data[MARK]) { e.stopImmediatePropagation(); setCtl(e.data[MARK]); }
-    });
+  if (G.top !== G) {
+    const c = new MessageChannel();
+    c.port1.onmessage = e => {
+      if (e.data !== 'ready') return;
+      c.port1.onmessage = null;
+      ctl = c.port1;
+      for (const w of waiting) { clearTimeout(w.t); w.f(ctl); }
+      waiting.clear();
+    };
+    // Now, before any <meta> CSP of the page; the top page gets it only if
+    // it is of this origin.
+    G.top.postMessage(HELLO, location.origin, [c.port2]);
   }
 
+  const S = new WeakMap();
   const fire = (ws, ev) => ws.dispatchEvent(ev);
   const Native = G.WebSocket;
 
@@ -76,13 +63,13 @@
     constructor(url, protocols = []) {
       super();
       let u;
-      try { u = new URL(url, isWindow ? document.baseURI : location.href); }
+      try { u = new URL(url, document.baseURI); }
       catch { throw err(`The URL '${url}' is invalid.`, 'SyntaxError'); }
       if (u.protocol === 'http:') u.protocol = 'ws:';
       else if (u.protocol === 'https:') u.protocol = 'wss:';
       if ((u.protocol !== 'ws:' && u.protocol !== 'wss:') || u.hash)
         throw err(`The URL '${u.href}' is invalid.`, 'SyntaxError');
-      // Only the app's own host goes home over the bridge; other hosts are
+      // Only the service's own host goes home over the line; other hosts are
       // the open Internet, which the engine reaches itself.
       if (u.host !== location.host) return Reflect.construct(Native, arguments.length > 1 ? [url, protocols] : [url], new.target === WebSocket ? Native : new.target);
       protocols = typeof protocols === 'string' ? [protocols] : [...protocols].map(String);
@@ -93,7 +80,6 @@
       const s = { url: u.href, ready: 0, type: 'blob', protocol: '', extensions: '',
                   inflight: 0, remote: 0, h: {}, port: c.port1 };
       S.set(this, s);
-      if (isWindow) { heal(); live.add(this); }
       c.port1.onmessage = e => recv(this, s, e.data);
       withCtl(p => p.postMessage({ open: s.url, protocols }, [c.port2]),
               () => { recv(this, s, { t: 'error' }); recv(this, s, { t: 'close', code: 1006, reason: '', wasClean: false }); });
@@ -146,7 +132,7 @@
       s.ready = 3; // an error always comes just before close
       fire(ws, new Event('error'));
     } else if (m.t === 'close') {
-      s.ready = 3; s.remote = 0; s.port.close(); live.delete(ws);
+      s.ready = 3; s.remote = 0; s.port.close();
       fire(ws, new CloseEvent('close', { code: m.code, reason: m.reason, wasClean: m.wasClean }));
     }
   }
@@ -169,29 +155,13 @@
   Object.defineProperty(WebSocket, Symbol.hasInstance, { value: x => S.has(x) || x instanceof Native });
   G.WebSocket = WebSocket;
 
-  // A dedicated worker from a same-origin URL gets the shim from the service
-  // worker; here it gets its own control port to the bridge.
-  if (G.Worker) {
-    const Native = G.Worker, post = Native.prototype.postMessage;
-    G.Worker = class Worker extends Native {
-      constructor(url, options) {
-        super(url, options);
-        const u = new URL(url, isWindow ? document.baseURI : location.href);
-        if (u.origin !== location.origin) return; // blob: and data: workers are not covered
-        const c = new MessageChannel();
-        withCtl(p => p.postMessage({ sub: 1 }, [c.port2]));
-        post.call(this, { [MARK]: c.port1 }, [c.port1]);
-      }
-    };
-  }
-
   // about:blank frames made by script have their own WebSocket. Patch it when
   // the page gets the frame's window through iframe.contentWindow.
   if (G.HTMLIFrameElement) {
     const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
     Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { ...d, get() {
       const w = d.get.call(this);
-      try { if (w && w.WebSocket !== WebSocket) { w.WebSocket = WebSocket; w.Worker = G.Worker; } } catch {}
+      try { if (w && w.WebSocket !== WebSocket) w.WebSocket = WebSocket; } catch {}
       return w;
     } });
   }

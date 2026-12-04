@@ -27,8 +27,16 @@
 //!   `'unsafe-inline'` lets scripts run, nothing is added, because a hash
 //!   would turn `'unsafe-inline'` off. `Content-Length` is dropped, since
 //!   the body is longer.
-//! - **Known limit:** a `<meta>` CSP in the page that stops inline scripts
-//!   also stops the script, because pages are not rewritten.
+//! - **The line:** the page is in a same-origin iframe of the top page
+//!   of its origin, a small fileOS page that holds the WebRTC line. The
+//!   script posts a control `MessagePort` to that top page, only to its
+//!   own origin, and sends the frames over it (the messages are written at
+//!   the top of `shim/ws.js`). It makes no frame and has no address in it.
+//! - **Known limits:** a `<meta>` CSP in the page that stops inline
+//!   scripts also stops the script, because pages are not rewritten.
+//!   Workers are not covered: the script goes only into pages, so a worker
+//!   has the browser's own WebSocket. A page with no fileOS top page gets
+//!   no line, and its sockets close with 1006.
 //!
 //! The hash is made from the bytes of the script when the program starts
 //! (ring SHA-256), never written by hand.
@@ -414,6 +422,18 @@ fn start_tag(rest: &[u8], word: &[u8]) -> Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_script_has_no_address_and_makes_no_frame() {
+        // The line comes from the top page of the page's own origin.
+        assert!(!SCRIPT.contains("://"), "a fixed address in the script");
+        assert!(
+            !SCRIPT.contains("createElement"),
+            "the script makes an element"
+        );
+        assert!(SCRIPT.contains("G.top.postMessage(HELLO, location.origin,"));
+        assert!(SCRIPT.len() < 9 * 1024, "{} bytes", SCRIPT.len());
+    }
 
     fn insert_all(pieces: &[&[u8]]) -> Vec<u8> {
         let mut ins = Inserter::new();

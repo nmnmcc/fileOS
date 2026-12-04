@@ -117,15 +117,17 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 
 ### WebSocket 小脚本
 
-Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：权威上的反向代理在页面流过时，在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 9 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这件事只在这一个地方做，Service Worker 仍然只是一条管道。这是这个开关唯一改动页面的地方，其他什么都不改。所以，如果页面自己在 `<meta>` 标签里写的 CSP 不允许内联脚本，这段脚本也会被拦下。脚本把 `WebSocket` 换成一个同样行为的对象，经 `MessagePort` 把帧交给外层的 fileOS 页面，送上 WebRTC 连接。
+Service Worker 截不到 WebSocket。为需要它的外部服务，可以打开一个开关：权威上的反向代理在页面流过时，在这个服务的每个 HTML 页面里 `<head>` 的最前面加一段固定的内联脚本（约 8 KB），并把这段脚本的 sha256 加进 CSP 头的 `script-src`。这件事只在这一个地方做，Service Worker 仍然只是一条管道。这是这个开关唯一改动页面的地方，其他什么都不改。所以，如果页面自己在 `<meta>` 标签里写的 CSP 不允许内联脚本，这段脚本也会被拦下。脚本把 `WebSocket` 换成一个同样行为的对象，经 `MessagePort` 把帧交给外层的 fileOS 页面，送上 WebRTC 连接。
 
-2026 年 12 月在 Chromium、WebKit 和 Firefox 中验证过（本地，用真的 WebSocket 代替 WebRTC 连接）：
+脚本从它所在源的顶层页面拿到连接：它一启动，就向顶层页面发一个 `MessagePort`，只发给自己的源；顶层页面也只接受来自自己源的端口。不再另建任何 frame。
 
-- **能用：** 文本和二进制帧、关闭码、`bufferedAmount`、`instanceof`、socket.io、在 `<head>` 中一加载就拿走 `WebSocket` 的脚本、普通的和模块的 Worker、Worker 中的 Worker、CSP 的 nonce 和 `strict-dynamic`、Trusted Types、zone.js、流式的 HTML、开头有 BOM 或长注释的页面、COEP。速度是浏览器自己的 80% 到 90%，每条消息多 0.01 到 0.13 毫秒。
-- **不能用（浏览器自己的 WebSocket 会连到 App 域名，失败）：** `srcdoc` iframe；经 `frames[i]` 或 `contentDocument.defaultView` 拿到的 about:blank iframe；`window.open('')` 弹出的窗口；`blob:` 和 `data:` 的 Worker；SharedWorker；没有 `allow-same-origin` 的沙盒 iframe。
-- **要注意：** 页面能看出脚本的存在（`isTrusted` 为 false）。到外层页面的通道断开时，打开的连接以 1006 关闭，应用要像网络中断那样重连；Worker 中的连接这时不会关闭，要加心跳。硬刷新跳过 Service Worker，会多一次引导页的加载。
+2026 年 12 月先在 Chromium、WebKit 和 Firefox 中验证过一次（本地，用真的 WebSocket 代替 WebRTC 连接，用一个隐藏的 frame 代替顶层页面）。之后反向代理里的这段脚本又在这三个引擎中验证了一次：页面经过真正的反向代理，放在一个持有连接的小顶层页面的 frame 里：
 
-所以它对多数外部服务够用，但不是对所有。不行的服务用 fileOS 客户端。网页代理的验证中，Home Assistant 没有 WebSocket 不能用，Immich、Jellyfin 和 Vaultwarden 能用，但没有实时更新。这个脚本还要在真正的服务上再验证一次（验证时它用的是一个隐藏的 iframe，现在改成外层页面）。
+- **能用：** 文本和二进制帧、关闭码、`bufferedAmount`、`instanceof`、在 `<head>` 中一加载就拿走 `WebSocket` 的脚本、服务页面里的 frame 中的页面、带 nonce 和 `strict-dynamic` 或带 `default-src 'none'` 的 CSP 头、脚本之后的 `<meta>` CSP、带 `frame-ancestors 'self'` 和 `X-Frame-Options: SAMEORIGIN` 的页面。第一次验证中还有 socket.io、Trusted Types、zone.js、流式的 HTML、开头有 BOM 或长注释的页面、COEP；那时速度是浏览器自己的 80% 到 90%，每条消息多 0.01 到 0.13 毫秒。
+- **不能用（浏览器自己的 WebSocket 会连到 App 域名，失败）：** 所有种类的 Worker，因为脚本只加进页面；`srcdoc` iframe；经 `frames[i]` 或 `contentDocument.defaultView` 拿到的 about:blank iframe；`window.open('')` 弹出的窗口；没有 `allow-same-origin` 的沙盒 iframe。不在本源 fileOS 顶层页面里的页面拿不到连接：它的 WebSocket 在 5 秒后以 1006 关闭。
+- **要注意：** 页面能看出脚本的存在（`isTrusted` 为 false）。WebRTC 连接断开时，顶层页面以 1006 关闭打开的连接，应用要像网络中断那样重连。硬刷新跳过 Service Worker，会多一次引导页的加载。
+
+所以它对多数外部服务够用，但不是对所有。不行的服务用 fileOS 客户端。网页代理的验证中，Home Assistant 没有 WebSocket 不能用，Immich、Jellyfin 和 Vaultwarden 能用，但没有实时更新。这个脚本还要在真正的服务上再验证一次。
 
 ### fileOS 客户端：只有它能做的
 
