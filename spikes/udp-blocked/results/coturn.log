@@ -1,0 +1,917 @@
+2026-12-03T23:58:38.228+0000 ERROR no-cli option is deprecated, see --cli
+2026-12-03T23:58:38.228+0000 ERROR no-cli option is deprecated, see --cli
+2026-12-03T23:58:38.228+0000 INFO White listing: 192.168.139.0-192.168.139.255
+2026-12-03T23:58:38.228+0000 INFO System cpu num is 15
+2026-12-03T23:58:38.228+0000 INFO System enable num is 15
+2026-12-03T23:58:38.228+0000 INFO Configured cpu num is 15
+2026-12-03T23:58:38.228+0000 INFO Coturn Version Coturn-4.19.2 'Gorst'
+2026-12-03T23:58:38.228+0000 INFO Max number of open files/sockets allowed for this process: 1048576
+2026-12-03T23:58:38.228+0000 INFO Due to the open files/sockets limitation, max supported number of TURN Sessions possible is: 524000 (approximately)
+2026-12-03T23:58:38.228+0000 INFO ==== Show him the instruments, Practical Frost: ====
+2026-12-03T23:58:38.228+0000 INFO OpenSSL compile-time version: OpenSSL 3.5.7 9 Jun 2026 (0x30500070)
+2026-12-03T23:58:38.228+0000 INFO TLS 1.2 supported
+2026-12-03T23:58:38.228+0000 INFO TLS 1.3 supported
+2026-12-03T23:58:38.228+0000 INFO DTLS 1.2 supported
+2026-12-03T23:58:38.228+0000 INFO TURN/STUN ALPN supported
+2026-12-03T23:58:38.228+0000 INFO Third-party authorization (oAuth) supported
+2026-12-03T23:58:38.228+0000 INFO GCM (AEAD) supported
+2026-12-03T23:58:38.228+0000 INFO SQLite supported, default database location is /var/lib/coturn/turndb
+2026-12-03T23:58:38.228+0000 INFO Redis supported
+2026-12-03T23:58:38.228+0000 INFO PostgreSQL supported
+2026-12-03T23:58:38.228+0000 INFO MySQL supported
+2026-12-03T23:58:38.228+0000 INFO MongoDB supported
+2026-12-03T23:58:38.228+0000 INFO Net Engine: UDP thread per CPU core
+2026-12-03T23:58:38.228+0000 INFO Domain name: 
+2026-12-03T23:58:38.228+0000 INFO Default realm: fileos.test
+2026-12-03T23:58:38.229+0000 INFO Certificate file found: /certs/cert.pem
+2026-12-03T23:58:38.229+0000 INFO Private key file found: /certs/key.pem
+2026-12-03T23:58:38.231+0000 INFO TLS cipher suite: ALL:!COMPLEMENTOFDEFAULT:!eNULL:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256
+2026-12-03T23:58:38.231+0000 INFO DTLS listeners are not started; use --dtls to start them
+2026-12-03T23:58:38.231+0000 WARNING NO EXPLICIT LISTENER ADDRESS(ES) ARE CONFIGURED
+2026-12-03T23:58:38.231+0000 INFO ===========Discovering listener addresses: =========
+2026-12-03T23:58:38.231+0000 INFO Listener address to use: 127.0.0.1
+2026-12-03T23:58:38.231+0000 INFO Listener address to use: 192.168.215.2
+2026-12-03T23:58:38.231+0000 INFO Listener address to use: ::1
+2026-12-03T23:58:38.231+0000 INFO =====================================================
+2026-12-03T23:58:38.231+0000 INFO Total: 1 'real' addresses discovered
+2026-12-03T23:58:38.231+0000 INFO =====================================================
+2026-12-03T23:58:38.231+0000 WARNING NO EXPLICIT RELAY ADDRESS(ES) ARE CONFIGURED
+2026-12-03T23:58:38.231+0000 INFO ===========Discovering relay addresses: =============
+2026-12-03T23:58:38.231+0000 INFO Relay address to use: 192.168.215.2
+2026-12-03T23:58:38.231+0000 INFO Relay address to use: ::1
+2026-12-03T23:58:38.231+0000 INFO =====================================================
+2026-12-03T23:58:38.231+0000 INFO Total: 2 relay addresses discovered
+2026-12-03T23:58:38.231+0000 INFO =====================================================
+2026-12-03T23:58:38.231+0000 WARNING Cannot create pid file: /var/run/turnserver.pid
+2026-12-03T23:58:38.231+0000 INFO pid file created: /var/tmp/turnserver.pid
+2026-12-03T23:58:38.231+0000 INFO IO method: epoll (with changelist)
+2026-12-03T23:58:38.231+0000 INFO RFC5780 disabled! /NAT behavior discovery/
+2026-12-03T23:58:38.231+0000 INFO Wait for relay ports initialization...
+2026-12-03T23:58:38.231+0000 INFO   relay 192.168.215.2 initialization...
+2026-12-03T23:58:38.232+0000 INFO   relay 192.168.215.2 initialization done
+2026-12-03T23:58:38.232+0000 INFO   relay ::1 initialization...
+2026-12-03T23:58:38.233+0000 INFO   relay ::1 initialization done
+2026-12-03T23:58:38.233+0000 INFO Relay ports initialization done
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.233+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO Total relay threads: 15
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 127.0.0.1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. TLS/TCP listener opened on : 192.168.215.2:5349
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. TLS/TCP listener opened on : ::1:5349
+2026-12-03T23:58:38.234+0000 INFO IPv4. UDP listener opened on: 127.0.0.1:3478
+2026-12-03T23:58:38.234+0000 INFO IPv4. UDP listener opened on: 192.168.215.2:3478
+2026-12-03T23:58:38.234+0000 INFO IPv6. UDP listener opened on: ::1:3478
+2026-12-03T23:58:38.234+0000 INFO Total auth threads: 2
+2026-12-03T23:58:38.235+0000 INFO prometheus collector disabled, not started
+2026-12-03T23:58:42.733+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:44527
+2026-12-03T23:58:42.733+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 008000000000000001)
+2026-12-03T23:58:42.734+0000 INFO IPv4. Local relay addr: 192.168.215.2:49164
+2026-12-03T23:58:42.734+0000 INFO allocation new, realm=<fileos.test>, username=<1796345922:s5browser>, lifetime=600 (session 008000000000000001)
+2026-12-03T23:58:42.734+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:42.734+0000 INFO realm <fileos.test> user <1796345922:s5browser>: incoming packet ALLOCATE processed, success (session 008000000000000001)
+2026-12-03T23:58:42.800+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 008000000000000001)
+2026-12-03T23:58:42.801+0000 INFO realm <fileos.test> user <1796345922:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 008000000000000001)
+2026-12-03T23:58:42.801+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 008000000000000001)
+2026-12-03T23:58:42.801+0000 INFO realm <fileos.test> user <1796345922:s5browser>: incoming packet CHANNEL_BIND processed, success (session 008000000000000001)
+2026-12-03T23:58:42.900+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1339, rb=1306684, sp=713, sb=52396 (session 008000000000000001)
+2026-12-03T23:58:42.901+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=709, rb=47099, sp=1335, sb=1306135 (session 008000000000000001)
+2026-12-03T23:58:42.927+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1370, rb=1392262, sp=678, sb=48816 (session 008000000000000001)
+2026-12-03T23:58:42.927+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=678, rb=44070, sp=1370, sb=1392262 (session 008000000000000001)
+2026-12-03T23:58:42.948+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1359, rb=1381022, sp=689, sb=49604 (session 008000000000000001)
+2026-12-03T23:58:42.948+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=689, rb=44784, sp=1359, sb=1381022 (session 008000000000000001)
+2026-12-03T23:58:42.973+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1368, rb=1370536, sp=680, sb=48960 (session 008000000000000001)
+2026-12-03T23:58:42.973+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=680, rb=44200, sp=1368, sb=1370536 (session 008000000000000001)
+2026-12-03T23:58:42.998+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1374, rb=1355906, sp=674, sb=48528 (session 008000000000000001)
+2026-12-03T23:58:42.999+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=674, rb=43810, sp=1374, sb=1355906 (session 008000000000000001)
+2026-12-03T23:58:43.023+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=1359, rb=1392743, sp=689, sb=49608 (session 008000000000000001)
+2026-12-03T23:58:43.023+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=689, rb=44785, sp=1359, sb=1392743 (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796345922:s5browser>, lifetime=0 (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO realm <fileos.test> user <1796345922:s5browser>: incoming packet REFRESH processed, success (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO socket closed remotely: 192.168.215.1:44527 (TCP socket, session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=773, rb=815306, sp=403, sb=29016 (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO peer usage: realm=<fileos.test>, username=<1796345922:s5browser>, rp=402, rb=26142, sp=772, sb=815186 (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO closed (2nd stage), user <1796345922:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:44527, reason: TCP connection closed by client (callback) (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345922:s5browser> (session 008000000000000001)
+2026-12-03T23:58:43.037+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:43.037+0000 INFO peer 192.168.139.3 deleted (session 008000000000000001)
+2026-12-03T23:58:43.804+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:46023
+2026-12-03T23:58:43.804+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 000000000000000001)
+2026-12-03T23:58:43.805+0000 INFO IPv4. Local relay addr: 192.168.215.2:49179
+2026-12-03T23:58:43.805+0000 INFO allocation new, realm=<fileos.test>, username=<1796345923:s5browser>, lifetime=600 (session 000000000000000001)
+2026-12-03T23:58:43.805+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:43.805+0000 INFO realm <fileos.test> user <1796345923:s5browser>: incoming packet ALLOCATE processed, success (session 000000000000000001)
+2026-12-03T23:58:43.886+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 000000000000000001)
+2026-12-03T23:58:43.886+0000 INFO realm <fileos.test> user <1796345923:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 000000000000000001)
+2026-12-03T23:58:43.887+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 000000000000000001)
+2026-12-03T23:58:43.887+0000 INFO realm <fileos.test> user <1796345923:s5browser>: incoming packet CHANNEL_BIND processed, success (session 000000000000000001)
+2026-12-03T23:58:43.939+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1340, rb=1354425, sp=712, sb=52328 (session 000000000000000001)
+2026-12-03T23:58:43.939+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=708, rb=47034, sp=1336, sb=1353913 (session 000000000000000001)
+2026-12-03T23:58:43.972+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1367, rb=1523535, sp=681, sb=49032 (session 000000000000000001)
+2026-12-03T23:58:43.973+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=681, rb=44265, sp=1367, sb=1523535 (session 000000000000000001)
+2026-12-03T23:58:44.001+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1361, rb=1397628, sp=687, sb=49464 (session 000000000000000001)
+2026-12-03T23:58:44.001+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=687, rb=44655, sp=1361, sb=1397628 (session 000000000000000001)
+2026-12-03T23:58:44.030+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1367, rb=1398287, sp=681, sb=49028 (session 000000000000000001)
+2026-12-03T23:58:44.030+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=681, rb=44264, sp=1367, sb=1398287 (session 000000000000000001)
+2026-12-03T23:58:44.062+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1363, rb=1388207, sp=685, sb=49320 (session 000000000000000001)
+2026-12-03T23:58:44.062+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=685, rb=44525, sp=1363, sb=1388207 (session 000000000000000001)
+2026-12-03T23:58:44.089+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=1371, rb=1421711, sp=677, sb=48744 (session 000000000000000001)
+2026-12-03T23:58:44.089+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=677, rb=44005, sp=1371, sb=1421711 (session 000000000000000001)
+2026-12-03T23:58:44.099+0000 INFO socket closed remotely: 192.168.215.1:46023 (TCP socket, session 000000000000000001)
+2026-12-03T23:58:44.099+0000 INFO usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=471, rb=508070, sp=255, sb=18340 (session 000000000000000001)
+2026-12-03T23:58:44.099+0000 INFO peer usage: realm=<fileos.test>, username=<1796345923:s5browser>, rp=255, rb=16560, sp=471, sb=508070 (session 000000000000000001)
+2026-12-03T23:58:44.099+0000 INFO closed (2nd stage), user <1796345923:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:46023, reason: TCP connection closed by client (callback) (session 000000000000000001)
+2026-12-03T23:58:44.099+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345923:s5browser> (session 000000000000000001)
+2026-12-03T23:58:44.099+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:44.099+0000 INFO peer 192.168.139.3 deleted (session 000000000000000001)
+2026-12-03T23:58:44.655+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:17728
+2026-12-03T23:58:44.655+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 000000000000000002)
+2026-12-03T23:58:44.656+0000 INFO IPv4. Local relay addr: 192.168.215.2:49178
+2026-12-03T23:58:44.656+0000 INFO allocation new, realm=<fileos.test>, username=<1796345924:s5browser>, lifetime=600 (session 000000000000000002)
+2026-12-03T23:58:44.656+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:44.656+0000 INFO realm <fileos.test> user <1796345924:s5browser>: incoming packet ALLOCATE processed, success (session 000000000000000002)
+2026-12-03T23:58:44.721+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 000000000000000002)
+2026-12-03T23:58:44.721+0000 INFO realm <fileos.test> user <1796345924:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 000000000000000002)
+2026-12-03T23:58:44.722+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 000000000000000002)
+2026-12-03T23:58:44.722+0000 INFO realm <fileos.test> user <1796345924:s5browser>: incoming packet CHANNEL_BIND processed, success (session 000000000000000002)
+2026-12-03T23:58:44.825+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1344, rb=1311696, sp=708, sb=52036 (session 000000000000000002)
+2026-12-03T23:58:44.825+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=704, rb=46774, sp=1340, sb=1311147 (session 000000000000000002)
+2026-12-03T23:58:44.850+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1366, rb=1388478, sp=682, sb=49104 (session 000000000000000002)
+2026-12-03T23:58:44.850+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=682, rb=44330, sp=1366, sb=1388478 (session 000000000000000002)
+2026-12-03T23:58:44.875+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1357, rb=1379708, sp=691, sb=49748 (session 000000000000000002)
+2026-12-03T23:58:44.875+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=691, rb=44914, sp=1357, sb=1379708 (session 000000000000000002)
+2026-12-03T23:58:44.898+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1381, rb=1382037, sp=667, sb=48024 (session 000000000000000002)
+2026-12-03T23:58:44.898+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=667, rb=43355, sp=1381, sb=1382037 (session 000000000000000002)
+2026-12-03T23:58:44.923+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1354, rb=1335430, sp=694, sb=49968 (session 000000000000000002)
+2026-12-03T23:58:44.923+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=694, rb=45110, sp=1354, sb=1335430 (session 000000000000000002)
+2026-12-03T23:58:44.947+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=1371, rb=1406643, sp=677, sb=48744 (session 000000000000000002)
+2026-12-03T23:58:44.947+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=677, rb=44005, sp=1371, sb=1406643 (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796345924:s5browser>, lifetime=0 (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO realm <fileos.test> user <1796345924:s5browser>: incoming packet REFRESH processed, success (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO socket closed remotely: 192.168.215.1:17728 (TCP socket, session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=769, rb=810466, sp=407, sb=29304 (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO peer usage: realm=<fileos.test>, username=<1796345924:s5browser>, rp=406, rb=26402, sp=768, sb=810346 (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO closed (2nd stage), user <1796345924:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:17728, reason: TCP connection closed by client (callback) (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345924:s5browser> (session 000000000000000002)
+2026-12-03T23:58:44.962+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:44.962+0000 INFO peer 192.168.139.3 deleted (session 000000000000000002)
+2026-12-03T23:58:45.661+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:58750
+2026-12-03T23:58:45.661+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 006000000000000001)
+2026-12-03T23:58:45.662+0000 INFO IPv4. Local relay addr: 192.168.215.2:49188
+2026-12-03T23:58:45.662+0000 INFO allocation new, realm=<fileos.test>, username=<1796345925:s5browser>, lifetime=600 (session 006000000000000001)
+2026-12-03T23:58:45.662+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:45.662+0000 INFO realm <fileos.test> user <1796345925:s5browser>: incoming packet ALLOCATE processed, success (session 006000000000000001)
+2026-12-03T23:58:45.733+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 006000000000000001)
+2026-12-03T23:58:45.733+0000 INFO realm <fileos.test> user <1796345925:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 006000000000000001)
+2026-12-03T23:58:45.734+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 006000000000000001)
+2026-12-03T23:58:45.734+0000 INFO realm <fileos.test> user <1796345925:s5browser>: incoming packet CHANNEL_BIND processed, success (session 006000000000000001)
+2026-12-03T23:58:45.783+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1342, rb=1310184, sp=710, sb=52184 (session 006000000000000001)
+2026-12-03T23:58:45.783+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=706, rb=46905, sp=1338, sb=1309672 (session 006000000000000001)
+2026-12-03T23:58:45.817+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1366, rb=1619437, sp=682, sb=49100 (session 006000000000000001)
+2026-12-03T23:58:45.818+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=682, rb=44329, sp=1366, sb=1619437 (session 006000000000000001)
+2026-12-03T23:58:45.849+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1357, rb=1551300, sp=691, sb=49748 (session 006000000000000001)
+2026-12-03T23:58:45.850+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=691, rb=44914, sp=1357, sb=1551300 (session 006000000000000001)
+2026-12-03T23:58:45.882+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1383, rb=1543527, sp=665, sb=47880 (session 006000000000000001)
+2026-12-03T23:58:45.882+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=665, rb=43225, sp=1383, sb=1543527 (session 006000000000000001)
+2026-12-03T23:58:45.910+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1364, rb=1464212, sp=684, sb=49248 (session 006000000000000001)
+2026-12-03T23:58:45.910+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=684, rb=44460, sp=1364, sb=1464212 (session 006000000000000001)
+2026-12-03T23:58:45.936+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=1351, rb=1432743, sp=697, sb=50184 (session 006000000000000001)
+2026-12-03T23:58:45.936+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=697, rb=45305, sp=1351, sb=1432743 (session 006000000000000001)
+2026-12-03T23:58:45.939+0000 INFO socket closed remotely: 192.168.215.1:58750 (TCP socket, session 006000000000000001)
+2026-12-03T23:58:45.939+0000 INFO usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=37, rb=39569, sp=28, sb=2028 (session 006000000000000001)
+2026-12-03T23:58:45.939+0000 INFO peer usage: realm=<fileos.test>, username=<1796345925:s5browser>, rp=28, rb=1832, sp=37, sb=39569 (session 006000000000000001)
+2026-12-03T23:58:45.939+0000 INFO closed (2nd stage), user <1796345925:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:58750, reason: TCP connection closed by client (callback) (session 006000000000000001)
+2026-12-03T23:58:45.939+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345925:s5browser> (session 006000000000000001)
+2026-12-03T23:58:45.939+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:45.939+0000 INFO peer 192.168.139.3 deleted (session 006000000000000001)
+2026-12-03T23:58:46.514+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:60615
+2026-12-03T23:58:46.514+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 009000000000000001)
+2026-12-03T23:58:46.515+0000 INFO IPv4. Local relay addr: 192.168.215.2:49180
+2026-12-03T23:58:46.515+0000 INFO allocation new, realm=<fileos.test>, username=<1796345926:s5browser>, lifetime=600 (session 009000000000000001)
+2026-12-03T23:58:46.515+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:46.515+0000 INFO realm <fileos.test> user <1796345926:s5browser>: incoming packet ALLOCATE processed, success (session 009000000000000001)
+2026-12-03T23:58:46.581+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 009000000000000001)
+2026-12-03T23:58:46.581+0000 INFO realm <fileos.test> user <1796345926:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 009000000000000001)
+2026-12-03T23:58:46.582+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 009000000000000001)
+2026-12-03T23:58:46.582+0000 INFO realm <fileos.test> user <1796345926:s5browser>: incoming packet CHANNEL_BIND processed, success (session 009000000000000001)
+2026-12-03T23:58:46.682+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1342, rb=1309238, sp=710, sb=52184 (session 009000000000000001)
+2026-12-03T23:58:46.682+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=706, rb=46905, sp=1338, sb=1308689 (session 009000000000000001)
+2026-12-03T23:58:46.708+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1365, rb=1388397, sp=683, sb=49176 (session 009000000000000001)
+2026-12-03T23:58:46.708+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=683, rb=44395, sp=1365, sb=1388397 (session 009000000000000001)
+2026-12-03T23:58:46.733+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1372, rb=1393619, sp=676, sb=48668 (session 009000000000000001)
+2026-12-03T23:58:46.733+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=676, rb=43939, sp=1372, sb=1393619 (session 009000000000000001)
+2026-12-03T23:58:46.757+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1363, rb=1365523, sp=685, sb=49320 (session 009000000000000001)
+2026-12-03T23:58:46.757+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=685, rb=44525, sp=1363, sb=1365523 (session 009000000000000001)
+2026-12-03T23:58:46.787+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1357, rb=1337893, sp=691, sb=49752 (session 009000000000000001)
+2026-12-03T23:58:46.787+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=691, rb=44915, sp=1357, sb=1337893 (session 009000000000000001)
+2026-12-03T23:58:46.816+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=1365, rb=1398341, sp=683, sb=49176 (session 009000000000000001)
+2026-12-03T23:58:46.816+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=683, rb=44395, sp=1365, sb=1398341 (session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796345926:s5browser>, lifetime=0 (session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO realm <fileos.test> user <1796345926:s5browser>: incoming packet REFRESH processed, success (session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO socket closed remotely: 192.168.215.1:60615 (TCP socket, session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=778, rb=821447, sp=399, sb=28700 (session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO peer usage: realm=<fileos.test>, username=<1796345926:s5browser>, rp=398, rb=25856, sp=777, sb=821327 (session 009000000000000001)
+2026-12-03T23:58:46.831+0000 INFO closed (2nd stage), user <1796345926:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:60615, reason: TCP connection closed by client (callback) (session 009000000000000001)
+2026-12-03T23:58:46.832+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345926:s5browser> (session 009000000000000001)
+2026-12-03T23:58:46.832+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:46.832+0000 INFO peer 192.168.139.3 deleted (session 009000000000000001)
+2026-12-03T23:58:47.508+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:45253
+2026-12-03T23:58:47.508+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 012000000000000001)
+2026-12-03T23:58:47.509+0000 INFO IPv4. Local relay addr: 192.168.215.2:49198
+2026-12-03T23:58:47.509+0000 INFO allocation new, realm=<fileos.test>, username=<1796345927:s5browser>, lifetime=600 (session 012000000000000001)
+2026-12-03T23:58:47.509+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-03T23:58:47.509+0000 INFO realm <fileos.test> user <1796345927:s5browser>: incoming packet ALLOCATE processed, success (session 012000000000000001)
+2026-12-03T23:58:47.580+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 012000000000000001)
+2026-12-03T23:58:47.580+0000 INFO realm <fileos.test> user <1796345927:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 012000000000000001)
+2026-12-03T23:58:47.581+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 012000000000000001)
+2026-12-03T23:58:47.581+0000 INFO realm <fileos.test> user <1796345927:s5browser>: incoming packet CHANNEL_BIND processed, success (session 012000000000000001)
+2026-12-03T23:58:47.630+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1369, rb=1348490, sp=683, sb=50240 (session 012000000000000001)
+2026-12-03T23:58:47.630+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=679, rb=45150, sp=1365, sb=1347978 (session 012000000000000001)
+2026-12-03T23:58:47.662+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1348, rb=1611131, sp=700, sb=50396 (session 012000000000000001)
+2026-12-03T23:58:47.662+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=700, rb=45499, sp=1348, sb=1611131 (session 012000000000000001)
+2026-12-03T23:58:47.692+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1351, rb=1595290, sp=697, sb=50180 (session 012000000000000001)
+2026-12-03T23:58:47.692+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=697, rb=45304, sp=1351, sb=1595290 (session 012000000000000001)
+2026-12-03T23:58:47.723+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1385, rb=1585613, sp=663, sb=47736 (session 012000000000000001)
+2026-12-03T23:58:47.723+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=663, rb=43095, sp=1385, sb=1585613 (session 012000000000000001)
+2026-12-03T23:58:47.754+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1341, rb=1546409, sp=707, sb=50904 (session 012000000000000001)
+2026-12-03T23:58:47.754+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=707, rb=45955, sp=1341, sb=1546409 (session 012000000000000001)
+2026-12-03T23:58:47.774+0000 INFO socket closed remotely: 192.168.215.1:45253 (TCP socket, session 012000000000000001)
+2026-12-03T23:58:47.774+0000 INFO usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=1086, rb=1253584, sp=547, sb=39368 (session 012000000000000001)
+2026-12-03T23:58:47.774+0000 INFO peer usage: realm=<fileos.test>, username=<1796345927:s5browser>, rp=547, rb=35541, sp=1086, sb=1253584 (session 012000000000000001)
+2026-12-03T23:58:47.774+0000 INFO closed (2nd stage), user <1796345927:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:45253, reason: TCP connection closed by client (callback) (session 012000000000000001)
+2026-12-03T23:58:47.774+0000 INFO allocation delete: realm=<fileos.test>, username=<1796345927:s5browser> (session 012000000000000001)
+2026-12-03T23:58:47.774+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-03T23:58:47.774+0000 INFO peer 192.168.139.3 deleted (session 012000000000000001)
+2026-12-04T00:00:49.862+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:43794
+2026-12-04T00:00:49.862+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:43802
+2026-12-04T00:00:49.880+0000 INFO socket disconnected: 192.168.215.1:43794 (TLS/TCP socket, session 008000000000000002)
+2026-12-04T00:00:49.880+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 008000000000000002)
+2026-12-04T00:00:49.880+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 008000000000000002)
+2026-12-04T00:00:49.880+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:43794, reason: TLS/TCP socket buffer operation error (callback) (session 008000000000000002)
+2026-12-04T00:00:49.881+0000 INFO socket disconnected: 192.168.215.1:43802 (TLS/TCP socket, session 000000000000000003)
+2026-12-04T00:00:49.881+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 000000000000000003)
+2026-12-04T00:00:49.881+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 000000000000000003)
+2026-12-04T00:00:49.881+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:43802, reason: TLS/TCP socket buffer operation error (callback) (session 000000000000000003)
+2026-12-04T00:01:21.001+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:32854
+2026-12-04T00:01:21.001+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:32852
+2026-12-04T00:01:21.006+0000 INFO socket disconnected: 192.168.215.1:32852 (TLS/TCP socket, session 010000000000000001)
+2026-12-04T00:01:21.006+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000001)
+2026-12-04T00:01:21.006+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000001)
+2026-12-04T00:01:21.006+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:32852, reason: TLS/TCP socket buffer operation error (callback) (session 010000000000000001)
+2026-12-04T00:01:21.007+0000 INFO socket disconnected: 192.168.215.1:32854 (TLS/TCP socket, session 002000000000000001)
+2026-12-04T00:01:21.007+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 002000000000000001)
+2026-12-04T00:01:21.007+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 002000000000000001)
+2026-12-04T00:01:21.007+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:32854, reason: TLS/TCP socket buffer operation error (callback) (session 002000000000000001)
+2026-12-04T00:02:47.160+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:58808
+2026-12-04T00:02:47.162+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:58814
+2026-12-04T00:02:47.174+0000 INFO socket disconnected: 192.168.215.1:58808 (TLS/TCP socket, session 007000000000000001)
+2026-12-04T00:02:47.174+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 007000000000000001)
+2026-12-04T00:02:47.174+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 007000000000000001)
+2026-12-04T00:02:47.174+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:58808, reason: TLS/TCP socket buffer operation error (callback) (session 007000000000000001)
+2026-12-04T00:02:47.175+0000 INFO socket disconnected: 192.168.215.1:58814 (TLS/TCP socket, session 008000000000000003)
+2026-12-04T00:02:47.175+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 008000000000000003)
+2026-12-04T00:02:47.175+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 008000000000000003)
+2026-12-04T00:02:47.175+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:58814, reason: TLS/TCP socket buffer operation error (callback) (session 008000000000000003)
+2026-12-04T00:03:18.040+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:33502
+2026-12-04T00:03:18.040+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:33500
+2026-12-04T00:03:18.045+0000 INFO socket disconnected: 192.168.215.1:33502 (TLS/TCP socket, session 012000000000000002)
+2026-12-04T00:03:18.045+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 012000000000000002)
+2026-12-04T00:03:18.045+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 012000000000000002)
+2026-12-04T00:03:18.045+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:33502, reason: TLS/TCP socket buffer operation error (callback) (session 012000000000000002)
+2026-12-04T00:03:18.046+0000 INFO socket disconnected: 192.168.215.1:33500 (TLS/TCP socket, session 001000000000000001)
+2026-12-04T00:03:18.046+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 001000000000000001)
+2026-12-04T00:03:18.046+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 001000000000000001)
+2026-12-04T00:03:18.046+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:33500, reason: TLS/TCP socket buffer operation error (callback) (session 001000000000000001)
+2026-12-04T00:04:44.553+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:56644
+2026-12-04T00:04:44.553+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:56646
+2026-12-04T00:04:44.570+0000 INFO socket disconnected: 192.168.215.1:56644 (TLS/TCP socket, session 010000000000000002)
+2026-12-04T00:04:44.570+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000002)
+2026-12-04T00:04:44.570+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000002)
+2026-12-04T00:04:44.570+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:56644, reason: TLS/TCP socket buffer operation error (callback) (session 010000000000000002)
+2026-12-04T00:04:44.570+0000 INFO socket disconnected: 192.168.215.1:56646 (TLS/TCP socket, session 009000000000000002)
+2026-12-04T00:04:44.570+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 009000000000000002)
+2026-12-04T00:04:44.570+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 009000000000000002)
+2026-12-04T00:04:44.570+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:56646, reason: TLS/TCP socket buffer operation error (callback) (session 009000000000000002)
+2026-12-04T00:05:15.325+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:55180
+2026-12-04T00:05:15.325+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:55174
+2026-12-04T00:05:15.328+0000 INFO socket disconnected: 192.168.215.1:55180 (TLS/TCP socket, session 003000000000000001)
+2026-12-04T00:05:15.328+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 003000000000000001)
+2026-12-04T00:05:15.328+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 003000000000000001)
+2026-12-04T00:05:15.329+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:55180, reason: TLS/TCP socket buffer operation error (callback) (session 003000000000000001)
+2026-12-04T00:05:15.329+0000 INFO socket disconnected: 192.168.215.1:55174 (TLS/TCP socket, session 010000000000000003)
+2026-12-04T00:05:15.329+0000 INFO usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000003)
+2026-12-04T00:05:15.329+0000 INFO peer usage: realm=<fileos.test>, username=<>, rp=0, rb=0, sp=0, sb=0 (session 010000000000000003)
+2026-12-04T00:05:15.329+0000 INFO closed (2nd stage), user <> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:55174, reason: TLS/TCP socket buffer operation error (callback) (session 010000000000000003)
+2026-12-04T00:06:40.739+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42684
+2026-12-04T00:06:40.739+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42686
+2026-12-04T00:06:40.754+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 006000000000000002)
+2026-12-04T00:06:40.754+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 009000000000000003)
+2026-12-04T00:06:40.754+0000 INFO IPv4. Local relay addr: 192.168.215.2:49170
+2026-12-04T00:06:40.754+0000 INFO IPv4. Local relay addr: 192.168.215.2:49177
+2026-12-04T00:06:40.754+0000 INFO allocation new, realm=<fileos.test>, username=<1796346400:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 009000000000000003)
+2026-12-04T00:06:40.754+0000 INFO allocation new, realm=<fileos.test>, username=<1796346400:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 006000000000000002)
+2026-12-04T00:06:40.754+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:40.754+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:40.754+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet ALLOCATE processed, success (session 009000000000000003)
+2026-12-04T00:06:40.754+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet ALLOCATE processed, success (session 006000000000000002)
+2026-12-04T00:06:40.809+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 009000000000000003)
+2026-12-04T00:06:40.809+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 009000000000000003)
+2026-12-04T00:06:40.809+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 006000000000000002)
+2026-12-04T00:06:40.809+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 006000000000000002)
+2026-12-04T00:06:40.811+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 009000000000000003)
+2026-12-04T00:06:40.811+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet CHANNEL_BIND processed, success (session 009000000000000003)
+2026-12-04T00:06:40.942+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1353, rb=1320515, sp=699, sb=51388 (session 009000000000000003)
+2026-12-04T00:06:40.943+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=695, rb=46189, sp=1349, sb=1319966 (session 009000000000000003)
+2026-12-04T00:06:40.995+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1346, rb=1367229, sp=702, sb=50540 (session 009000000000000003)
+2026-12-04T00:06:40.995+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=702, rb=45629, sp=1346, sb=1367229 (session 009000000000000003)
+2026-12-04T00:06:41.043+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1375, rb=1398467, sp=673, sb=48456 (session 009000000000000003)
+2026-12-04T00:06:41.043+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=673, rb=43745, sp=1375, sb=1398467 (session 009000000000000003)
+2026-12-04T00:06:41.091+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1353, rb=1355545, sp=695, sb=50072 (session 009000000000000003)
+2026-12-04T00:06:41.092+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=695, rb=45210, sp=1353, sb=1355545 (session 009000000000000003)
+2026-12-04T00:06:41.136+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1389, rb=1369360, sp=659, sb=47448 (session 009000000000000003)
+2026-12-04T00:06:41.136+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=659, rb=42835, sp=1389, sb=1369360 (session 009000000000000003)
+2026-12-04T00:06:41.172+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=1344, rb=1376644, sp=704, sb=50688 (session 009000000000000003)
+2026-12-04T00:06:41.172+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=704, rb=45760, sp=1344, sb=1376644 (session 009000000000000003)
+2026-12-04T00:06:41.194+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346400:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 009000000000000003)
+2026-12-04T00:06:41.194+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet REFRESH processed, success (session 009000000000000003)
+2026-12-04T00:06:41.195+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346400:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO realm <fileos.test> user <1796346400:s5browser>: incoming packet REFRESH processed, success (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO socket disconnected: 192.168.215.1:42684 (TLS/TCP socket, session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=4, rb=392, sp=4, sb=276 (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=0, rb=0, sp=0, sb=0 (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO closed (2nd stage), user <1796346400:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42684, reason: TLS/TCP socket buffer operation error (callback) (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346400:s5browser> (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:41.195+0000 INFO peer 192.168.139.3 deleted (session 006000000000000002)
+2026-12-04T00:06:41.195+0000 INFO socket disconnected: 192.168.215.1:42686 (TLS/TCP socket, session 009000000000000003)
+2026-12-04T00:06:41.195+0000 INFO usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=783, rb=826768, sp=396, sb=28484 (session 009000000000000003)
+2026-12-04T00:06:41.195+0000 INFO peer usage: realm=<fileos.test>, username=<1796346400:s5browser>, rp=395, rb=25661, sp=782, sb=826648 (session 009000000000000003)
+2026-12-04T00:06:41.195+0000 INFO closed (2nd stage), user <1796346400:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42686, reason: TLS/TCP socket buffer operation error (callback) (session 009000000000000003)
+2026-12-04T00:06:41.195+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346400:s5browser> (session 009000000000000003)
+2026-12-04T00:06:41.195+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:41.195+0000 INFO peer 192.168.139.3 deleted (session 009000000000000003)
+2026-12-04T00:06:41.833+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42704
+2026-12-04T00:06:41.833+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42706
+2026-12-04T00:06:41.845+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 012000000000000003)
+2026-12-04T00:06:41.845+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 014000000000000001)
+2026-12-04T00:06:41.846+0000 INFO IPv4. Local relay addr: 192.168.215.2:49160
+2026-12-04T00:06:41.846+0000 INFO allocation new, realm=<fileos.test>, username=<1796346401:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 014000000000000001)
+2026-12-04T00:06:41.846+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:41.846+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet ALLOCATE processed, success (session 014000000000000001)
+2026-12-04T00:06:41.846+0000 INFO IPv4. Local relay addr: 192.168.215.2:49169
+2026-12-04T00:06:41.846+0000 INFO allocation new, realm=<fileos.test>, username=<1796346401:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 012000000000000003)
+2026-12-04T00:06:41.846+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:41.846+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet ALLOCATE processed, success (session 012000000000000003)
+2026-12-04T00:06:41.903+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 012000000000000003)
+2026-12-04T00:06:41.903+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 012000000000000003)
+2026-12-04T00:06:41.904+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 014000000000000001)
+2026-12-04T00:06:41.904+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 014000000000000001)
+2026-12-04T00:06:41.905+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 012000000000000003)
+2026-12-04T00:06:41.905+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet CHANNEL_BIND processed, success (session 012000000000000003)
+2026-12-04T00:06:42.011+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1412, rb=1380819, sp=640, sb=47140 (session 012000000000000003)
+2026-12-04T00:06:42.011+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=636, rb=42354, sp=1408, sb=1380270 (session 012000000000000003)
+2026-12-04T00:06:42.033+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1343, rb=1363518, sp=705, sb=50756 (session 012000000000000003)
+2026-12-04T00:06:42.033+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=705, rb=45824, sp=1343, sb=1363518 (session 012000000000000003)
+2026-12-04T00:06:42.077+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1153, rb=1167821, sp=895, sb=73676 (session 012000000000000003)
+2026-12-04T00:06:42.077+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=895, rb=67411, sp=1153, sb=1167821 (session 012000000000000003)
+2026-12-04T00:06:42.119+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1155, rb=1278643, sp=893, sb=81816 (session 012000000000000003)
+2026-12-04T00:06:42.119+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=893, rb=75565, sp=1155, sb=1278643 (session 012000000000000003)
+2026-12-04T00:06:42.147+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1477, rb=1811633, sp=571, sb=41112 (session 012000000000000003)
+2026-12-04T00:06:42.147+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=571, rb=37115, sp=1477, sb=1811633 (session 012000000000000003)
+2026-12-04T00:06:42.180+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=1254, rb=1531833, sp=794, sb=57200 (session 012000000000000003)
+2026-12-04T00:06:42.180+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=794, rb=51645, sp=1254, sb=1531833 (session 012000000000000003)
+2026-12-04T00:06:42.186+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346401:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet REFRESH processed, success (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346401:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO realm <fileos.test> user <1796346401:s5browser>: incoming packet REFRESH processed, success (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO socket disconnected: 192.168.215.1:42704 (TLS/TCP socket, session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=4, rb=392, sp=4, sb=276 (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=0, rb=0, sp=0, sb=0 (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO closed (2nd stage), user <1796346401:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42704, reason: TLS/TCP socket buffer operation error (callback) (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 INFO socket disconnected: 192.168.215.1:42706 (TLS/TCP socket, session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=355, rb=429392, sp=183, sb=13148 (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO peer usage: realm=<fileos.test>, username=<1796346401:s5browser>, rp=182, rb=11816, sp=354, sb=429272 (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO closed (2nd stage), user <1796346401:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42706, reason: TLS/TCP socket buffer operation error (callback) (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346401:s5browser> (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:42.187+0000 INFO peer 192.168.139.3 deleted (session 012000000000000003)
+2026-12-04T00:06:42.187+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346401:s5browser> (session 014000000000000001)
+2026-12-04T00:06:42.187+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:42.187+0000 INFO peer 192.168.139.3 deleted (session 014000000000000001)
+2026-12-04T00:06:42.864+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42720
+2026-12-04T00:06:42.864+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:42712
+2026-12-04T00:06:42.877+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 003000000000000002)
+2026-12-04T00:06:42.877+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 007000000000000002)
+2026-12-04T00:06:42.877+0000 INFO IPv4. Local relay addr: 192.168.215.2:49165
+2026-12-04T00:06:42.877+0000 INFO allocation new, realm=<fileos.test>, username=<1796346402:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 003000000000000002)
+2026-12-04T00:06:42.877+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:42.877+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet ALLOCATE processed, success (session 003000000000000002)
+2026-12-04T00:06:42.877+0000 INFO IPv4. Local relay addr: 192.168.215.2:49189
+2026-12-04T00:06:42.877+0000 INFO allocation new, realm=<fileos.test>, username=<1796346402:s5browser>, lifetime=600, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 007000000000000002)
+2026-12-04T00:06:42.877+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:42.877+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet ALLOCATE processed, success (session 007000000000000002)
+2026-12-04T00:06:42.933+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 007000000000000002)
+2026-12-04T00:06:42.933+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 007000000000000002)
+2026-12-04T00:06:42.933+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 003000000000000002)
+2026-12-04T00:06:42.933+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 003000000000000002)
+2026-12-04T00:06:42.934+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 007000000000000002)
+2026-12-04T00:06:42.934+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet CHANNEL_BIND processed, success (session 007000000000000002)
+2026-12-04T00:06:43.054+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1395, rb=1363307, sp=657, sb=48364 (session 007000000000000002)
+2026-12-04T00:06:43.054+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=653, rb=43459, sp=1391, sb=1362758 (session 007000000000000002)
+2026-12-04T00:06:43.091+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1336, rb=1357143, sp=712, sb=51260 (session 007000000000000002)
+2026-12-04T00:06:43.091+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=712, rb=46279, sp=1336, sb=1357143 (session 007000000000000002)
+2026-12-04T00:06:43.124+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1397, rb=1428141, sp=651, sb=46872 (session 007000000000000002)
+2026-12-04T00:06:43.124+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=651, rb=42315, sp=1397, sb=1428141 (session 007000000000000002)
+2026-12-04T00:06:43.147+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1525, rb=1525421, sp=523, sb=37656 (session 007000000000000002)
+2026-12-04T00:06:43.147+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=523, rb=33995, sp=1525, sb=1525421 (session 007000000000000002)
+2026-12-04T00:06:43.186+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1262, rb=1235610, sp=786, sb=56624 (session 007000000000000002)
+2026-12-04T00:06:43.186+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=786, rb=51125, sp=1262, sb=1235610 (session 007000000000000002)
+2026-12-04T00:06:43.206+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=1455, rb=1457230, sp=593, sb=42696 (session 007000000000000002)
+2026-12-04T00:06:43.206+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=593, rb=38545, sp=1455, sb=1457230 (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346402:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346402:s5browser>, lifetime=0, cipher=TLS_AES_256_GCM_SHA384, method=TLSv1.3 (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet REFRESH processed, success (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO realm <fileos.test> user <1796346402:s5browser>: incoming packet REFRESH processed, success (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO socket disconnected: 192.168.215.1:42720 (TLS/TCP socket, session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=4, rb=392, sp=4, sb=276 (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=0, rb=0, sp=0, sb=0 (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO closed (2nd stage), user <1796346402:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42720, reason: TLS/TCP socket buffer operation error (callback) (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 INFO socket disconnected: 192.168.215.1:42712 (TLS/TCP socket, session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=614, rb=650487, sp=619, sb=44568 (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO peer usage: realm=<fileos.test>, username=<1796346402:s5browser>, rp=618, rb=40182, sp=613, sb=650367 (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO closed (2nd stage), user <1796346402:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:5349, remote 192.168.215.1:42712, reason: TLS/TCP socket buffer operation error (callback) (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346402:s5browser> (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:43.224+0000 INFO peer 192.168.139.3 deleted (session 007000000000000002)
+2026-12-04T00:06:43.224+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346402:s5browser> (session 003000000000000002)
+2026-12-04T00:06:43.224+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:43.224+0000 INFO peer 192.168.139.3 deleted (session 003000000000000002)
+2026-12-04T00:06:43.864+0000 INFO stateless-nonce: listener fast-path challenge active
+2026-12-04T00:06:43.864+0000 INFO IPv4. Local relay addr: 192.168.215.2:49175
+2026-12-04T00:06:43.864+0000 INFO allocation new, realm=<fileos.test>, username=<1796346403:s5browser>, lifetime=600 (session 004000000000000001)
+2026-12-04T00:06:43.864+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:43.864+0000 INFO realm <fileos.test> user <1796346403:s5browser>: incoming packet ALLOCATE processed, success (session 004000000000000001)
+2026-12-04T00:06:43.933+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 004000000000000001)
+2026-12-04T00:06:43.933+0000 INFO realm <fileos.test> user <1796346403:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 004000000000000001)
+2026-12-04T00:06:43.935+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 004000000000000001)
+2026-12-04T00:06:43.935+0000 INFO realm <fileos.test> user <1796346403:s5browser>: incoming packet CHANNEL_BIND processed, success (session 004000000000000001)
+2026-12-04T00:06:44.037+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1344, rb=1312786, sp=707, sb=49857 (session 004000000000000001)
+2026-12-04T00:06:44.038+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=704, rb=46773, sp=1341, sb=1312265 (session 004000000000000001)
+2026-12-04T00:06:44.090+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1356, rb=1377323, sp=692, sb=47747 (session 004000000000000001)
+2026-12-04T00:06:44.090+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=692, rb=44979, sp=1356, sb=1377323 (session 004000000000000001)
+2026-12-04T00:06:44.134+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1200, rb=1220084, sp=848, sb=77704 (session 004000000000000001)
+2026-12-04T00:06:44.134+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=848, rb=74312, sp=1200, sb=1220084 (session 004000000000000001)
+2026-12-04T00:06:44.185+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1216, rb=1444808, sp=832, sb=109027 (session 004000000000000001)
+2026-12-04T00:06:44.185+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=832, rb=105699, sp=1216, sb=1444808 (session 004000000000000001)
+2026-12-04T00:06:44.243+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1342, rb=1645717, sp=706, sb=48714 (session 004000000000000001)
+2026-12-04T00:06:44.243+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=706, rb=45890, sp=1342, sb=1645717 (session 004000000000000001)
+2026-12-04T00:06:44.298+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=1348, rb=1652048, sp=700, sb=48300 (session 004000000000000001)
+2026-12-04T00:06:44.299+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=700, rb=45500, sp=1348, sb=1652048 (session 004000000000000001)
+2026-12-04T00:06:44.307+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346403:s5browser>, lifetime=0 (session 004000000000000001)
+2026-12-04T00:06:44.307+0000 INFO realm <fileos.test> user <1796346403:s5browser>: incoming packet REFRESH processed, success (session 004000000000000001)
+2026-12-04T00:06:45.129+0000 INFO IPv4. Local relay addr: 192.168.215.2:49167
+2026-12-04T00:06:45.129+0000 INFO allocation new, realm=<fileos.test>, username=<1796346404:s5browser>, lifetime=600 (session 002000000000000002)
+2026-12-04T00:06:45.129+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:45.129+0000 INFO realm <fileos.test> user <1796346404:s5browser>: incoming packet ALLOCATE processed, success (session 002000000000000002)
+2026-12-04T00:06:45.203+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 002000000000000002)
+2026-12-04T00:06:45.203+0000 INFO realm <fileos.test> user <1796346404:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 002000000000000002)
+2026-12-04T00:06:45.205+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 002000000000000002)
+2026-12-04T00:06:45.205+0000 INFO realm <fileos.test> user <1796346404:s5browser>: incoming packet CHANNEL_BIND processed, success (session 002000000000000002)
+2026-12-04T00:06:45.308+0000 INFO usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=253, rb=304034, sp=143, sb=9844 (session 004000000000000001)
+2026-12-04T00:06:45.308+0000 INFO peer usage: realm=<fileos.test>, username=<1796346403:s5browser>, rp=142, rb=9216, sp=252, sb=303914 (session 004000000000000001)
+2026-12-04T00:06:45.308+0000 INFO closed (2nd stage), user <1796346403:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:16449, reason: allocation timeout (session 004000000000000001)
+2026-12-04T00:06:45.308+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346403:s5browser> (session 004000000000000001)
+2026-12-04T00:06:45.308+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:45.308+0000 INFO peer 192.168.139.3 deleted (session 004000000000000001)
+2026-12-04T00:06:45.358+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1345, rb=1312951, sp=706, sb=49789 (session 002000000000000002)
+2026-12-04T00:06:45.358+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=703, rb=46709, sp=1342, sb=1312467 (session 002000000000000002)
+2026-12-04T00:06:45.390+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1361, rb=1383468, sp=687, sb=47402 (session 002000000000000002)
+2026-12-04T00:06:45.390+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=687, rb=44654, sp=1361, sb=1383468 (session 002000000000000002)
+2026-12-04T00:06:45.422+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1361, rb=1383445, sp=687, sb=47403 (session 002000000000000002)
+2026-12-04T00:06:45.422+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=687, rb=44655, sp=1361, sb=1383445 (session 002000000000000002)
+2026-12-04T00:06:45.452+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1379, rb=1380723, sp=669, sb=46161 (session 002000000000000002)
+2026-12-04T00:06:45.452+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=669, rb=43485, sp=1379, sb=1380723 (session 002000000000000002)
+2026-12-04T00:06:45.482+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1368, rb=1349195, sp=680, sb=46955 (session 002000000000000002)
+2026-12-04T00:06:45.482+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=680, rb=44235, sp=1368, sb=1349195 (session 002000000000000002)
+2026-12-04T00:06:45.517+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=1609, rb=1640101, sp=439, sb=30291 (session 002000000000000002)
+2026-12-04T00:06:45.518+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=439, rb=28535, sp=1609, sb=1640101 (session 002000000000000002)
+2026-12-04T00:06:45.565+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346404:s5browser>, lifetime=0 (session 002000000000000002)
+2026-12-04T00:06:45.565+0000 INFO realm <fileos.test> user <1796346404:s5browser>: incoming packet REFRESH processed, success (session 002000000000000002)
+2026-12-04T00:06:46.570+0000 INFO usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=531, rb=563048, sp=666, sb=45931 (session 002000000000000002)
+2026-12-04T00:06:46.571+0000 INFO peer usage: realm=<fileos.test>, username=<1796346404:s5browser>, rp=665, rb=43211, sp=530, sb=562928 (session 002000000000000002)
+2026-12-04T00:06:46.571+0000 INFO closed (2nd stage), user <1796346404:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:59648, reason: allocation timeout (session 002000000000000002)
+2026-12-04T00:06:46.571+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346404:s5browser> (session 002000000000000002)
+2026-12-04T00:06:46.571+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:46.571+0000 INFO peer 192.168.139.3 deleted (session 002000000000000002)
+2026-12-04T00:06:48.151+0000 INFO IPv4. Local relay addr: 192.168.215.2:49195
+2026-12-04T00:06:48.151+0000 INFO allocation new, realm=<fileos.test>, username=<1796346408:s5browser>, lifetime=3600 (session 005000000000000001)
+2026-12-04T00:06:48.151+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:48.151+0000 INFO realm <fileos.test> user <1796346408:s5browser>: incoming packet ALLOCATE processed, success (session 005000000000000001)
+2026-12-04T00:06:48.213+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 005000000000000001)
+2026-12-04T00:06:48.213+0000 INFO realm <fileos.test> user <1796346408:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 005000000000000001)
+2026-12-04T00:06:48.393+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1333, rb=1359932, sp=717, sb=81224 (session 005000000000000001)
+2026-12-04T00:06:48.393+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=715, rb=47493, sp=1331, sb=1297120 (session 005000000000000001)
+2026-12-04T00:06:48.508+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1363, rb=1444468, sp=685, sb=76756 (session 005000000000000001)
+2026-12-04T00:06:48.508+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=685, rb=44564, sp=1363, sb=1380407 (session 005000000000000001)
+2026-12-04T00:06:48.759+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1400, rb=1482644, sp=648, sb=72576 (session 005000000000000001)
+2026-12-04T00:06:48.759+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=648, rb=42120, sp=1400, sb=1416847 (session 005000000000000001)
+2026-12-04T00:06:48.890+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1332, rb=1429508, sp=716, sb=80192 (session 005000000000000001)
+2026-12-04T00:06:48.890+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=716, rb=46540, sp=1332, sb=1366904 (session 005000000000000001)
+2026-12-04T00:06:49.090+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1363, rb=1497720, sp=685, sb=76756 (session 005000000000000001)
+2026-12-04T00:06:49.090+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=685, rb=44564, sp=1363, sb=1433659 (session 005000000000000001)
+2026-12-04T00:06:49.201+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=1366, rb=1538400, sp=682, sb=76384 (session 005000000000000001)
+2026-12-04T00:06:49.201+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=682, rb=44330, sp=1366, sb=1474201 (session 005000000000000001)
+2026-12-04T00:06:49.310+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346408:s5browser>, lifetime=0 (session 005000000000000001)
+2026-12-04T00:06:49.310+0000 INFO realm <fileos.test> user <1796346408:s5browser>: incoming packet REFRESH processed, success (session 005000000000000001)
+2026-12-04T00:06:50.311+0000 INFO usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=528, rb=615040, sp=266, sb=29724 (session 005000000000000001)
+2026-12-04T00:06:50.311+0000 INFO peer usage: realm=<fileos.test>, username=<1796346408:s5browser>, rp=265, rb=17211, sp=527, sb=590145 (session 005000000000000001)
+2026-12-04T00:06:50.311+0000 INFO closed (2nd stage), user <1796346408:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:60666, reason: allocation timeout (session 005000000000000001)
+2026-12-04T00:06:50.311+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346408:s5browser> (session 005000000000000001)
+2026-12-04T00:06:50.311+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:50.311+0000 INFO peer 192.168.139.3 deleted (session 005000000000000001)
+2026-12-04T00:06:50.412+0000 INFO IPv4. Local relay addr: 192.168.215.2:49161
+2026-12-04T00:06:50.412+0000 INFO allocation new, realm=<fileos.test>, username=<1796346410:s5browser>, lifetime=600 (session 003000000000000003)
+2026-12-04T00:06:50.412+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:50.412+0000 INFO realm <fileos.test> user <1796346410:s5browser>: incoming packet ALLOCATE processed, success (session 003000000000000003)
+2026-12-04T00:06:50.478+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 003000000000000003)
+2026-12-04T00:06:50.478+0000 INFO realm <fileos.test> user <1796346410:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 003000000000000003)
+2026-12-04T00:06:50.479+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 003000000000000003)
+2026-12-04T00:06:50.479+0000 INFO realm <fileos.test> user <1796346410:s5browser>: incoming packet CHANNEL_BIND processed, success (session 003000000000000003)
+2026-12-04T00:06:50.548+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1339, rb=1308853, sp=712, sb=50205 (session 003000000000000003)
+2026-12-04T00:06:50.548+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=709, rb=47101, sp=1336, sb=1308332 (session 003000000000000003)
+2026-12-04T00:06:50.594+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1269, rb=1269292, sp=779, sb=110234 (session 003000000000000003)
+2026-12-04T00:06:50.594+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=779, rb=107118, sp=1269, sb=1269292 (session 003000000000000003)
+2026-12-04T00:06:50.648+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1096, rb=1281987, sp=952, sb=155007 (session 003000000000000003)
+2026-12-04T00:06:50.648+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=952, rb=151199, sp=1096, sb=1281987 (session 003000000000000003)
+2026-12-04T00:06:50.698+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1409, rb=1685441, sp=639, sb=44091 (session 003000000000000003)
+2026-12-04T00:06:50.698+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=639, rb=41535, sp=1409, sb=1685441 (session 003000000000000003)
+2026-12-04T00:06:50.756+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1333, rb=1602772, sp=715, sb=49370 (session 003000000000000003)
+2026-12-04T00:06:50.756+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=715, rb=46510, sp=1333, sb=1602772 (session 003000000000000003)
+2026-12-04T00:06:50.806+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=1342, rb=1606926, sp=706, sb=49246 (session 003000000000000003)
+2026-12-04T00:06:50.806+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=706, rb=46422, sp=1342, sb=1606926 (session 003000000000000003)
+2026-12-04T00:06:50.823+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346410:s5browser>, lifetime=0 (session 003000000000000003)
+2026-12-04T00:06:50.823+0000 INFO realm <fileos.test> user <1796346410:s5browser>: incoming packet REFRESH processed, success (session 003000000000000003)
+2026-12-04T00:06:51.632+0000 INFO IPv4. Local relay addr: 192.168.215.2:49197
+2026-12-04T00:06:51.632+0000 INFO allocation new, realm=<fileos.test>, username=<1796346411:s5browser>, lifetime=600 (session 010000000000000004)
+2026-12-04T00:06:51.632+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:51.632+0000 INFO realm <fileos.test> user <1796346411:s5browser>: incoming packet ALLOCATE processed, success (session 010000000000000004)
+2026-12-04T00:06:51.713+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 010000000000000004)
+2026-12-04T00:06:51.713+0000 INFO realm <fileos.test> user <1796346411:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 010000000000000004)
+2026-12-04T00:06:51.715+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 010000000000000004)
+2026-12-04T00:06:51.715+0000 INFO realm <fileos.test> user <1796346411:s5browser>: incoming packet CHANNEL_BIND processed, success (session 010000000000000004)
+2026-12-04T00:06:51.801+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1322, rb=1290117, sp=729, sb=51788 (session 010000000000000004)
+2026-12-04T00:06:51.802+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=726, rb=48616, sp=1319, sb=1289633 (session 010000000000000004)
+2026-12-04T00:06:51.824+0000 INFO usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=170, rb=194191, sp=280, sb=20413 (session 003000000000000003)
+2026-12-04T00:06:51.824+0000 INFO peer usage: realm=<fileos.test>, username=<1796346410:s5browser>, rp=279, rb=19237, sp=169, sb=194071 (session 003000000000000003)
+2026-12-04T00:06:51.824+0000 INFO closed (2nd stage), user <1796346410:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:38459, reason: allocation timeout (session 003000000000000003)
+2026-12-04T00:06:51.824+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346410:s5browser> (session 003000000000000003)
+2026-12-04T00:06:51.824+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:51.824+0000 INFO peer 192.168.139.3 deleted (session 003000000000000003)
+2026-12-04T00:06:51.841+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1155, rb=1220367, sp=893, sb=63945 (session 010000000000000004)
+2026-12-04T00:06:51.841+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=893, rb=60373, sp=1155, sb=1220367 (session 010000000000000004)
+2026-12-04T00:06:51.882+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1368, rb=1391031, sp=680, sb=46919 (session 010000000000000004)
+2026-12-04T00:06:51.882+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=680, rb=44199, sp=1368, sb=1391031 (session 010000000000000004)
+2026-12-04T00:06:51.929+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1371, rb=1399095, sp=677, sb=46713 (session 010000000000000004)
+2026-12-04T00:06:51.929+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=677, rb=44005, sp=1371, sb=1399095 (session 010000000000000004)
+2026-12-04T00:06:51.964+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1374, rb=1405554, sp=674, sb=46506 (session 010000000000000004)
+2026-12-04T00:06:51.964+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=674, rb=43810, sp=1374, sb=1405554 (session 010000000000000004)
+2026-12-04T00:06:52.016+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1443, rb=1478278, sp=605, sb=41780 (session 010000000000000004)
+2026-12-04T00:06:52.016+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=605, rb=39360, sp=1443, sb=1478278 (session 010000000000000004)
+2026-12-04T00:06:52.055+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346411:s5browser>, lifetime=0 (session 010000000000000004)
+2026-12-04T00:06:52.055+0000 INFO realm <fileos.test> user <1796346411:s5browser>: incoming packet REFRESH processed, success (session 010000000000000004)
+2026-12-04T00:06:53.056+0000 INFO usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=1079, rb=1106460, sp=698, sb=48139 (session 010000000000000004)
+2026-12-04T00:06:53.056+0000 INFO peer usage: realm=<fileos.test>, username=<1796346411:s5browser>, rp=697, rb=45291, sp=1078, sb=1106340 (session 010000000000000004)
+2026-12-04T00:06:53.056+0000 INFO closed (2nd stage), user <1796346411:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:63769, reason: allocation timeout (session 010000000000000004)
+2026-12-04T00:06:53.056+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346411:s5browser> (session 010000000000000004)
+2026-12-04T00:06:53.056+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:06:53.056+0000 INFO peer 192.168.139.3 deleted (session 010000000000000004)
+2026-12-04T00:06:55.072+0000 INFO IPv4. Local relay addr: 192.168.215.2:49166
+2026-12-04T00:06:55.072+0000 INFO allocation new, realm=<fileos.test>, username=<1796346415:s5browser>, lifetime=3600 (session 000000000000000004)
+2026-12-04T00:06:55.072+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:06:55.072+0000 INFO realm <fileos.test> user <1796346415:s5browser>: incoming packet ALLOCATE processed, success (session 000000000000000004)
+2026-12-04T00:06:55.112+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 000000000000000004)
+2026-12-04T00:06:55.112+0000 INFO realm <fileos.test> user <1796346415:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 000000000000000004)
+2026-12-04T00:06:55.265+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1332, rb=1358660, sp=718, sb=81336 (session 000000000000000004)
+2026-12-04T00:06:55.265+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=716, rb=47559, sp=1330, sb=1295895 (session 000000000000000004)
+2026-12-04T00:06:55.342+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1365, rb=1445960, sp=683, sb=76496 (session 000000000000000004)
+2026-12-04T00:06:55.343+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=683, rb=44395, sp=1365, sb=1381805 (session 000000000000000004)
+2026-12-04T00:06:55.483+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1381, rb=1464012, sp=667, sb=74740 (session 000000000000000004)
+2026-12-04T00:06:55.484+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=667, rb=43394, sp=1381, sb=1399108 (session 000000000000000004)
+2026-12-04T00:06:55.696+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1367, rb=1426516, sp=681, sb=76272 (session 000000000000000004)
+2026-12-04T00:06:55.696+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=681, rb=44265, sp=1367, sb=1362267 (session 000000000000000004)
+2026-12-04T00:06:55.839+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1359, rb=1399712, sp=689, sb=77168 (session 000000000000000004)
+2026-12-04T00:06:55.839+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=689, rb=44785, sp=1359, sb=1335839 (session 000000000000000004)
+2026-12-04T00:06:55.998+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1318, rb=1402400, sp=730, sb=82824 (session 000000000000000004)
+2026-12-04T00:06:55.998+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=730, rb=48517, sp=1318, sb=1340457 (session 000000000000000004)
+2026-12-04T00:06:56.158+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1012, rb=1214440, sp=1036, sb=155092 (session 000000000000000004)
+2026-12-04T00:06:56.158+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1036, rb=106400, sp=1012, sb=1166876 (session 000000000000000004)
+2026-12-04T00:06:56.278+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1025, rb=1301420, sp=1023, sb=180048 (session 000000000000000004)
+2026-12-04T00:06:56.278+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1023, rb=131967, sp=1025, sb=1253245 (session 000000000000000004)
+2026-12-04T00:06:56.447+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=1060, rb=1342108, sp=988, sb=171404 (session 000000000000000004)
+2026-12-04T00:06:56.447+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=988, rb=124968, sp=1060, sb=1292288 (session 000000000000000004)
+2026-12-04T00:06:56.464+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346415:s5browser>, lifetime=0 (session 000000000000000004)
+2026-12-04T00:06:56.464+0000 INFO realm <fileos.test> user <1796346415:s5browser>: incoming packet REFRESH processed, success (session 000000000000000004)
+2026-12-04T00:06:57.364+0000 INFO IPv4. Local relay addr: 192.168.215.2:49186
+2026-12-04T00:06:57.364+0000 INFO allocation new, realm=<fileos.test>, username=<1796346417:s5browser>, lifetime=600 (session 000000000000000005)
+2026-12-04T00:06:57.364+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:57.364+0000 INFO realm <fileos.test> user <1796346417:s5browser>: incoming packet ALLOCATE processed, success (session 000000000000000005)
+2026-12-04T00:06:57.431+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 000000000000000005)
+2026-12-04T00:06:57.431+0000 INFO realm <fileos.test> user <1796346417:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 000000000000000005)
+2026-12-04T00:06:57.433+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 000000000000000005)
+2026-12-04T00:06:57.433+0000 INFO realm <fileos.test> user <1796346417:s5browser>: incoming packet CHANNEL_BIND processed, success (session 000000000000000005)
+2026-12-04T00:06:57.464+0000 INFO usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=301, rb=373204, sp=154, sb=17176 (session 000000000000000004)
+2026-12-04T00:06:57.464+0000 INFO peer usage: realm=<fileos.test>, username=<1796346415:s5browser>, rp=153, rb=9927, sp=300, sb=358978 (session 000000000000000004)
+2026-12-04T00:06:57.464+0000 INFO closed (2nd stage), user <1796346415:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:23745, reason: allocation timeout (session 000000000000000004)
+2026-12-04T00:06:57.464+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346415:s5browser> (session 000000000000000004)
+2026-12-04T00:06:57.464+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:57.464+0000 INFO peer 192.168.139.3 deleted (session 000000000000000004)
+2026-12-04T00:06:57.510+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1333, rb=1302646, sp=718, sb=50617 (session 000000000000000005)
+2026-12-04T00:06:57.510+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=715, rb=47489, sp=1330, sb=1302125 (session 000000000000000005)
+2026-12-04T00:06:57.568+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1310, rb=1318518, sp=738, sb=65250 (session 000000000000000005)
+2026-12-04T00:06:57.568+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=738, rb=62298, sp=1310, sb=1318518 (session 000000000000000005)
+2026-12-04T00:06:57.620+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1056, rb=1101055, sp=992, sb=234203 (session 000000000000000005)
+2026-12-04T00:06:57.620+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=992, rb=230235, sp=1056, sb=1101055 (session 000000000000000005)
+2026-12-04T00:06:57.675+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1367, rb=1677971, sp=681, sb=46989 (session 000000000000000005)
+2026-12-04T00:06:57.675+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=681, rb=44265, sp=1367, sb=1677971 (session 000000000000000005)
+2026-12-04T00:06:57.726+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1417, rb=1729324, sp=631, sb=43574 (session 000000000000000005)
+2026-12-04T00:06:57.726+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=631, rb=41050, sp=1417, sb=1729324 (session 000000000000000005)
+2026-12-04T00:06:57.774+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=1331, rb=1616359, sp=717, sb=49473 (session 000000000000000005)
+2026-12-04T00:06:57.774+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=717, rb=46605, sp=1331, sb=1616359 (session 000000000000000005)
+2026-12-04T00:06:57.782+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346417:s5browser>, lifetime=0 (session 000000000000000005)
+2026-12-04T00:06:57.782+0000 INFO realm <fileos.test> user <1796346417:s5browser>: incoming packet REFRESH processed, success (session 000000000000000005)
+2026-12-04T00:06:58.602+0000 INFO IPv4. Local relay addr: 192.168.215.2:49192
+2026-12-04T00:06:58.603+0000 INFO allocation new, realm=<fileos.test>, username=<1796346418:s5browser>, lifetime=600 (session 009000000000000004)
+2026-12-04T00:06:58.603+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:06:58.603+0000 INFO realm <fileos.test> user <1796346418:s5browser>: incoming packet ALLOCATE processed, success (session 009000000000000004)
+2026-12-04T00:06:58.675+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 009000000000000004)
+2026-12-04T00:06:58.675+0000 INFO realm <fileos.test> user <1796346418:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 009000000000000004)
+2026-12-04T00:06:58.676+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 009000000000000004)
+2026-12-04T00:06:58.676+0000 INFO realm <fileos.test> user <1796346418:s5browser>: incoming packet CHANNEL_BIND processed, success (session 009000000000000004)
+2026-12-04T00:06:58.782+0000 INFO usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=171, rb=205388, sp=121, sb=8326 (session 000000000000000005)
+2026-12-04T00:06:58.783+0000 INFO peer usage: realm=<fileos.test>, username=<1796346417:s5browser>, rp=120, rb=7786, sp=170, sb=205268 (session 000000000000000005)
+2026-12-04T00:06:58.783+0000 INFO closed (2nd stage), user <1796346417:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:25778, reason: allocation timeout (session 000000000000000005)
+2026-12-04T00:06:58.783+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346417:s5browser> (session 000000000000000005)
+2026-12-04T00:06:58.783+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:06:58.783+0000 INFO peer 192.168.139.3 deleted (session 000000000000000005)
+2026-12-04T00:06:58.792+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1344, rb=1311718, sp=707, sb=49857 (session 009000000000000004)
+2026-12-04T00:06:58.792+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=704, rb=46773, sp=1341, sb=1311234 (session 009000000000000004)
+2026-12-04T00:06:58.828+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1404, rb=1427332, sp=644, sb=44436 (session 009000000000000004)
+2026-12-04T00:06:58.829+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=644, rb=41860, sp=1404, sb=1427332 (session 009000000000000004)
+2026-12-04T00:06:58.867+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1073, rb=1087284, sp=975, sb=138382 (session 009000000000000004)
+2026-12-04T00:06:58.867+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=975, rb=134482, sp=1073, sb=1087284 (session 009000000000000004)
+2026-12-04T00:06:58.907+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=989, rb=1189485, sp=1059, sb=183859 (session 009000000000000004)
+2026-12-04T00:06:58.907+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1059, rb=179623, sp=989, sb=1189485 (session 009000000000000004)
+2026-12-04T00:06:58.952+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1034, rb=1269706, sp=1014, sb=192877 (session 009000000000000004)
+2026-12-04T00:06:58.952+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1014, rb=188821, sp=1034, sb=1269706 (session 009000000000000004)
+2026-12-04T00:06:58.986+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1135, rb=1365306, sp=913, sb=150493 (session 009000000000000004)
+2026-12-04T00:06:58.986+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=913, rb=146841, sp=1135, sb=1365306 (session 009000000000000004)
+2026-12-04T00:06:59.054+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=990, rb=1200554, sp=1058, sb=117614 (session 009000000000000004)
+2026-12-04T00:06:59.054+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1058, rb=113382, sp=990, sb=1200554 (session 009000000000000004)
+2026-12-04T00:06:59.092+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=954, rb=1165190, sp=1094, sb=132362 (session 009000000000000004)
+2026-12-04T00:06:59.092+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1094, rb=127986, sp=954, sb=1165190 (session 009000000000000004)
+2026-12-04T00:06:59.145+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1071, rb=1274343, sp=977, sb=78149 (session 009000000000000004)
+2026-12-04T00:06:59.145+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=977, rb=74241, sp=1071, sb=1274343 (session 009000000000000004)
+2026-12-04T00:06:59.186+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1128, rb=1344212, sp=920, sb=85468 (session 009000000000000004)
+2026-12-04T00:06:59.186+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=920, rb=81788, sp=1128, sb=1344212 (session 009000000000000004)
+2026-12-04T00:06:59.231+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1351, rb=1276903, sp=697, sb=48093 (session 009000000000000004)
+2026-12-04T00:06:59.231+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=697, rb=45305, sp=1351, sb=1276903 (session 009000000000000004)
+2026-12-04T00:06:59.277+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1363, rb=1403515, sp=685, sb=47265 (session 009000000000000004)
+2026-12-04T00:06:59.277+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=685, rb=44525, sp=1363, sb=1403515 (session 009000000000000004)
+2026-12-04T00:06:59.324+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=1374, rb=1448190, sp=674, sb=46506 (session 009000000000000004)
+2026-12-04T00:06:59.324+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=674, rb=43810, sp=1374, sb=1448190 (session 009000000000000004)
+2026-12-04T00:06:59.333+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346418:s5browser>, lifetime=0 (session 009000000000000004)
+2026-12-04T00:06:59.333+0000 INFO realm <fileos.test> user <1796346418:s5browser>: incoming packet REFRESH processed, success (session 009000000000000004)
+2026-12-04T00:07:00.341+0000 INFO usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=124, rb=128893, sp=104, sb=7153 (session 009000000000000004)
+2026-12-04T00:07:00.341+0000 INFO peer usage: realm=<fileos.test>, username=<1796346418:s5browser>, rp=103, rb=6681, sp=123, sb=128773 (session 009000000000000004)
+2026-12-04T00:07:00.341+0000 INFO closed (2nd stage), user <1796346418:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:31511, reason: allocation timeout (session 009000000000000004)
+2026-12-04T00:07:00.341+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346418:s5browser> (session 009000000000000004)
+2026-12-04T00:07:00.341+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:00.341+0000 INFO peer 192.168.139.3 deleted (session 009000000000000004)
+2026-12-04T00:07:00.901+0000 INFO IPv4. Local relay addr: 192.168.215.2:49191
+2026-12-04T00:07:00.901+0000 INFO allocation new, realm=<fileos.test>, username=<1796346420:s5browser>, lifetime=3600 (session 005000000000000002)
+2026-12-04T00:07:00.901+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:00.901+0000 INFO realm <fileos.test> user <1796346420:s5browser>: incoming packet ALLOCATE processed, success (session 005000000000000002)
+2026-12-04T00:07:00.934+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 005000000000000002)
+2026-12-04T00:07:00.934+0000 INFO realm <fileos.test> user <1796346420:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 005000000000000002)
+2026-12-04T00:07:01.082+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1332, rb=1358660, sp=718, sb=81336 (session 005000000000000002)
+2026-12-04T00:07:01.082+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=716, rb=47559, sp=1330, sb=1295895 (session 005000000000000002)
+2026-12-04T00:07:01.175+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1366, rb=1447232, sp=682, sb=76384 (session 005000000000000002)
+2026-12-04T00:07:01.175+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=682, rb=44330, sp=1366, sb=1383030 (session 005000000000000002)
+2026-12-04T00:07:01.266+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1364, rb=1445764, sp=684, sb=76644 (session 005000000000000002)
+2026-12-04T00:07:01.266+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=684, rb=44499, sp=1364, sb=1381659 (session 005000000000000002)
+2026-12-04T00:07:01.355+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1365, rb=1427412, sp=683, sb=76496 (session 005000000000000002)
+2026-12-04T00:07:01.355+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=683, rb=44395, sp=1365, sb=1363257 (session 005000000000000002)
+2026-12-04T00:07:01.453+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1366, rb=1409628, sp=682, sb=76384 (session 005000000000000002)
+2026-12-04T00:07:01.453+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=682, rb=44330, sp=1366, sb=1345426 (session 005000000000000002)
+2026-12-04T00:07:01.559+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=1368, rb=1466484, sp=680, sb=76160 (session 005000000000000002)
+2026-12-04T00:07:01.560+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=680, rb=44200, sp=1368, sb=1402188 (session 005000000000000002)
+2026-12-04T00:07:01.620+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346420:s5browser>, lifetime=0 (session 005000000000000002)
+2026-12-04T00:07:01.620+0000 INFO realm <fileos.test> user <1796346420:s5browser>: incoming packet REFRESH processed, success (session 005000000000000002)
+2026-12-04T00:07:02.627+0000 INFO usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=746, rb=837288, sp=381, sb=42604 (session 005000000000000002)
+2026-12-04T00:07:02.627+0000 INFO peer usage: realm=<fileos.test>, username=<1796346420:s5browser>, rp=380, rb=24686, sp=745, sb=802147 (session 005000000000000002)
+2026-12-04T00:07:02.627+0000 INFO closed (2nd stage), user <1796346420:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:45635, reason: allocation timeout (session 005000000000000002)
+2026-12-04T00:07:02.627+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346420:s5browser> (session 005000000000000002)
+2026-12-04T00:07:02.627+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:02.627+0000 INFO peer 192.168.139.3 deleted (session 005000000000000002)
+2026-12-04T00:07:03.491+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:36017
+2026-12-04T00:07:03.492+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 010000000000000005)
+2026-12-04T00:07:03.492+0000 INFO IPv4. Local relay addr: 192.168.215.2:49171
+2026-12-04T00:07:03.492+0000 INFO allocation new, realm=<fileos.test>, username=<1796346423:s5browser>, lifetime=600 (session 010000000000000005)
+2026-12-04T00:07:03.492+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:03.492+0000 INFO realm <fileos.test> user <1796346423:s5browser>: incoming packet ALLOCATE processed, success (session 010000000000000005)
+2026-12-04T00:07:03.557+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 010000000000000005)
+2026-12-04T00:07:03.557+0000 INFO realm <fileos.test> user <1796346423:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 010000000000000005)
+2026-12-04T00:07:03.558+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 010000000000000005)
+2026-12-04T00:07:03.558+0000 INFO realm <fileos.test> user <1796346423:s5browser>: incoming packet CHANNEL_BIND processed, success (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346423:s5browser>, lifetime=0 (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO realm <fileos.test> user <1796346423:s5browser>: incoming packet REFRESH processed, success (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO socket closed remotely: 192.168.215.1:36017 (TCP socket, session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO usage: realm=<fileos.test>, username=<1796346423:s5browser>, rp=1174, rb=1135397, sp=642, sb=47284 (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO peer usage: realm=<fileos.test>, username=<1796346423:s5browser>, rp=637, rb=42431, sp=1169, sb=1134728 (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO closed (2nd stage), user <1796346423:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:36017, reason: TCP connection closed by client (callback) (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346423:s5browser> (session 010000000000000005)
+2026-12-04T00:07:03.662+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:03.662+0000 INFO peer 192.168.139.3 deleted (session 010000000000000005)
+2026-12-04T00:07:05.271+0000 INFO IPv4. Local relay addr: 192.168.215.2:49194
+2026-12-04T00:07:05.271+0000 INFO allocation new, realm=<fileos.test>, username=<1796346425:s5browser>, lifetime=600 (session 000000000000000006)
+2026-12-04T00:07:05.271+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:05.271+0000 INFO realm <fileos.test> user <1796346425:s5browser>: incoming packet ALLOCATE processed, success (session 000000000000000006)
+2026-12-04T00:07:05.339+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 000000000000000006)
+2026-12-04T00:07:05.339+0000 INFO realm <fileos.test> user <1796346425:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 000000000000000006)
+2026-12-04T00:07:05.340+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 000000000000000006)
+2026-12-04T00:07:05.340+0000 INFO realm <fileos.test> user <1796346425:s5browser>: incoming packet CHANNEL_BIND processed, success (session 000000000000000006)
+2026-12-04T00:07:05.477+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346425:s5browser>, lifetime=0 (session 000000000000000006)
+2026-12-04T00:07:05.477+0000 INFO realm <fileos.test> user <1796346425:s5browser>: incoming packet REFRESH processed, success (session 000000000000000006)
+2026-12-04T00:07:06.477+0000 INFO usage: realm=<fileos.test>, username=<1796346425:s5browser>, rp=1174, rb=1135482, sp=643, sb=45419 (session 000000000000000006)
+2026-12-04T00:07:06.477+0000 INFO peer usage: realm=<fileos.test>, username=<1796346425:s5browser>, rp=639, rb=42535, sp=1170, sb=1134841 (session 000000000000000006)
+2026-12-04T00:07:06.477+0000 INFO closed (2nd stage), user <1796346425:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:45631, reason: allocation timeout (session 000000000000000006)
+2026-12-04T00:07:06.477+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346425:s5browser> (session 000000000000000006)
+2026-12-04T00:07:06.477+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:06.477+0000 INFO peer 192.168.139.3 deleted (session 000000000000000006)
+2026-12-04T00:07:07.620+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:49128
+2026-12-04T00:07:07.620+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 002000000000000003)
+2026-12-04T00:07:07.621+0000 INFO IPv4. Local relay addr: 192.168.215.2:49193
+2026-12-04T00:07:07.621+0000 INFO allocation new, realm=<fileos.test>, username=<1796346427:s5browser>, lifetime=600 (session 002000000000000003)
+2026-12-04T00:07:07.621+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:07.621+0000 INFO realm <fileos.test> user <1796346427:s5browser>: incoming packet ALLOCATE processed, success (session 002000000000000003)
+2026-12-04T00:07:07.691+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 002000000000000003)
+2026-12-04T00:07:07.691+0000 INFO realm <fileos.test> user <1796346427:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 002000000000000003)
+2026-12-04T00:07:07.692+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 002000000000000003)
+2026-12-04T00:07:07.692+0000 INFO realm <fileos.test> user <1796346427:s5browser>: incoming packet CHANNEL_BIND processed, success (session 002000000000000003)
+2026-12-04T00:07:07.747+0000 INFO socket closed remotely: 192.168.215.1:49128 (TCP socket, session 002000000000000003)
+2026-12-04T00:07:07.747+0000 INFO usage: realm=<fileos.test>, username=<1796346427:s5browser>, rp=1170, rb=1132521, sp=642, sb=47268 (session 002000000000000003)
+2026-12-04T00:07:07.747+0000 INFO peer usage: realm=<fileos.test>, username=<1796346427:s5browser>, rp=638, rb=42469, sp=1166, sb=1132009 (session 002000000000000003)
+2026-12-04T00:07:07.747+0000 INFO closed (2nd stage), user <1796346427:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:49128, reason: TCP connection closed by client (callback) (session 002000000000000003)
+2026-12-04T00:07:07.747+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346427:s5browser> (session 002000000000000003)
+2026-12-04T00:07:07.747+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:07.747+0000 INFO peer 192.168.139.3 deleted (session 002000000000000003)
+2026-12-04T00:07:10.456+0000 INFO IPv4. Local relay addr: 192.168.215.2:49200
+2026-12-04T00:07:10.456+0000 INFO allocation new, realm=<fileos.test>, username=<1796346430:s5browser>, lifetime=600 (session 001000000000000002)
+2026-12-04T00:07:10.456+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:10.456+0000 INFO realm <fileos.test> user <1796346430:s5browser>: incoming packet ALLOCATE processed, success (session 001000000000000002)
+2026-12-04T00:07:10.587+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 001000000000000002)
+2026-12-04T00:07:10.587+0000 INFO realm <fileos.test> user <1796346430:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 001000000000000002)
+2026-12-04T00:07:10.614+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 001000000000000002)
+2026-12-04T00:07:10.614+0000 INFO realm <fileos.test> user <1796346430:s5browser>: incoming packet CHANNEL_BIND processed, success (session 001000000000000002)
+2026-12-04T00:07:10.853+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346430:s5browser>, lifetime=0 (session 001000000000000002)
+2026-12-04T00:07:10.853+0000 INFO realm <fileos.test> user <1796346430:s5browser>: incoming packet REFRESH processed, success (session 001000000000000002)
+2026-12-04T00:07:11.858+0000 INFO usage: realm=<fileos.test>, username=<1796346430:s5browser>, rp=1172, rb=1132796, sp=644, sb=45521 (session 001000000000000002)
+2026-12-04T00:07:11.858+0000 INFO peer usage: realm=<fileos.test>, username=<1796346430:s5browser>, rp=640, rb=42633, sp=1168, sb=1132192 (session 001000000000000002)
+2026-12-04T00:07:11.858+0000 INFO closed (2nd stage), user <1796346430:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:27469, reason: allocation timeout (session 001000000000000002)
+2026-12-04T00:07:11.858+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346430:s5browser> (session 001000000000000002)
+2026-12-04T00:07:11.858+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:07:11.858+0000 INFO peer 192.168.139.3 deleted (session 001000000000000002)
+2026-12-04T00:07:59.068+0000 INFO IPv4. Local relay addr: 192.168.215.2:49190
+2026-12-04T00:07:59.068+0000 INFO allocation new, realm=<fileos.test>, username=<1796346479:s5browser>, lifetime=3600 (session 003000000000000004)
+2026-12-04T00:07:59.068+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:07:59.068+0000 INFO realm <fileos.test> user <1796346479:s5browser>: incoming packet ALLOCATE processed, success (session 003000000000000004)
+2026-12-04T00:07:59.139+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 003000000000000004)
+2026-12-04T00:07:59.139+0000 INFO realm <fileos.test> user <1796346479:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 003000000000000004)
+2026-12-04T00:07:59.313+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346479:s5browser>, lifetime=0 (session 003000000000000004)
+2026-12-04T00:07:59.313+0000 INFO realm <fileos.test> user <1796346479:s5browser>: incoming packet REFRESH processed, success (session 003000000000000004)
+2026-12-04T00:08:00.314+0000 INFO usage: realm=<fileos.test>, username=<1796346479:s5browser>, rp=1170, rb=1182904, sp=641, sb=72644 (session 003000000000000004)
+2026-12-04T00:08:00.314+0000 INFO peer usage: realm=<fileos.test>, username=<1796346479:s5browser>, rp=638, rb=42475, sp=1167, sb=1127673 (session 003000000000000004)
+2026-12-04T00:08:00.314+0000 INFO closed (2nd stage), user <1796346479:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:48874, reason: allocation timeout (session 003000000000000004)
+2026-12-04T00:08:00.314+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346479:s5browser> (session 003000000000000004)
+2026-12-04T00:08:00.314+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:08:00.314+0000 INFO peer 192.168.139.3 deleted (session 003000000000000004)
+2026-12-04T00:08:01.786+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:64757
+2026-12-04T00:08:01.786+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 011000000000000001)
+2026-12-04T00:08:01.787+0000 INFO IPv4. Local relay addr: 192.168.215.2:49162
+2026-12-04T00:08:01.787+0000 INFO allocation new, realm=<fileos.test>, username=<1796346481:s5browser>, lifetime=600 (session 011000000000000001)
+2026-12-04T00:08:01.787+0000 DEBUG Global turn allocation count incremented, now 1
+2026-12-04T00:08:01.787+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet ALLOCATE processed, success (session 011000000000000001)
+2026-12-04T00:08:01.788+0000 INFO IPv4. tcp or tls connected to: 192.168.215.1:24190
+2026-12-04T00:08:01.788+0000 INFO realm <fileos.test> user <>: incoming packet message processed, error 401: Unauthorized (session 002000000000000004)
+2026-12-04T00:08:01.788+0000 INFO IPv4. Local relay addr: 192.168.215.2:49172
+2026-12-04T00:08:01.788+0000 INFO allocation new, realm=<fileos.test>, username=<1796346481:s5browser>, lifetime=600 (session 002000000000000004)
+2026-12-04T00:08:01.788+0000 DEBUG Global turn allocation count incremented, now 2
+2026-12-04T00:08:01.788+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet ALLOCATE processed, success (session 002000000000000004)
+2026-12-04T00:08:01.839+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 002000000000000004)
+2026-12-04T00:08:01.839+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 002000000000000004)
+2026-12-04T00:08:01.839+0000 INFO peer 192.168.139.3 lifetime updated: 300 (session 011000000000000001)
+2026-12-04T00:08:01.839+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet CREATE_PERMISSION processed, success (session 011000000000000001)
+2026-12-04T00:08:01.841+0000 INFO peer 192.168.139.3 lifetime updated: 600 (session 002000000000000004)
+2026-12-04T00:08:01.841+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet CHANNEL_BIND processed, success (session 002000000000000004)
+2026-12-04T00:08:01.953+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346481:s5browser>, lifetime=0 (session 011000000000000001)
+2026-12-04T00:08:01.953+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet REFRESH processed, success (session 011000000000000001)
+2026-12-04T00:08:01.953+0000 INFO socket closed remotely: 192.168.215.1:64757 (TCP socket, session 011000000000000001)
+2026-12-04T00:08:01.953+0000 INFO usage: realm=<fileos.test>, username=<1796346481:s5browser>, rp=4, rb=392, sp=4, sb=276 (session 011000000000000001)
+2026-12-04T00:08:01.953+0000 INFO peer usage: realm=<fileos.test>, username=<1796346481:s5browser>, rp=0, rb=0, sp=0, sb=0 (session 011000000000000001)
+2026-12-04T00:08:01.953+0000 INFO closed (2nd stage), user <1796346481:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:64757, reason: TCP connection closed by client (callback) (session 011000000000000001)
+2026-12-04T00:08:01.954+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346481:s5browser> (session 011000000000000001)
+2026-12-04T00:08:01.954+0000 DEBUG Global turn allocation count decremented, now 1
+2026-12-04T00:08:01.954+0000 INFO peer 192.168.139.3 deleted (session 011000000000000001)
+2026-12-04T00:08:01.954+0000 INFO allocation refreshed, realm=<fileos.test>, username=<1796346481:s5browser>, lifetime=0 (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO realm <fileos.test> user <1796346481:s5browser>: incoming packet REFRESH processed, success (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO socket closed remotely: 192.168.215.1:24190 (TCP socket, session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO usage: realm=<fileos.test>, username=<1796346481:s5browser>, rp=1174, rb=1135397, sp=643, sb=47332 (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO peer usage: realm=<fileos.test>, username=<1796346481:s5browser>, rp=638, rb=42471, sp=1169, sb=1134728 (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO closed (2nd stage), user <1796346481:s5browser> realm <fileos.test> origin <>, local 192.168.215.2:3478, remote 192.168.215.1:24190, reason: TCP connection closed by client (callback) (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 INFO allocation delete: realm=<fileos.test>, username=<1796346481:s5browser> (session 002000000000000004)
+2026-12-04T00:08:01.954+0000 DEBUG Global turn allocation count decremented, now 0
+2026-12-04T00:08:01.954+0000 INFO peer 192.168.139.3 deleted (session 002000000000000004)

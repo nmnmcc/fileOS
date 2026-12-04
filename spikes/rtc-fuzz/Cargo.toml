@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Spike S5: cargo-fuzz targets for the str0m paths a fileOS node uses.
+# The bodies are in ../udp-blocked/src/fuzzing.rs.
+
+[package]
+name = "s5-rtc-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+s5-udp-blocked = { path = "../udp-blocked" }
+
+[[bin]]
+name = "datagram"
+path = "fuzz_targets/datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sdp_offer"
+path = "fuzz_targets/sdp_offer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "channel_data"
+path = "fuzz_targets/channel_data.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+
+[workspace]

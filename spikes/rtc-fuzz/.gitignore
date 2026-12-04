@@ -1,0 +1,6 @@
+/target
+/logs
+/artifacts
+# libFuzzer adds its finds to corpus/<target>/; only the seeds are kept
+# (they are added with `git add -f`).
+/corpus

@@ -1,0 +1,188 @@
+       0 udp host candidate 192.168.139.3:50000
+       0 http on 127.0.0.1:18580
+    1561 session 1 remote a=candidate:3301015580 1 udp 16785407 192.168.215.2 49164 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    1562 session 1 answered
+    1563 session 1 ice Checking after 5 ms
+    1564 session 1 ice Connected after 6 ms
+    1620 session 1 connected after 63 ms (tcp transmits dropped so far: 0)
+    1623 session 1 channel fileos open after 65 ms
+    1799 session 1 closed (None)
+    2646 session 2 remote a=candidate:1182425631 1 udp 16785407 192.168.215.2 49179 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    2647 session 2 answered
+    2648 session 2 ice Checking after 4 ms
+    2649 session 2 ice Connected after 5 ms
+    2651 session 2 connected after 7 ms (tcp transmits dropped so far: 0)
+    2653 session 2 channel fileos open after 9 ms
+    2861 session 2 closed (None)
+    3482 session 3 remote a=candidate:3000724799 1 udp 16785407 192.168.215.2 49178 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    3482 session 3 answered
+    3484 session 3 ice Checking after 4 ms
+    3484 session 3 ice Connected after 5 ms
+    3543 session 3 connected after 63 ms (tcp transmits dropped so far: 0)
+    3545 session 3 channel fileos open after 65 ms
+    3724 session 3 closed (None)
+    4493 session 4 remote a=candidate:2956808046 1 udp 16785407 192.168.215.2 49188 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    4493 session 4 answered
+    4495 session 4 ice Checking after 4 ms
+    4496 session 4 ice Connected after 5 ms
+    4497 session 4 connected after 6 ms (tcp transmits dropped so far: 0)
+    4499 session 4 channel fileos open after 9 ms
+    5342 session 5 remote a=candidate:3289107976 1 udp 16785407 192.168.215.2 49180 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    5342 session 5 answered
+    5344 session 5 ice Checking after 4 ms
+    5344 session 5 ice Connected after 5 ms
+    5402 session 5 connected after 62 ms (tcp transmits dropped so far: 0)
+    5404 session 5 channel fileos open after 64 ms
+    5593 session 5 closed (None)
+    6340 session 6 remote a=candidate:179963580 1 udp 16785407 192.168.215.2 49198 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+    6340 session 6 answered
+    6342 session 6 ice Checking after 5 ms
+    6343 session 6 ice Connected after 5 ms
+    6344 session 6 connected after 7 ms (tcp transmits dropped so far: 0)
+    6346 session 6 channel fileos open after 9 ms
+    6536 session 6 closed (None)
+   15963 session 7 answered
+   23354 session 4 ice Completed after 18863 ms
+   24306 session 4 ice Disconnected after 19816 ms
+   56925 session 8 answered
+   97137 session 9 answered
+  128688 session 10 answered
+  174712 session 11 answered
+  214708 session 12 answered
+  245984 session 13 answered
+  291748 session 14 answered
+  332161 session 15 answered
+  363376 session 16 answered
+  409036 session 17 answered
+  448391 session 18 answered
+  479560 session 19 remote a=candidate:3304522355 1 udp 8191 192.168.215.2 49170 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  479561 session 19 remote a=candidate:3304522355 1 udp 8191 192.168.215.2 49177 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  479561 session 19 answered
+  479565 session 19 ice Checking after 8 ms
+  479567 session 19 ice Connected after 11 ms
+  479621 session 19 connected after 64 ms (tcp transmits dropped so far: 0)
+  479626 session 19 channel fileos open after 69 ms
+  479950 session 19 closed (None)
+  480654 session 20 remote a=candidate:705961416 1 udp 8191 192.168.215.2 49160 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  480655 session 20 remote a=candidate:705961416 1 udp 8191 192.168.215.2 49169 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  480655 session 20 answered
+  480659 session 20 ice Checking after 8 ms
+  480660 session 20 ice Connected after 9 ms
+  480712 session 20 connected after 61 ms (tcp transmits dropped so far: 0)
+  480715 session 20 channel fileos open after 64 ms
+  480942 session 20 closed (None)
+  481687 session 21 remote a=candidate:4270386298 1 udp 8191 192.168.215.2 49165 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  481687 session 21 remote a=candidate:4270386298 1 udp 8191 192.168.215.2 49189 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  481687 session 21 answered
+  481689 session 21 ice Checking after 5 ms
+  481690 session 21 ice Connected after 6 ms
+  481745 session 21 connected after 62 ms (tcp transmits dropped so far: 0)
+  481747 session 21 channel fileos open after 64 ms
+  481979 session 21 closed (None)
+  482688 session 22 remote a=candidate:4143560184 1 udp 50339839 192.168.215.2 49175 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  482688 session 22 answered
+  482690 session 22 ice Checking after 5 ms
+  482691 session 22 ice Connected after 6 ms
+  482692 session 22 connected after 7 ms (tcp transmits dropped so far: 0)
+  482695 session 22 channel fileos open after 10 ms
+  483062 session 22 closed (None)
+  483957 session 23 remote a=candidate:2997917711 1 udp 50339839 192.168.215.2 49167 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  483957 session 23 answered
+  483959 session 23 ice Checking after 5 ms
+  483960 session 23 ice Connected after 6 ms
+  484019 session 23 connected after 65 ms (tcp transmits dropped so far: 0)
+  484021 session 23 channel fileos open after 67 ms
+  484320 session 23 closed (None)
+  486965 session 24 remote a=candidate:0 1 UDP 92217343 192.168.215.2 49195 typ relay raddr 0.0.0.0 rport 0
+  486965 session 24 answered
+  486969 session 24 ice Checking after 7 ms
+  486970 session 24 ice Connected after 8 ms
+  487021 session 24 connected after 59 ms (tcp transmits dropped so far: 0)
+  487027 session 24 channel fileos open after 65 ms
+  488065 session 24 closed (None)
+  489232 session 25 remote a=candidate:2021962467 1 udp 50339839 192.168.215.2 49161 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  489232 session 25 answered
+  489234 session 25 ice Checking after 4 ms
+  489234 session 25 ice Connected after 5 ms
+  489236 session 25 connected after 6 ms (tcp transmits dropped so far: 0)
+  489238 session 25 channel fileos open after 8 ms
+  489579 session 25 closed (None)
+  490458 session 26 remote a=candidate:3222362917 1 udp 50339839 192.168.215.2 49197 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  490458 session 26 answered
+  490469 session 26 ice Checking after 14 ms
+  490470 session 26 ice Connected after 15 ms
+  490472 session 26 connected after 16 ms (tcp transmits dropped so far: 0)
+  490475 session 26 channel fileos open after 20 ms
+  490811 session 26 closed (None)
+  493862 session 27 remote a=candidate:0 1 UDP 92217343 192.168.215.2 49166 typ relay raddr 0.0.0.0 rport 0
+  493862 session 27 answered
+  493867 session 27 ice Checking after 8 ms
+  493868 session 27 ice Connected after 9 ms
+  493920 session 27 connected after 61 ms (tcp transmits dropped so far: 0)
+  493926 session 27 channel fileos open after 66 ms
+  495219 session 27 closed (None)
+  496185 session 28 remote a=candidate:124585547 1 udp 50339839 192.168.215.2 49186 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  496185 session 28 answered
+  496187 session 28 ice Checking after 6 ms
+  496189 session 28 ice Connected after 7 ms
+  496190 session 28 connected after 8 ms (tcp transmits dropped so far: 0)
+  496192 session 28 channel fileos open after 11 ms
+  496537 session 28 closed (None)
+  497429 session 29 remote a=candidate:4172109191 1 udp 50339839 192.168.215.2 49192 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  497429 session 29 answered
+  497431 session 29 ice Checking after 5 ms
+  497432 session 29 ice Connected after 6 ms
+  497485 session 29 connected after 59 ms (tcp transmits dropped so far: 0)
+  497487 session 29 channel fileos open after 62 ms
+  498088 session 29 closed (None)
+  499665 session 30 remote a=candidate:0 1 UDP 92217343 192.168.215.2 49191 typ relay raddr 0.0.0.0 rport 0
+  499665 session 30 answered
+  499690 session 30 ice Checking after 27 ms
+  499691 session 30 ice Connected after 28 ms
+  499742 session 30 connected after 80 ms (tcp transmits dropped so far: 0)
+  499749 session 30 channel fileos open after 87 ms
+  500375 session 30 closed (None)
+  502310 session 31 remote a=candidate:3164801718 1 udp 16785407 192.168.215.2 49171 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  502311 session 31 answered
+  502312 session 31 ice Checking after 5 ms
+  502314 session 31 ice Connected after 6 ms
+  502369 session 31 connected after 61 ms (tcp transmits dropped so far: 0)
+  502371 session 31 channel fileos open after 63 ms
+  502418 session 31 closed (None)
+  504093 session 32 remote a=candidate:736592475 1 udp 50339839 192.168.215.2 49194 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  504093 session 32 answered
+  504095 session 32 ice Checking after 5 ms
+  504096 session 32 ice Connected after 6 ms
+  504152 session 32 connected after 62 ms (tcp transmits dropped so far: 0)
+  504155 session 32 channel fileos open after 65 ms
+  504232 session 32 closed (None)
+  506444 session 33 remote a=candidate:1326004207 1 udp 16785407 192.168.215.2 49193 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  506444 session 33 answered
+  506446 session 33 ice Checking after 5 ms
+  506447 session 33 ice Connected after 6 ms
+  506449 session 33 connected after 8 ms (tcp transmits dropped so far: 0)
+  506452 session 33 channel fileos open after 11 ms
+  506502 session 33 closed (None)
+  509281 session 34 remote a=candidate:1185253122 1 udp 50339839 192.168.215.2 49200 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  509281 session 34 answered
+  509354 session 34 ice Checking after 79 ms
+  509377 session 34 ice Connected after 101 ms
+  509395 session 34 connected after 119 ms (tcp transmits dropped so far: 0)
+  509410 session 34 channel fileos open after 134 ms
+  509607 session 34 closed (None)
+  521167 session 35 answered
+  557830 session 36 remote a=candidate:0 1 UDP 92217343 192.168.215.2 49190 typ relay raddr 0.0.0.0 rport 0
+  557830 session 36 answered
+  557894 session 36 ice Checking after 67 ms
+  557895 session 36 ice Connected after 68 ms
+  557948 session 36 connected after 120 ms (tcp transmits dropped so far: 0)
+  557955 session 36 channel fileos open after 128 ms
+  558067 session 36 closed (None)
+  560592 session 37 remote a=candidate:3950476359 1 udp 8191 192.168.215.2 49162 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  560592 session 37 remote a=candidate:3950476359 1 udp 8191 192.168.215.2 49172 typ relay raddr 0.0.0.0 rport 0 generation 0 network-cost 999
+  560592 session 37 answered
+  560594 session 37 ice Checking after 5 ms
+  560596 session 37 ice Connected after 6 ms
+  560652 session 37 connected after 63 ms (tcp transmits dropped so far: 0)
+  560655 session 37 channel fileos open after 66 ms
+  560708 session 37 closed (None)

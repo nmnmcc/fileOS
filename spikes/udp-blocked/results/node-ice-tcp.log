@@ -1,0 +1,65 @@
+       0 tcp passive candidate 192.168.124.11:50001
+       0 http on 127.0.0.1:18581
+    1686 session 1 remote a=candidate:1580599294 1 udp 2113937151 7511a407-fa1d-4f7b-b20f-0c7dc9e79b4e.local 54007 typ host generation 0 network-cost 999
+    1686 session 1 answered
+    1688 tcp conn 1 from 192.168.124.11:55811
+    1688 session 1 ice Checking after 6 ms
+    1688 session 1 ice Completed after 6 ms
+    1744 session 1 connected after 62 ms (tcp transmits dropped so far: 0)
+    1746 session 1 channel fileos open after 64 ms
+    1878 session 1 closed (None)
+    1878 tcp conn 1 closed
+    3350 session 2 remote a=candidate:0 1 UDP 2122252543 6d3117e0-fd46-4d5c-8992-9d70208df31f.local 51109 typ host
+    3350 session 2 remote a=candidate:1 1 TCP 2105524479 6d3117e0-fd46-4d5c-8992-9d70208df31f.local 9 typ host tcptype active
+    3350 session 2 answered
+   34395 session 3 remote a=candidate:1003035190 1 udp 2113937151 9bb46b06-1a3b-4eef-8064-ae09b6fbc055.local 64894 typ host generation 0 network-cost 999
+   34396 session 3 answered
+   34401 tcp conn 2 from 192.168.124.11:55884
+   34402 session 3 ice Checking after 9 ms
+   34402 session 3 ice Completed after 10 ms
+   34454 session 3 connected after 61 ms (tcp transmits dropped so far: 0)
+   34457 session 3 channel fileos open after 64 ms
+   34589 tcp conn 2 closed
+   35311 session 4 remote a=candidate:1758188870 1 udp 2113937151 81c12eb4-43d5-4e3c-bf9f-e27c5b273cac.local 63087 typ host generation 0 network-cost 999
+   35312 session 4 answered
+   35314 tcp conn 3 from 192.168.124.11:55889
+   35314 session 4 ice Checking after 6 ms
+   35317 session 4 ice Completed after 9 ms
+   35370 session 4 connected after 62 ms (tcp transmits dropped so far: 3)
+   35374 session 4 channel fileos open after 65 ms
+   35506 session 4 closed (None)
+   35509 tcp conn 3 closed
+   36885 session 5 remote a=candidate:0 1 UDP 2122252543 8508b406-5a74-4a13-ac0f-c3d1aea17130.local 55625 typ host
+   36885 session 5 remote a=candidate:1 1 TCP 2105524479 8508b406-5a74-4a13-ac0f-c3d1aea17130.local 9 typ host tcptype active
+   36885 session 5 answered
+   54190 session 3 ice Disconnected after 19798 ms
+   68508 session 6 remote a=candidate:3963007540 1 udp 2113937151 7e5e2fa5-acf0-45ed-8f94-f2f830e35d21.local 59256 typ host generation 0 network-cost 999
+   68509 session 6 answered
+   68511 tcp conn 4 from 192.168.124.11:55954
+   68511 session 6 ice Checking after 6 ms
+   68511 session 6 ice Completed after 6 ms
+   68512 session 6 connected after 7 ms (tcp transmits dropped so far: 15)
+   68514 session 6 channel fileos open after 9 ms
+   68731 tcp conn 4 closed
+   70187 session 7 remote a=candidate:954489791 1 udp 2113937151 b80a8117-d1aa-4ae8-bfb8-f85275bffb72.local 59491 typ host generation 0 network-cost 999
+   70187 session 7 answered
+   70189 tcp conn 5 from 192.168.124.11:55959
+   70189 session 7 ice Checking after 5 ms
+   70190 session 7 ice Completed after 6 ms
+   70245 session 7 connected after 61 ms (tcp transmits dropped so far: 18)
+   70246 session 7 channel fileos open after 62 ms
+   70390 session 7 closed (None)
+   70390 tcp conn 5 closed
+   78421 session 8 remote a=candidate:0 1 UDP 2122252543 f9bf935a-c235-4229-be78-ca48a124f141.local 63615 typ host
+   78421 session 8 remote a=candidate:1 1 TCP 2105524479 f9bf935a-c235-4229-be78-ca48a124f141.local 9 typ host tcptype active
+   78421 session 8 answered
+   88329 session 6 ice Disconnected after 19824 ms
+  109583 session 9 remote a=candidate:2764875791 1 udp 2113937151 ba9acd0c-ee30-4558-a6f6-ed5ba8e772cf.local 55941 typ host generation 0 network-cost 999
+  109583 session 9 answered
+  109587 tcp conn 6 from 192.168.124.11:56043
+  109587 session 9 ice Checking after 7 ms
+  109587 session 9 ice Completed after 7 ms
+  109588 session 9 connected after 8 ms (tcp transmits dropped so far: 30)
+  109590 session 9 channel fileos open after 10 ms
+  109748 session 9 closed (None)
+  109749 tcp conn 6 closed
