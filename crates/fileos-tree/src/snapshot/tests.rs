@@ -532,6 +532,13 @@ fn a_fork_after_a_batch_head_is_found() {
 
 #[test]
 fn the_cut_policy_keeps_records_until_a_snapshot_and_the_standby_have_them() {
+    struct Never;
+    impl CutPolicy for Never {
+        fn may_cut(&self, _: Pos, _: &CutFacts) -> bool {
+            false
+        }
+    }
+
     let c = journal();
     let policy = DefaultCut::default();
     let day = 24 * 60 * 60 * 1000;
@@ -577,12 +584,6 @@ fn the_cut_policy_keeps_records_until_a_snapshot_and_the_standby_have_them() {
     assert!(!small.may_cut(upto, &facts(i, Some(n), None, 0)));
 
     // The policy can be replaced.
-    struct Never;
-    impl CutPolicy for Never {
-        fn may_cut(&self, _: Pos, _: &CutFacts) -> bool {
-            false
-        }
-    }
     let policies: [&dyn CutPolicy; 2] = [&policy, &Never];
     let answers: Vec<bool> = policies
         .iter()

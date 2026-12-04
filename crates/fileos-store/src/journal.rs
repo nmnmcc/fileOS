@@ -736,7 +736,7 @@ pub(crate) mod tests {
         let (frames, end) = scan(&whole, first);
         assert_eq!(end, whole.len());
         let mut ends = Vec::new();
-        let mut rest = &whole[..];
+        let mut rest = &*whole;
         while take_frame(&mut rest).is_some() {
             ends.push(whole.len() - rest.len());
         }
@@ -840,9 +840,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal::open(dir.path(), JournalSettings::default()).unwrap();
         assert_eq!(journal.range(), None);
-        assert!(journal.read_from(0).unwrap().is_empty());
+        assert_eq!(journal.read_from(0).unwrap(), []);
         let point = journal.append(0, &encode(&c.records[0])).unwrap();
-        assert!(journal.read_from(0).unwrap().is_empty());
+        assert_eq!(journal.read_from(0).unwrap(), []);
         journal.wait(point).unwrap();
         assert_eq!(read_all(&journal), c.records[..1]);
         assert!(journal.wait(SyncPoint(5)).unwrap_err().is_invalid());

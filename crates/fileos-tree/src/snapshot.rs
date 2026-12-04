@@ -88,9 +88,11 @@ pub fn open(
     Ok(state)
 }
 
-/// Puts `tail` on top of `state` (from a snapshot, or [`State::new`] for
-/// the whole journal): it checks that the tail comes right after the head
-/// of the state and that its records follow each other, then applies them.
+/// Puts `tail` on top of `state`.
+///
+/// The state comes from a snapshot, or is [`State::new`] for the whole
+/// journal. It checks that the tail comes right after the head of the
+/// state and that its records follow each other, then applies them.
 ///
 /// # Errors
 ///
@@ -146,10 +148,12 @@ impl std::fmt::Display for TailError {
 
 impl std::error::Error for TailError {}
 
-/// Checks `records`, which follow the record with hash `prev`, against a
-/// batch head of the tree `tree` signed by `authority`. When the records
-/// have the place of the head, the record there must be the one it names.
-/// Gives the hash of the last record (or `prev` when there are none).
+/// Checks records against a batch head, so a fork is found.
+///
+/// `records` follow the record with hash `prev`; the head must be of the
+/// tree `tree` and signed by `authority`. When the records have the place
+/// of the head, the record there must be the one it names. Gives the hash
+/// of the last record (or `prev` when there are none).
 ///
 /// # Errors
 ///

@@ -341,7 +341,7 @@ mod tests {
         let queue = Queue::open(dir.path(), QueueLimits::default()).unwrap();
         let numbers: Vec<u64> = queue.changes().unwrap().iter().map(|c| c.0).collect();
         assert_eq!(numbers, (5..=13).collect::<Vec<_>>());
-        assert!(queue.refused().is_empty());
+        assert_eq!(queue.refused(), []);
         queue.remove_through(u64::MAX).unwrap();
         assert!(queue.is_empty());
         assert_eq!(queue.size(), (0, 0));

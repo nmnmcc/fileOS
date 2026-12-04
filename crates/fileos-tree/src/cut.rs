@@ -44,10 +44,12 @@ pub trait CutPolicy {
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The default rule: records up to C may be cut only when a durable
-/// snapshot at S >= C exists, the standby (if there is one) acked C, and C
-/// is out of the feed window: older than [`DefaultCut::feed_age_ms`], or
-/// with more than [`DefaultCut::feed_bytes`] of records after it.
+/// The default rule for cuts.
+///
+/// Records up to C may be cut only when a durable snapshot at S >= C
+/// exists, the standby (if there is one) acked C, and C is out of the feed
+/// window: older than [`DefaultCut::feed_age_ms`], or with more than
+/// [`DefaultCut::feed_bytes`] of records after it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DefaultCut {
     /// The time the feed window keeps records. 30 days by default.

@@ -166,11 +166,16 @@ impl Store {
         for (hash, bytes) in pieces {
             self.put_piece(*hash, bytes)?;
         }
+        // A snapshot put again at the same record keeps its pin.
+        let pinned = self
+            .snap_index()?
+            .iter()
+            .any(|s| s.seq == seq && s.pinned && !s.dropping);
         let info = SnapInfo {
             seq,
             signed: Bytes(signed.to_vec()),
             pieces: pieces.iter().map(|(h, _)| *h).collect(),
-            pinned: false,
+            pinned,
             dropping: false,
         };
         write_atomic(&self.snap_path(seq), &info.encode())?;
