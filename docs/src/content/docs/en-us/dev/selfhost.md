@@ -197,7 +197,7 @@ So every problem is solved at one end, with the pages as they are:
 | Fixed full addresses      | The back: the outside service has its fileOS address set as its public address (Immich, Jellyfin and others have this setting); the authority sets `Host` and `X-Forwarded-*`, as Caddy does                                                             |
 | Requests and page changes | The front: the Service Worker takes fetch, XHR, pictures, video, `EventSource` and page changes, and sends them over a WebRTC data channel to the authority                                                                                              |
 | Cookies                   | The back: an answer made by a Service Worker cannot set cookies, so the authority keeps the cookies of outside services for every browser session. Cookies that page scripts read are put in the browser by the Service Worker with the Cookie Store API |
-| WebSocket                 | The front, as a switch for each outside service: see "The WebSocket script" below                                                                                                                                                                        |
+| WebSocket                 | Both ends, as a switch for each outside service: the back puts the script in, the front carries the frames; see "The WebSocket script" below                                                                                                             |
 
 - **The origin of each service keeps its own line.** The top page of a
   service origin is a small page of fileOS, and the service's web page is
@@ -219,41 +219,54 @@ So every problem is solved at one end, with the pages as they are:
 ### The WebSocket script
 
 A Service Worker does not see WebSocket. For an outside service that needs
-it, a switch can be turned on: the Service Worker puts one fixed inline
-script (about 9 KB) first in the `<head>` of every HTML page of that
-service, and puts the sha256 of the script in the `script-src` of the CSP
-header. This is the only change the switch makes to pages; nothing else is
-changed. The script puts an object that acts the same in the place of
-`WebSocket`, and sends the frames through a `MessagePort` to the
-outer fileOS page, which puts them on the WebRTC line.
+it, a switch can be turned on: the reverse proxy on the authority puts one
+fixed inline script (about 8 KB) first in the `<head>` of every HTML page
+of that service, as the page streams through, and puts the sha256 of the
+script in the `script-src` of the CSP header. It is done in this one
+place, so the Service Worker stays a plain pipe. This is the only change
+the switch makes to pages; nothing else is changed. So a CSP in a `<meta>`
+tag of the page that stops inline scripts also stops this script. The
+script puts an object that acts the same in the place of `WebSocket`, and
+sends the frames through a `MessagePort` to the outer fileOS page, which
+puts them on the WebRTC line.
 
-It was tested in December 2026 in Chromium, WebKit and Firefox (on one
-machine, with a real WebSocket in the place of the WebRTC line):
+The script gets its line from the top page of its origin: when it starts,
+it posts a `MessagePort` to the top page, only to its own origin, and the
+top page takes ports only from its own origin. No other frame is made.
+
+It was first tested in December 2026 in Chromium, WebKit and Firefox (on
+one machine, with a real WebSocket in the place of the WebRTC line, and a
+hidden frame in the place of the top page). The script of the reverse
+proxy was then tested again in the three engines, with the page going
+through the real reverse proxy, in a frame of a small top page that held
+the line:
 
 - **Works:** text and binary frames, close codes, `bufferedAmount`,
-  `instanceof`, socket.io, scripts in `<head>` that take `WebSocket` as
-  soon as they load, classic and module workers, workers in workers, CSP
-  nonces and `strict-dynamic`, Trusted Types, zone.js, streamed HTML,
-  pages that start with a BOM or a long comment, and COEP. It is 80% to
-  90% as fast as the browser's own, with 0.01 to 0.13 ms more for each
-  message.
+  `instanceof`, scripts in `<head>` that take `WebSocket` as soon as they
+  load, pages in frames of the service page, CSP headers with nonces and
+  `strict-dynamic` or with `default-src 'none'`, a `<meta>` CSP after the
+  script, and pages with `frame-ancestors 'self'` and
+  `X-Frame-Options: SAMEORIGIN`. In the first test also socket.io,
+  Trusted Types, zone.js, streamed HTML, pages that start with a BOM or a
+  long comment, and COEP; there it was 80% to 90% as fast as the
+  browser's own, with 0.01 to 0.13 ms more for each message.
 - **Does not work** (the browser's own WebSocket goes to the app domain
-  and fails): `srcdoc` iframes; about:blank iframes reached through
+  and fails): workers of every kind, because the script goes only into
+  pages; `srcdoc` iframes; about:blank iframes reached through
   `frames[i]` or `contentDocument.defaultView`; windows from
-  `window.open('')`; `blob:` and `data:` workers; SharedWorker; sandboxed
-  iframes with no `allow-same-origin`.
-- **Take care:** a page can see the script (`isTrusted` is false). When the
-  channel to the outer page breaks, open lines close with 1006, and the app has to connect again as
-  after a network break; lines in workers do not close then, so a
-  heartbeat is needed. A hard reload skips the Service Worker and costs
-  one more load of the start page.
+  `window.open('')`; sandboxed iframes with no `allow-same-origin`. A
+  page that is not in a fileOS top page of its origin gets no line: its
+  WebSockets close with 1006 after 5 seconds.
+- **Take care:** a page can see the script (`isTrusted` is false). When
+  the WebRTC line breaks, the top page closes open lines with 1006, and
+  the app has to connect again as after a network break. A hard reload
+  skips the Service Worker and costs one more load of the start page.
 
 So it is enough for most outside services, but not for all. Services it
 does not work for use the fileOS client. In the test of the web
 proxy, Home Assistant did not work with no WebSocket; Immich, Jellyfin and
 Vaultwarden worked, but with no live updates. The script still has to be
-tested again on the real services (in its test it used a hidden iframe;
-now it uses the outer page).
+tested again on the real services.
 
 ### The fileOS client: what only it can do
 
