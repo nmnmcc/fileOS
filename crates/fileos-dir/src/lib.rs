@@ -20,12 +20,14 @@
 //!
 //! This crate is portable: no threads, files, sockets or clocks.
 
-pub mod content;
 pub mod crypto;
 mod entry;
 mod log;
 mod sync;
 pub mod work;
+
+/// Content in chunks. It is in `fileos-content`, which `fileos-tree` uses too.
+pub use fileos_content::content;
 
 #[doc(inline)]
 pub use entry::{

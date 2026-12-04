@@ -324,34 +324,7 @@ impl fmt::Display for Effect {
     }
 }
 
-/// The bytes of a version. The bytes themselves are kept apart, in the
-/// content store, in chunks (see [`crate::content`]).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-pub struct Content {
-    /// The hash of the bytes when there is one chunk; the hash of the list
-    /// of chunks when there are more.
-    pub hash: Hash,
-    pub size: u64,
-    /// True when `hash` names a list of chunks.
-    pub chunks: bool,
-}
-
-impl Content {
-    /// The content with no bytes: the content of every dir.
-    pub fn empty() -> Self {
-        Self {
-            hash: Hash::of(&[]),
-            size: 0,
-            chunks: false,
-        }
-    }
-
-    /// The content of `bytes`, cut into chunks as [`crate::content::split`]
-    /// does. The caller keeps the pieces that `split` gives.
-    pub fn of(bytes: &[u8]) -> Self {
-        crate::content::split(bytes).0
-    }
-}
+pub use fileos_content::Content;
 
 /// One thing that an entry does.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

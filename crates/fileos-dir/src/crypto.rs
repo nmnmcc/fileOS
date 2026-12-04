@@ -17,14 +17,15 @@
 //! - Keys go to each device with **HPKE** (RFC 9180: DHKEM X25519 with
 //!   HKDF-SHA256, and ChaCha20-Poly1305), to a recipient key of the device.
 //!
+//! The cipher (XChaCha20-Poly1305) and the key commitment come from
+//! `fileos-content`.
+//!
 //! Nothing here has a source of randomness of its own: [`Random`] is made
 //! from a seed that the caller gives, so the simulation is the same every
 //! time.
 
 use std::convert::Infallible;
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use fileos_core::{Bytes, PublicKey, SecretKey};
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _};
@@ -32,8 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::entry::Id;
 
-/// A secret key of 32 bytes.
-pub type Key = [u8; 32];
+/// The cipher and the key commitment are in `fileos-content`, which
+/// `fileos-tree` uses too.
+pub use fileos_content::crypto::{Key, commit, open, seal};
 
 /// The HPKE suite: ChaCha20-Poly1305 and HKDF-SHA256, with DHKEM X25519.
 type HpkeAead = hpke::aead::ChaCha20Poly1305;
@@ -95,39 +97,6 @@ impl hpke::rand_core::TryRng for Random {
 
 impl hpke::rand_core::TryCryptoRng for Random {}
 
-/// Encrypts with XChaCha20-Poly1305.
-///
-/// # Panics
-///
-/// Never: encryption with a key of the right size does not fail.
-pub fn seal(key: &Key, nonce: &[u8; 24], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
-    let cipher = XChaCha20Poly1305::new(&(*key).into());
-    cipher
-        .encrypt(
-            &XNonce::from(*nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .expect("encryption does not fail")
-}
-
-/// Decrypts with XChaCha20-Poly1305. `None` when the key is wrong or the
-/// bytes were changed.
-pub fn open(key: &Key, nonce: &[u8; 24], ciphertext: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
-    let cipher = XChaCha20Poly1305::new(&(*key).into());
-    cipher
-        .decrypt(
-            &XNonce::from(*nonce),
-            Payload {
-                msg: ciphertext,
-                aad,
-            },
-        )
-        .ok()
-}
-
 /// What a wrapped key is the key of. It is in the associated data of the
 /// wrap, so a wrap cannot be copied to another file or dir.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
@@ -182,12 +151,6 @@ impl Wrapped {
         }
         w
     }
-}
-
-/// The public commitment to a key: a BLAKE3 hash of it, with its own
-/// purpose. It shows nothing about the key.
-pub fn commit(key: &Key) -> fileos_core::Hash {
-    fileos_core::Hash(blake3::derive_key("fileOS key commit", key))
 }
 
 fn wrap_aad(epoch: &fileos_core::Hash, dir: &Id, to: &For) -> Vec<u8> {

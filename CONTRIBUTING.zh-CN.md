@@ -101,6 +101,8 @@ crates/
   fileos-net        libp2p：在节点之间传送同步消息
   fileos-store      数据目录：节点密钥、内容、空间的日志和基础、App 缓存
   fileos-dir        文件和目录：签名日志、目录树、授权、密钥、检查点与同步（sans-IO，可移植）
+  fileos-tree       新建，尚未使用：权威节点上的文件和目录：签名的修改、一条日志、账号、按目录的密钥（sans-IO，可移植）
+  fileos-content    按 BLAKE3 命名的内容分块与加密分块；fileos-dir 和 fileos-tree 都使用它（sans-IO，可移植）
   fileos-auth       登录：通行密钥、令牌与 DPoP
   fileos-id         身份：did:fileos、节点证书、身份链接（可移植）
   fileos-wire       WebRTC 数据通道上的帧：通道、HTTP 交换、额度、hello（可移植；尚未使用）
@@ -113,6 +115,8 @@ apps/               应用 crate，由 `apps` 编译成 wasm32-wasip2
 wit/
   fileos.wit        内核与组件之间的接口（MIT OR Apache-2.0）
 ```
+
+`fileos-tree` 是计划中新设计的数据层（见文档页面“自托管：权威、访问与账号”）。它不在 `default-members` 中，所以在节点使用它之前，`cargo build` 和 `budget` 不会构建它；`check` 会构建并测试它。尚未实现的部分会以“not built yet”和工作包的名字 panic，因此没有测试会因为空结果而误通过。
 
 标记为*可移植*的 crate 在 `Cargo.toml` 的 `[package.metadata.fileos]` 下写有 `portable = true`。它们必须能为 `wasm32-unknown-unknown` 构建，因为 App、手机外壳和 Web 应用共用它们；`check` 会验证这一点。其中不要直接使用线程、文件、socket 和时钟，应通过各宿主实现的接口访问。
 

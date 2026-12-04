@@ -120,11 +120,7 @@ pub struct Step {
     pub events: Vec<Event>,
 }
 
-/// What the node needs to know about the content store.
-pub trait Contents {
-    fn has(&self, hash: Hash) -> bool;
-    fn get(&self, hash: Hash) -> Option<Vec<u8>>;
-}
+pub use fileos_content::Contents;
 
 /// What a node shows about its identity: the identity, the operations of
 /// its DID log, and the node's certificate.

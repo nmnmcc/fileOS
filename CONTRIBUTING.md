@@ -104,6 +104,8 @@ crates/
   fileos-net        libp2p: carries sync messages between nodes
   fileos-store      the data directory: node key, content, logs and bases of spaces, app caches
   fileos-dir        files and dirs: signed logs, the tree, grants, keys, checkpoints and sync (sans-IO, portable)
+  fileos-tree       new, not used yet: files and dirs on an authority: signed changes, one journal, accounts, keys by dir (sans-IO, portable)
+  fileos-content    content in chunks named by BLAKE3, and encrypted chunks; fileos-dir and fileos-tree use it (sans-IO, portable)
   fileos-auth       sign-in: passkeys, tokens and DPoP
   fileos-id         identities: did:fileos, node certificates, identity links (portable)
   fileos-wire       frames on WebRTC data channels: channels, HTTP exchanges, credit, the hello (portable; not used yet)
@@ -116,6 +118,8 @@ apps/               guest crates, built for wasm32-wasip2 by `apps`
 wit/
   fileos.wit        the interfaces between the core and components (MIT OR Apache-2.0)
 ```
+
+`fileos-tree` is the data layer of the planned design (see the docs page "Self-hosting: the authority, access and accounts"). It is not in `default-members`, so `cargo build` and `budget` do not build it until the node uses it; `check` builds and tests it. Parts that are not built yet panic with "not built yet" and the name of the work package, so no test passes on an empty answer.
 
 Crates marked _portable_ have `portable = true` under `[package.metadata.fileos]` in their `Cargo.toml`. They have to build for `wasm32-unknown-unknown`, because apps, phone shells and the web app use them; `check` makes sure of this. Do not use threads, files, sockets or clocks in them. Get to those through interfaces that each host gives.
 

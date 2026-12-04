@@ -16,8 +16,7 @@
 use fileos_core::{Hash, decode, encode};
 
 use crate::crypto::{self, Key};
-use crate::entry::Content;
-use crate::sync::Contents;
+use crate::{Content, Contents};
 
 const MIN: usize = 16 * 1024;
 const AVERAGE: usize = 64 * 1024;
@@ -142,7 +141,7 @@ fn split_with(data: &[u8], piece: impl Fn(&[u8]) -> Vec<u8>) -> (Content, Vec<(H
 const SEALED_OVERHEAD: u64 = 24 + 16;
 
 /// Checks a chunk list and gives the hashes and sizes that it names.
-pub(crate) fn chunk_list(content: &Content, bytes: &[u8]) -> Option<Vec<(Hash, u64)>> {
+pub fn chunk_list(content: &Content, bytes: &[u8]) -> Option<Vec<(Hash, u64)>> {
     if Hash::of(bytes) != content.hash {
         return None;
     }
@@ -191,14 +190,17 @@ impl std::fmt::Debug for Reader {
 }
 
 impl Reader {
-    pub(crate) fn plain(content: Content) -> Self {
+    /// A read of content that is not encrypted.
+    pub fn plain(content: Content) -> Self {
         Self {
             content,
             keys: None,
         }
     }
 
-    pub(crate) fn sealed(content: Content, keys: Vec<Key>) -> Option<Self> {
+    /// A read of content made by [`seal`], with the data keys it may be
+    /// sealed with. `None` when there are no keys.
+    pub fn sealed(content: Content, keys: Vec<Key>) -> Option<Self> {
         (!keys.is_empty()).then_some(Self {
             content,
             keys: Some(keys),
