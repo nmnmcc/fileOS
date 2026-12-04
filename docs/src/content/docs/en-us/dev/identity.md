@@ -420,6 +420,57 @@ A libp2p request-response protocol, `/fileos/rendezvous/1`, with CBOR messages:
 The logic (records, checks, limits, what a rendezvous node keeps, the steps of
 a look) is sans-IO, in a portable crate, so it runs in `fileos-sim`.
 
+### Signaling
+
+A rendezvous node also does signaling for WebRTC: it helps two ends swap
+what they need to punch a hole through NAT (SDP offers and answers, and ICE
+candidates). The authority at home stays connected to it, so a browser can
+reach the authority with no address of its own.
+
+- **Attach.** When a connection opens, the rendezvous node sends
+  `Challenge` (32 random bytes). A node sends `Listen`, signed with its node
+  key over the challenge and the key of the rendezvous node. So only the
+  holder of the node key can attach as that node, and a listen made for
+  another rendezvous node does not work here. The node is attached while its
+  connection is open. A new listen of the same node takes the place of the
+  old connection, which gets `Gone`. Whom a rendezvous node does signaling
+  for is the same policy as for records.
+- **Signal.** Someone who wants to connect (a browser has no node key)
+  sends `Signal { to, nonce, payload }` to a node key. The node gets it as
+  `Signal { from, nonce, payload }`, where `from` is the number of the
+  connection it came on. When the node is not attached, the answer is
+  `Gone`.
+- **Reply.** The node sends `Reply { to, nonce, payload }`. It goes to the
+  connection `to` only when that connection sent a signal with that nonce to
+  the node in the last 10 seconds. When the connection of a node closes,
+  everyone who waits for a reply from it gets `Gone`.
+- **The answer proves the node.** The payload is an offer, an answer, an
+  ICE candidate, or STUN and TURN servers. The rendezvous node does not read
+  it. The answer of a node has a proof, signed with the node key, that the
+  DTLS fingerprint in the answer is its own, bound to the ICE user name of
+  the answer. The end that dials (`Dial`) takes only an answer whose proof
+  checks and is of the node it dialed. So a rendezvous node cannot put
+  itself in the middle: the DTLS handshake checks the fingerprint.
+- **Limits** (`SignalLimits`, a policy): 120 signaling requests a minute for
+  each source; 8 KiB for each payload; 64 signals that wait for each node
+  and 10 000 in all, each for at most 10 seconds after the last one; 10 000
+  attached nodes; 20 000 connections, 256 from one source, and a connection
+  that is not attached ends after 5 minutes with nothing. Like the records,
+  all of it is in memory only: after a restart, nodes attach again.
+- **On a WebRTC line.** A browser reaches a rendezvous node with WebRTC.
+  On that line, each request and each answer is one CBOR message on the
+  `SIGNAL` channel (3) of `fileos-wire`, cut into frames with `Split` and
+  put together with `Join`. A rendezvous node takes requests of at most 32
+  KiB.
+- **Tests** in `fileos-sim` (`rendezvous/signal_tests.rs`): an offer reaches
+  an attached authority and the answer comes back; only the holder of a node
+  key can attach; a listen for another rendezvous node is refused; a new
+  listen takes the place of the old one; limits for each source and for size;
+  a reply needs a signal that waits; signals end; a node that goes gives
+  `Gone`; a restart loses only memory; a dial refuses an answer of another
+  node or with no proof for its ICE user name; a dial ends on `Gone` and on
+  time; and every table has a cap.
+
 ## How it is built
 
 - **Records.** `fileos_id::rendezvous`. A record has the name, the node `N`,
