@@ -89,6 +89,9 @@ pub struct RetransmissionQueue {
     /// If set, fast recovery is enabled until this TSN has been cumulative acked.
     fast_recovery_exit_tsn: Option<Tsn>,
 
+    /// fileOS fork: what to put back if the last T3-rtx expiry was spurious.
+    rto_undo: Option<RtoUndo>,
+
     /// All the outstanding data chunks that are in-flight and that have not been cumulative acked.
     /// Note that it also contains chunks that have been acked in gap ack blocks.
     outstanding_data: OutstandingData,
@@ -98,6 +101,19 @@ pub struct RetransmissionQueue {
     t3_rtx: Timer,
 
     events: Arc<Mutex<dyn EventSink>>,
+}
+
+/// fileOS fork: the state before a T3-rtx expiry, see `RetransmissionQueue::maybe_undo_rto`.
+#[derive(Debug, Clone, Copy)]
+struct RtoUndo {
+    /// The TSN that T3-rtx expired for.
+    tsn: Tsn,
+    cwnd: usize,
+    ssthresh: usize,
+    /// How many times T3-rtx sent the TSN again.
+    resends: usize,
+    /// How many times the peer reported that it got the TSN again.
+    duplicates: usize,
 }
 
 impl RetransmissionQueue {
@@ -128,6 +144,7 @@ impl RetransmissionQueue {
             rtx_packets_count: 0,
             rtx_bytes_count: 0,
             fast_recovery_exit_tsn: None,
+            rto_undo: None,
             outstanding_data: OutstandingData::new(data_chunk_header_size, my_initial_tsn - 1),
             enable_handover_with_outstanding_data: options.enable_handover_with_outstanding_data,
             t3_rtx: Timer::new(
@@ -280,6 +297,8 @@ impl RetransmissionQueue {
     }
 
     fn handle_packet_loss(&mut self, _highest_tsn_acked: Tsn) {
+        // fileOS fork: there is real loss now, so a T3-rtx reduction is not undone.
+        self.rto_undo = None;
         // TODO: Why is `highest_tsn_acked` not used.
         if !self.is_in_fast_recovery() {
             // From <https://datatracker.ietf.org/doc/html/rfc9260#section-7.2.4-5.2.1>:
@@ -317,6 +336,35 @@ impl RetransmissionQueue {
             //   destinations due to a subsequent Fast Recovery event (i.e., one SHOULD NOT reduce
             //   the cwnd further due to a subsequent Fast Retransmit).
             log::debug!("packet loss detected (fast recovery). No changes.");
+        }
+    }
+
+    /// fileOS fork: puts cwnd and ssthresh back when the last T3-rtx expiry was spurious.
+    ///
+    /// The peer reports a TSN each time it gets it again (RFC 9260, section 6.2). When the TSN
+    /// that T3-rtx expired for is reported as many times as T3-rtx sent it again, every copy
+    /// arrived, the first one too. Then nothing was lost: the SACK was only late, for example
+    /// because the round trip time went up suddenly. A lost report only means no undo. This is the undo of RFC 3708 (with D-SACK in TCP) for SCTP. Without it, a jump
+    /// in the round trip time puts cwnd at one MTU and ssthresh at half of cwnd, and congestion
+    /// avoidance then needs a round trip for each MTU to get back.
+    fn maybe_undo_rto(&mut self, duplicate_tsns: &[Tsn]) {
+        let Some(undo) = &mut self.rto_undo else {
+            return;
+        };
+        undo.duplicates += duplicate_tsns.iter().filter(|t| **t == undo.tsn).count();
+        if undo.duplicates >= undo.resends {
+            let undo = *undo;
+            let old_cwnd = self.cwnd;
+            self.cwnd = max(self.cwnd, undo.cwnd);
+            self.ssthresh = max(self.ssthresh, undo.ssthresh);
+            log::debug!(
+                "t3-rtx expiry for tsn={} was spurious. cwnd={} ({}), ssthresh={}",
+                undo.tsn,
+                self.cwnd,
+                old_cwnd,
+                self.ssthresh
+            );
+            self.rto_undo = None;
         }
     }
 
@@ -365,6 +413,8 @@ impl RetransmissionQueue {
 
         // Update of outstanding_data_ is now done. Congestion control remains.
         self.a_rwnd = sack.a_rwnd as usize;
+
+        self.maybe_undo_rto(&sack.duplicate_tsns);
 
         log::debug!(
             "Received SACK, cum_tsn_ack={} ({}), unacked_payload_bytes={} ({}), rwnd={} ({})",
@@ -419,6 +469,23 @@ impl RetransmissionQueue {
 
         let old_cwnd = self.cwnd;
         let old_unacked_packet_bytes = self.unacked_packet_bytes();
+
+        // fileOS fork: keep what to put back if the expiry turns out to be spurious (see
+        // `maybe_undo_rto`). The timer is for the earliest outstanding TSN, and each expiry sends
+        // it one more time.
+        let timed_tsn = self.outstanding_data.last_cumulative_acked_tsn() + 1;
+        match &mut self.rto_undo {
+            Some(undo) if undo.tsn == timed_tsn => undo.resends += 1,
+            _ => {
+                self.rto_undo = Some(RtoUndo {
+                    tsn: timed_tsn,
+                    cwnd: self.cwnd,
+                    ssthresh: self.ssthresh,
+                    resends: 1,
+                    duplicates: 0,
+                });
+            }
+        }
 
         // From <https://datatracker.ietf.org/doc/html/rfc9260#section-6.3.3>:
         //
@@ -2536,6 +2603,109 @@ mod tests {
             !rtx.get_handover_readiness()
                 .contains(HandoverReadiness::RETRANSMISSION_QUEUE_FAST_RECOVERY)
         );
+    }
+
+    #[test]
+    fn a_spurious_t3_is_undone_when_the_peer_reports_a_duplicate() {
+        let mut now = START_TIME;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
+        let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
+        let mut rtx = create_queue(false, false, events);
+
+        for _ in 0..4 {
+            add_message(&mut sq, now);
+        }
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes))),
+            [Tsn(10), Tsn(11), Tsn(12), Tsn(13)]
+        );
+        let cwnd = rtx.cwnd();
+
+        // The round trip time goes up, and T3-rtx expires before the SACK comes.
+        now = rtx.next_timeout().unwrap();
+        assert!(rtx.handle_timeout(now));
+        assert_eq!(rtx.cwnd(), Options::default().mtu);
+        let resent = get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes)));
+        assert_eq!(resent.first(), Some(&Tsn(10)));
+
+        // The late SACK for the first send, then the peer reports TSN 10 again.
+        handle_sack(&mut rtx, now, Tsn(13));
+        assert!(rtx.cwnd() < cwnd);
+        rtx.handle_sack(
+            now,
+            &SackChunk {
+                cumulative_tsn_ack: Tsn(13),
+                a_rwnd: A_RWND,
+                gap_ack_blocks: vec![],
+                duplicate_tsns: vec![Tsn(10)],
+            },
+        );
+        assert!(rtx.cwnd() >= cwnd, "cwnd {} not put back to {}", rtx.cwnd(), cwnd);
+    }
+
+    #[test]
+    fn a_t3_is_not_undone_when_only_some_copies_arrived() {
+        let mut now = START_TIME;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
+        let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
+        let mut rtx = create_queue(false, false, events);
+
+        add_message(&mut sq, now);
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes))),
+            [Tsn(10)]
+        );
+        // TSN 10 is sent three times. One duplicate can come from the two retransmissions, with
+        // the first send lost.
+        for _ in 0..2 {
+            now = rtx.next_timeout().unwrap();
+            assert!(rtx.handle_timeout(now));
+            rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
+        }
+        let cwnd = rtx.cwnd();
+        rtx.handle_sack(
+            now,
+            &SackChunk {
+                cumulative_tsn_ack: Tsn(10),
+                a_rwnd: A_RWND,
+                gap_ack_blocks: vec![],
+                duplicate_tsns: vec![Tsn(10)],
+            },
+        );
+        assert!(rtx.cwnd() <= cwnd + MTU, "cwnd {} was put back", rtx.cwnd());
+    }
+
+    #[test]
+    fn a_t3_is_undone_when_every_copy_arrived() {
+        let mut now = START_TIME;
+        let events = Arc::new(Mutex::new(Events::new()));
+        let events_clone = Arc::clone(&events) as Arc<Mutex<dyn EventSink>>;
+        let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
+        let mut rtx = create_queue(false, false, events);
+
+        add_message(&mut sq, now);
+        rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
+        let cwnd = rtx.cwnd();
+        for _ in 0..2 {
+            now = rtx.next_timeout().unwrap();
+            assert!(rtx.handle_timeout(now));
+            rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes));
+        }
+        // The first send and both retransmissions arrive: two duplicates, in two SACKs.
+        for _ in 0..2 {
+            rtx.handle_sack(
+                now,
+                &SackChunk {
+                    cumulative_tsn_ack: Tsn(10),
+                    a_rwnd: A_RWND,
+                    gap_ack_blocks: vec![],
+                    duplicate_tsns: vec![Tsn(10)],
+                },
+            );
+        }
+        assert!(rtx.cwnd() >= cwnd, "cwnd {} not put back to {}", rtx.cwnd(), cwnd);
     }
 
     #[test]

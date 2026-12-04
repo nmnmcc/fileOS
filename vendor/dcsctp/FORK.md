@@ -69,6 +69,20 @@ upstream.
      request in that order.
    - Tests: `tests/seed.rs`.
 
+6. Undo a spurious T3-rtx expiry
+   (`RetransmissionQueue::maybe_undo_rto` in `src/tx/retransmission_queue.rs`).
+   When T3-rtx expires, cwnd goes to one MTU and ssthresh to half of cwnd.
+   If the round trip time only went up (the SACK was late, nothing was lost),
+   congestion avoidance then needs one round trip for each MTU to get back.
+   The peer reports each TSN that it gets again (RFC 9260, section 6.2). When
+   the TSN that T3-rtx expired for is reported as many times as T3-rtx sent it
+   again, every copy arrived, the first one too, so the expiry was spurious:
+   cwnd and ssthresh go back to what they were. This is the undo of RFC 3708
+   (D-SACK in TCP) for SCTP. A lost report only means no undo; any fast
+   retransmit (real loss) stops the undo. The str0m test `data_channel_flood`
+   (1 s of one-way delay that comes all at once) found it: 6022 of 10000
+   writes went in before, 9612 after (more than 9000 is needed).
+
 ## Tests we added
 
 All upstream tests are kept and pass (548 run, 2 are `#[ignore]` upstream).
@@ -76,6 +90,10 @@ Our tests:
 
 - `a_t3_during_fast_recovery_lets_slow_start_grow` in
   `src/tx/retransmission_queue.rs` (change 3).
+- `a_spurious_t3_is_undone_when_the_peer_reports_a_duplicate`,
+  `a_t3_is_undone_when_every_copy_arrived` and
+  `a_t3_is_not_undone_when_only_some_copies_arrived` in
+  `src/tx/retransmission_queue.rs` (change 6).
 - `tests/send.rs`: `socket_is_send` (change 4).
 - `tests/seed.rs`: the same seed gives the same packets and the same stream
   reset (change 5).

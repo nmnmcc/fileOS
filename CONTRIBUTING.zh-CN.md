@@ -118,6 +118,7 @@ wit/
 vendor/             我们自己维护的外部 crate 分支，各自使用自己的许可证
   dcsctp            WebRTC 数据通道使用的 SCTP（Apache-2.0）
   dimpl             DTLS 1.2 和 1.3，使用 fileOS 的 ring 提供者（MIT OR Apache-2.0）
+  str0m-dc          只有 WebRTC 数据通道：ICE，基于 dimpl 的 DTLS，基于 dcsctp 的 SCTP（MIT OR Apache-2.0）
 ```
 
 `fileos-tree` 是计划中新设计的数据层（见文档页面“自托管：权威、访问与账号”）。它不在 `default-members` 中，所以在节点使用它之前，`cargo build` 和 `budget` 不会构建它；`check` 会构建并测试它。尚未实现的部分会以“not built yet”和工作包的名字 panic，因此没有测试会因为空结果而误通过。
