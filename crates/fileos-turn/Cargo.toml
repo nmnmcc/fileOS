@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "fileos-turn"
+description = "fileOS STUN binding server and TURN server (sans-IO), for networks that stop UDP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ring.workspace = true
+crc32fast.workspace = true
+md-5.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+# The md-5 package has the library name `md5`, which cargo-machete does
+# not see.
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
+
+[lints]
+workspace = true
