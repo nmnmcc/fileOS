@@ -1,0 +1,5 @@
+webkit A firstLoad 225 ms {"ms":218,"marks":{"topo":"A","swReadyMs":4,"wasControlled":false,"lineFrameMs":4,"portsGiven":1,"firstLoadMs":128,"loads":1},"peers":[{"channel_open_ms":3.761625,"closed_ms":null,"connected_ms":2.3645,"offer_at_ms":3224219,"peer":66,"session":"52459c1c-b2fa-4532-bad0-3b702bd1bfdd"}]}
+webkit A cookies 7 ms {"afterSetDocumentCookie":"","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterClearDocumentCookie":"","afterClearServerSees":"","ok":false}
+webkit A redirectSseGzipForm 575 ms {"redirect":{"redirected":false,"url":"/cookie/echo","status":200},"sse":5,"gzipTextOk":true,"form":"who=spike","upstreamSaw":{"host":"lab.fam.localhost:8080","origin":"http://lab.fam.localhost:8080","xForwardedHost":"lab.fam.localhost:8080","referer":"http://lab.fam.localhost:8080/","userAgent":true}}
+webkit A upload 1689 ms {"ok":true,"MiBps":63.3}
+webkit A download 14832 ms {"ok":true,"MiBps":35.2,"directMiBps":2066.1,"rssBeforeMiB":1278,"rssPeakMiB":1340,"rssAfterMiB":1315}

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Spike S3: the node end of the Service Worker web proxy. This is not part of
+# the fileOS workspace. It has its own
+# lockfile and is never published.
+# An empty workspace: Cargo must not look for one above this folder (with
+# git worktrees it finds the one in the main folder).
+[workspace]
+
+[package]
+name = "sw-proxy-node"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+str0m = { version = "0.26.0", default-features = false, features = [
+  "rust-crypto",
+] }
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", default-features = false, features = [
+  "http1",
+  "tokio",
+  "json",
+  "query",
+] }
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cookie = "0.18"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+bytes = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+sha2 = "0.10"
+hex = "0.4"
+if-addrs = "0.13"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+flate2 = "1"

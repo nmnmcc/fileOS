@@ -1,0 +1,9 @@
+{
+  "name": "sw-proxy-harness",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Home Assistant for the spike: its public address is its fileOS origin,
+# and it trusts X-Forwarded-For from the spike node (through Docker).
+default_config:
+
+homeassistant:
+  name: Spike
+  external_url: http://hass.fam.localhost:8080
+  internal_url: http://hass.fam.localhost:8080
+
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 127.0.0.0/8

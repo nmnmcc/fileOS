@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  The fileOS frame on a service origin. It is our own page, not the
+  service's: it puts in the Service Worker, gets the line a port, and shows
+  the service's page as it is in a frame of the same origin.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>fileOS</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      #app {
+        border: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="/__fileos/frame.js"></script>
+  </body>
+</html>

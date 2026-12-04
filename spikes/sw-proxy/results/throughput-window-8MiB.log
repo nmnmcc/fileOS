@@ -1,0 +1,2 @@
+{"browser":"chromium","lineOnlyMiBps":[33,43,30.1],"throughServiceWorkerMiBps":[73.8,34.9,35.2],"directMiBps":[4040.4]}
+{"browser":"webkit","lineOnlyMiBps":[35.3,54.4,54],"throughServiceWorkerMiBps":[34,51.9,52.9],"directMiBps":[2531.6]}

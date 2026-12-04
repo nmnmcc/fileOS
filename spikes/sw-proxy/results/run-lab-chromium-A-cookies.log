@@ -1,0 +1,3 @@
+chromium A firstLoad 196 ms {"ms":192,"marks":{"topo":"A","swReadyMs":15.099999964237213,"wasControlled":false,"lineFrameMs":15.099999964237213,"portsGiven":1,"firstLoadMs":139.29999995231628,"loads":1},"peers":[{"channel_open_ms":6.058667,"closed_ms":null,"connected_ms":3.833709,"offer_at_ms":3017261,"peer":60,"session":"6c9ae327-fa09-4ae2-a2c5-73d830d006ed"}]}
+chromium A cookies 7 ms {"afterSetDocumentCookie":"ui=visible-from-lab","afterSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterScriptSetServerSees":"sid=secret-from-lab; ui=visible-from-lab","afterClearDocumentCookie":"","afterClearServerSees":"","ok":false}
+chromium A cookiesWithoutMirror 4 ms {"documentCookie":"","serverSees":"sid=secret-from-lab; ui=visible-from-lab"}
