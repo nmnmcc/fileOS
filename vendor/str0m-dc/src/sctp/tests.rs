@@ -467,6 +467,205 @@ fn messages_before_a_peer_reset_are_given_out() {
     assert!(close);
 }
 
+/// a writes on stream 0 and resets it at once, as a peer that does not wait
+/// for the acks. b gets every packet, then is polled to the end, and answers
+/// each message it gets, as a node that echoes. The results of b's writes are
+/// given back.
+fn peer_resets_while_b_echoes(p: &mut Pair) -> Vec<Result<usize, SctpError>> {
+    p.a.write(0, true, &[7; 100]).unwrap();
+    p.a.socket.reset_streams(&[StreamId(0)]).unwrap();
+    p.a.drain_socket();
+    p.a.resets.entry(0).or_default().outgoing_requested = true;
+    p.a.entries[0].do_close = true;
+    while let Some(e) = p.a.poll() {
+        match e {
+            SctpEvent::Transmit { packets } => {
+                for packet in packets {
+                    p.b.handle_input(p.now, &packet);
+                }
+            }
+            e => p.a_events.push(e),
+        }
+    }
+    let mut writes = vec![];
+    let mut b_out = vec![];
+    while let Some(e) = p.b.poll() {
+        match e {
+            SctpEvent::Transmit { packets } => b_out.extend(packets),
+            SctpEvent::Data { id, binary, data } => {
+                writes.push(p.b.write(id, binary, &data));
+                p.b_events.push(SctpEvent::Data { id, binary, data });
+            }
+            e => p.b_events.push(e),
+        }
+    }
+    for packet in b_out {
+        p.a.handle_input(p.now, &packet);
+    }
+    p.run(Duration::from_millis(500));
+    // Nothing of the old channel is left, not even a message held for a
+    // channel that is not open yet.
+    assert!(p.a.entries.is_empty(), "a: {:?}", p.a.entries);
+    assert!(p.b.entries.is_empty(), "b: {:?}", p.b.entries);
+    writes
+}
+
+fn reset_complete(events: &[SctpEvent], want: u16) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, SctpEvent::StreamResetComplete { id } if *id == want))
+}
+
+/// fileOS fork: once the peer's reset is seen, b gives out the messages that
+/// came before it but takes no write: dcsctp would send that write after the
+/// reset, on the next channel with the same id.
+#[test]
+fn no_write_after_a_peer_reset_negotiated() {
+    let mut p = Pair::new();
+    let neg = ChannelConfig {
+        negotiated: Some(0),
+        ..Default::default()
+    };
+    p.a.open_stream(0, neg.clone());
+    p.b.open_stream(0, neg.clone());
+    p.run(Duration::from_millis(10));
+    p.a_events.clear();
+    p.b_events.clear();
+
+    let writes = peer_resets_while_b_echoes(&mut p);
+    assert_eq!(writes.len(), 1, "b must get the message before the reset");
+    assert!(writes[0].is_err(), "b took a write after the peer reset");
+    assert!(reset_complete(&p.a_events, 0));
+    assert!(reset_complete(&p.b_events, 0));
+
+    // The next channel on id 0 gets nothing of the old one.
+    p.a_events.clear();
+    p.b_events.clear();
+    p.a.open_stream(0, neg.clone());
+    p.b.open_stream(0, neg);
+    p.run(Duration::from_millis(500));
+    assert!(opened(&p.a_events, 0));
+    assert!(
+        !p.a_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Data { .. })),
+        "old data on the new channel: {:?}",
+        p.a_events
+    );
+    p.b.write(0, true, &[9; 10]).unwrap();
+    p.run(Duration::from_millis(100));
+    let data: Vec<_> = p
+        .a_events
+        .iter()
+        .filter_map(|e| match e {
+            SctpEvent::Data { id: 0, data, .. } => Some(data.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(data, vec![vec![9; 10]]);
+}
+
+/// The same with in-band channels: the new channel opens on id 0.
+#[test]
+fn no_write_after_a_peer_reset_in_band() {
+    let mut p = Pair::new();
+    p.a.open_stream(0, ChannelConfig::default());
+    p.run(Duration::from_millis(10));
+    p.a_events.clear();
+    p.b_events.clear();
+
+    let writes = peer_resets_while_b_echoes(&mut p);
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].is_err(), "b took a write after the peer reset");
+    assert!(reset_complete(&p.a_events, 0));
+    assert!(reset_complete(&p.b_events, 0));
+
+    p.a_events.clear();
+    p.b_events.clear();
+    let config = ChannelConfig {
+        label: "new".into(),
+        ..Default::default()
+    };
+    p.a.open_stream(0, config);
+    p.run(Duration::from_millis(500));
+    assert!(opened(&p.a_events, 0));
+    assert!(
+        p.b_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Open { id: 0, label } if label == "new"))
+    );
+    assert!(
+        !p.a_events
+            .iter()
+            .chain(&p.b_events)
+            .any(|e| matches!(e, SctpEvent::Close { .. } | SctpEvent::Data { .. })),
+        "a: {:?} b: {:?}",
+        p.a_events,
+        p.b_events
+    );
+}
+
+/// The peer opens in-band, writes and resets before b has polled, so b makes
+/// the entry only after the reset is seen. b sends no DCEP ack and takes no
+/// write, and a new channel on id 0 opens clean.
+#[test]
+fn no_write_or_ack_when_the_channel_comes_after_the_peer_reset() {
+    let mut p = Pair::new();
+    let neg = ChannelConfig {
+        negotiated: Some(0),
+        ..Default::default()
+    };
+    // a sends a DCEP open by hand on a stream it has open, so the open, the
+    // data and the reset all reach b before b polls.
+    p.a.open_stream(0, neg);
+    p.pump();
+    assert!(p.a.is_open(0));
+    let config = ChannelConfig::default();
+    let dcep: DcepOpen = (&config).into();
+    send_raw_dcep(&mut p.a, 0, &dcep.marshal().unwrap());
+    assert!(p.b.entries.is_empty());
+
+    let writes = peer_resets_while_b_echoes(&mut p);
+    assert!(opened(&p.b_events, 0));
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].is_err(), "b took a write after the peer reset");
+    assert!(
+        !p.a_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Data { .. })),
+        "a got old data: {:?}",
+        p.a_events
+    );
+    // One close on each side, and no stream comes up again from a late
+    // message of the old channel (a DCEP ack after the reset would do that).
+    let closes = |events: &[SctpEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, SctpEvent::Close { id: 0, .. }))
+            .count()
+    };
+    assert_eq!(closes(&p.a_events), 1, "a: {:?}", p.a_events);
+    assert_eq!(closes(&p.b_events), 1, "b: {:?}", p.b_events);
+    assert!(reset_complete(&p.a_events, 0));
+    assert!(reset_complete(&p.b_events, 0));
+
+    p.a_events.clear();
+    p.b_events.clear();
+    p.a.open_stream(0, ChannelConfig::default());
+    p.run(Duration::from_millis(500));
+    assert!(opened(&p.a_events, 0));
+    assert!(opened(&p.b_events, 0));
+    assert!(
+        !p.a_events
+            .iter()
+            .chain(&p.b_events)
+            .any(|e| matches!(e, SctpEvent::Close { .. } | SctpEvent::Data { .. })),
+        "a: {:?} b: {:?}",
+        p.a_events,
+        p.b_events
+    );
+}
+
 /// With a lifetime, a message that can not be delivered is dropped, and then
 /// the waiting reset goes out.
 #[test]

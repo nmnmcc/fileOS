@@ -181,6 +181,10 @@ struct StreamEntry {
     id: u16,
     /// If we are to close this entry.
     do_close: bool,
+    /// fileOS fork: the peer has reset this stream. Messages that came before
+    /// the reset are still given out, but nothing more is sent: dcsctp would
+    /// keep it and send it after the reset, on the next channel with this id.
+    peer_reset: bool,
     /// Deadline for retrying `open_stream` when it waits.
     open_deadline: Option<Instant>,
     /// Bytes written on this stream and not yet acknowledged by the peer.
@@ -309,6 +313,7 @@ impl StreamEntry {
             state,
             id,
             do_close: false,
+            peer_reset: false,
             open_deadline: None,
             buffered: 0,
             buffered_threshold: 0,
@@ -574,7 +579,8 @@ impl RtcSctp {
         }
 
         let idx = entry_index(&self.entries, id).map_err(|_| SctpError::WriteBeforeEstablished)?;
-        if self.entries[idx].state != StreamEntryState::Open || self.entries[idx].do_close {
+        let entry = &self.entries[idx];
+        if entry.state != StreamEntryState::Open || entry.do_close || entry.peer_reset {
             return Err(SctpError::WriteBeforeEstablished);
         }
 
@@ -730,7 +736,16 @@ impl RtcSctp {
                         }
                         // fileOS fork: messages that came before the reset may
                         // still wait in the socket. `do_poll` closes the channel
-                        // after it has given them out.
+                        // after it has given them out. Until then no write is
+                        // taken (see `peer_reset`). An AwaitOpen entry is a new
+                        // channel of ours waiting on the same id: not touched.
+                        if let Some(entry) = entry_by_id_mut(&mut self.entries, id) {
+                            if entry.state != StreamEntryState::Closed
+                                && entry.state != StreamEntryState::AwaitOpen
+                            {
+                                entry.peer_reset = true;
+                            }
+                        }
                         self.peer_resets.push_back(id);
                         self.maybe_reset_complete(id);
                     }
@@ -977,6 +992,13 @@ impl RtcSctp {
             "incoming message",
         );
 
+        // fileOS fork: the entry can be made here, after the peer's reset was
+        // seen: the messages before the reset come out of the socket later.
+        // They belong to the channel the peer has reset, so no write is taken.
+        if entry.state != StreamEntryState::AwaitOpen && self.peer_resets.contains(&id) {
+            entry.peer_reset = true;
+        }
+
         if message.ppid.0 != PPID_DCEP {
             if matches!(
                 entry.state,
@@ -1042,7 +1064,15 @@ impl RtcSctp {
                     PpId(PPID_DCEP),
                     Bytes::from(DcepAck.marshal()),
                 );
-                match self.socket.send(ack, &SendOptions::default()) {
+                // fileOS fork: the peer has reset the stream already, so it
+                // gets no ack: dcsctp would send it on the next channel with
+                // this id. The channel still opens here to give out the data.
+                let sent = if entry.peer_reset {
+                    Ok(())
+                } else {
+                    self.socket.send(ack, &SendOptions::default())
+                };
+                match sent {
                     Ok(()) => {
                         let entry = entry_by_id_mut(&mut self.entries, id).expect("entry");
                         entry.set_state(StreamEntryState::Open);
