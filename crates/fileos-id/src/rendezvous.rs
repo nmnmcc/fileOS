@@ -40,15 +40,20 @@
 //!
 //! A rendezvous node also does signaling for WebRTC: it helps two ends
 //! swap what they need to punch a hole through NAT (SDP offers and
-//! answers, and ICE candidates). The types are here; the store does not do
-//! signaling yet, and answers these requests with
-//! [`Refusal::NoSignaling`].
+//! answers, and ICE candidates). [`Signaling`] is the table of a
+//! rendezvous node that does it; [`Dial`] is the end that wants to
+//! connect. A host with no signaling uses only the [`Store`], which
+//! answers these requests with [`Refusal::NoSignaling`].
 //!
 //! 1. A node that waits for signaling (the authority at home, for example)
-//!    gets a [`Response::Challenge`] from the rendezvous node, and sends
-//!    [`Request::Listen`], signed over the challenge and the key of the
-//!    rendezvous node (see [`listen_message`]). It is then attached, while
-//!    its connection is open.
+//!    gets a [`Response::Challenge`] from the rendezvous node when its
+//!    connection opens, and sends [`Request::Listen`], signed over the
+//!    challenge and the key of the rendezvous node (see
+//!    [`listen_message`]). It is then attached, while its connection is
+//!    open. Only the holder of the node key can attach as the node, and a
+//!    listen made for another rendezvous node does not check here. A new
+//!    listen of the same node takes the place of the old connection, which
+//!    gets [`Response::Gone`].
 //! 2. Someone who wants to connect (a browser has no node key) sends
 //!    [`Request::Signal`] to the node key, with a nonce of its own. The
 //!    rendezvous node gives it to the node as [`Response::Signal`], with
@@ -56,11 +61,31 @@
 //!    [`Response::Gone`] when the node is not attached now.
 //! 3. The node answers with [`Request::Reply`] to that number and nonce.
 //!    It may only answer a signal that came in the last [`SIGNAL_TIMEOUT`].
+//!    Its answer has a [`FingerprintProof`] bound to the ICE user name of
+//!    the answer ([`SignalPayload::answer`]); the [`Dial`] checks that the
+//!    proof is of the node it dialed.
+//! 4. When the connection of an attached node closes, everyone who waits
+//!    for a reply from it gets [`Response::Gone`].
 //!
 //! The payload is the bytes of a [`SignalPayload`]; the rendezvous node does
-//! not read it. Its limits are a policy: signals per source per minute, at
-//! most [`MAX_SIGNAL_BYTES`] for each one, signals that wait for an answer
-//! end after [`SIGNAL_TIMEOUT`], and signals go only to nodes attached now.
+//! not read it. Its limits are a policy ([`SignalLimits`]): requests per
+//! source per minute, at most [`MAX_SIGNAL_BYTES`] for each payload, signals
+//! that wait for an answer (for each node and in all) end after
+//! [`SIGNAL_TIMEOUT`], attached nodes and connections in all, and signals go
+//! only to nodes attached now. Like the store, the table is in memory only:
+//! after a restart, nodes attach again.
+//!
+//! # On a WebRTC line
+//!
+//! A browser reaches a rendezvous node with WebRTC, and a node may too.
+//! On such a line, the rendezvous messages go on the fixed channel
+//! `SIGNAL` (3) of `fileos-wire`: each [`Request`] and each [`Response`] is
+//! one message, as CBOR (the bytes of [`fileos_core::encode`]), cut into
+//! frames with `Split` and put together again with `Join`. The rendezvous
+//! node takes requests of at most [`MAX_REQUEST_BYTES`]
+//! (`Join::new(MAX_REQUEST_BYTES)`). When the channel opens, the rendezvous
+//! node sends [`Response::Challenge`] first. The connection number of
+//! [`Signaling`] is a number the host gives each line.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -72,6 +97,12 @@ use serde::{Deserialize, Serialize};
 use crate::NodeCert;
 use crate::address::AddressRecord;
 use crate::fingerprint::{FingerprintProof, bytes32};
+
+mod dial;
+mod signal;
+
+pub use dial::{Dial, DialEnd, DialEvent, ice_ufrag};
+pub use signal::{Counts, SignalLimits, Signaling};
 
 /// The libp2p protocol of rendezvous.
 pub const PROTOCOL: &str = "/fileos/rendezvous/1";
@@ -432,6 +463,11 @@ pub const MAX_SIGNAL_BYTES: usize = 8 * 1024;
 /// How long a signal waits for an answer, in milliseconds: 10 seconds.
 pub const SIGNAL_TIMEOUT: u64 = 10_000;
 
+/// The most bytes of one request that a rendezvous node takes on a WebRTC
+/// line: room for a record of [`MAX_RECORD_BYTES`] or a signal of
+/// [`MAX_SIGNAL_BYTES`].
+pub const MAX_REQUEST_BYTES: usize = 2 * MAX_RECORD_BYTES;
+
 /// What a node signs to attach to the rendezvous node `rendezvous`, which
 /// sent `challenge`. The key of the rendezvous node is in it, so another
 /// rendezvous node cannot use the signature to attach as the node.
@@ -444,6 +480,15 @@ pub fn listen_message(rendezvous: PublicKey, challenge: &[u8; 32]) -> Vec<u8> {
 }
 
 impl Request {
+    /// It is a request for signaling ([`Signaling`]), not for records
+    /// ([`Store`]).
+    pub fn is_signaling(&self) -> bool {
+        matches!(
+            self,
+            Request::Listen { .. } | Request::Signal { .. } | Request::Reply { .. }
+        )
+    }
+
     /// The request of the node with the key `key` to attach to the
     /// rendezvous node `rendezvous`, which sent `challenge`.
     pub fn listen(key: &SecretKey, rendezvous: PublicKey, challenge: &[u8; 32]) -> Self {
@@ -739,7 +784,9 @@ impl Store {
     }
 
     /// Answers a request from `source`. `helped` says if the policy of this
-    /// node keeps records for the node that asks.
+    /// node keeps records for the node that asks. Requests for signaling
+    /// get [`Refusal::NoSignaling`]: a host that does signaling gives them
+    /// to its [`Signaling`] table, not here ([`Request::is_signaling`]).
     pub fn answer(&mut self, request: Request, helped: bool, source: Source, now: u64) -> Response {
         match request {
             Request::Find(name) => Response::Found(self.find(name, now)),
