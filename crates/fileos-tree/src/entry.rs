@@ -571,15 +571,21 @@ pub fn good_name(name: &str) -> bool {
 
 /// The key that two names in one dir are compared by.
 ///
-/// It is the name in Unicode NFC, after case folding. Two names with the
-/// same key are the same name, so nothing goes wrong on macOS, Windows or
-/// `WebDAV`. This is the one place that does it.
+/// It is the name in Unicode NFC, after full case folding (the status C
+/// and F lines of `CaseFolding.txt`, with no Turkish rules). Two names with
+/// the same key are the same name, so nothing goes wrong on macOS, Windows
+/// or `WebDAV`. This is the one place that does it.
 ///
-/// # Panics
-///
-/// Always, for now: it is not built yet (package D1). It needs Unicode
-/// tables (NFC and case folding), which come with their own build cost.
+/// It is the canonical caseless match of Unicode (D145): the name is put in
+/// NFD first, so that a fold that changes a mark is the same in every form,
+/// then folded, then put in NFC. The tables are those of ICU4X
+/// (`icu_normalizer` and `icu_casemap`).
 pub fn name_key(name: &str) -> String {
-    let _ = name;
-    crate::not_built("name_key: NFC and case folding (D1)")
+    use icu_casemap::CaseMapper;
+    use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+    let nfd = DecomposingNormalizerBorrowed::new_nfd().normalize(name);
+    let folded = CaseMapper::new().fold_string(&nfd);
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(&folded)
+        .into_owned()
 }

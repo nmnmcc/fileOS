@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+mod access;
+mod accounts;
+mod files;
+mod props;
+
 use std::collections::BTreeSet;
 
 use fileos_content::{Content, Contents};
@@ -16,21 +21,21 @@ use crate::keys::{unwrap, wrap};
 use crate::msg::{FeedItem, Msg, Row};
 use crate::outcome::{Effects, Extras, Lack, Outcome, Refusal};
 use crate::roles::{Authority, AuthorityPolicy, Client};
-use crate::rules::{Ctx, Mode, apply, take};
+use crate::rules::{Ctx, Mode, apply, lacks, replays, take};
 use crate::state::State;
 
-fn key(n: u8) -> SecretKey {
+pub(crate) fn key(n: u8) -> SecretKey {
     SecretKey::from_seed(&[n; 32])
 }
 
-fn id(n: u8, index: u32) -> Id {
+pub(crate) fn id(n: u8, index: u32) -> Id {
     Id {
         entry: Hash::of(&[n]),
         index,
     }
 }
 
-struct NoContents;
+pub(crate) struct NoContents;
 
 impl Contents for NoContents {
     fn has(&self, _: Hash) -> bool {
@@ -41,18 +46,31 @@ impl Contents for NoContents {
     }
 }
 
-fn ctx() -> Ctx<'static> {
+/// A store of content that has every chunk, and no lists of chunks.
+pub(crate) struct AllContents;
+
+impl Contents for AllContents {
+    fn has(&self, _: Hash) -> bool {
+        true
+    }
+    fn get(&self, _: Hash) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+pub(crate) fn ctx() -> Ctx<'static> {
     Ctx {
         now: 0,
         contents: &NoContents,
         mode: Mode::Judge,
+        pos: Pos::default(),
     }
 }
 
 /// A journal with its records, and the state they make.
-struct Journal {
-    state: State,
-    records: Vec<Record>,
+pub(crate) struct Journal {
+    pub(crate) state: State,
+    pub(crate) records: Vec<Record>,
 }
 
 impl Journal {
@@ -77,21 +95,33 @@ impl Journal {
         j
     }
 
-    fn push(&mut self, what: What) -> &Record {
-        let (pos, prev) = match self.records.last() {
-            Some(r) => (
-                Pos {
-                    term: r.pos.term,
-                    seq: r.pos.seq + 1,
-                },
-                r.hash(),
-            ),
-            None => (Pos::default(), Hash::default()),
-        };
+    /// The place and time of the next record.
+    pub(crate) fn next(&self) -> (Pos, u64) {
+        let pos = self.records.last().map_or(Pos::default(), |r| Pos {
+            term: r.pos.term,
+            seq: r.pos.seq + 1,
+        });
+        (pos, 1000 + pos.seq)
+    }
+
+    /// The context in which the authority judges the next change.
+    pub(crate) fn ctx(&self) -> Ctx<'static> {
+        let (pos, now) = self.next();
+        Ctx {
+            now,
+            contents: &AllContents,
+            mode: Mode::Judge,
+            pos,
+        }
+    }
+
+    pub(crate) fn push(&mut self, what: What) -> &Record {
+        let (pos, now) = self.next();
+        let prev = self.records.last().map_or(Hash::default(), Record::hash);
         let record = Record {
             pos,
             prev,
-            time: 1000 + pos.seq,
+            time: now,
             what,
         };
         apply(&mut self.state, &record);
@@ -99,19 +129,165 @@ impl Journal {
         self.records.last().expect("just pushed")
     }
 
-    fn system(&mut self, act: AccountAct, ceremony: Ceremony) {
+    pub(crate) fn system(&mut self, act: AccountAct, ceremony: Ceremony) {
         self.push(What::System {
             act: SystemAct::Account { act, ceremony },
             effects: Effects::default(),
         });
     }
 
-    fn tree(&self) -> Hash {
+    pub(crate) fn tree(&self) -> Hash {
         self.state.tree().expect("genesis")
+    }
+
+    /// The top dir.
+    pub(crate) fn top(&self) -> Id {
+        self.state.top().expect("genesis")
+    }
+
+    /// Signs `acts` as `by` with its next number and `make`, and sends the
+    /// change to the authority, as [`Journal::submit`] does.
+    pub(crate) fn take(&mut self, by: &SecretKey, acts: &[Act]) -> Result<Effects, Refusal> {
+        let number = self.state.last_number(&by.public()) + 1;
+        let change = sign(by, self.tree(), number, acts);
+        self.submit(&change)
+    }
+
+    /// What the authority does with `change`: it judges it and writes the
+    /// record. Each taken change is checked: `apply` gives the state that
+    /// `take` saw.
+    pub(crate) fn submit(&mut self, change: &Change) -> Result<Effects, Refusal> {
+        let ctx = self.ctx();
+        assert_eq!(lacks(&self.state, change, &ctx), None);
+        match take(&self.state, change, &ctx) {
+            Ok((effects, extras)) => {
+                assert_eq!(extras, Extras::default(), "take makes no keys");
+                let what = What::Taken {
+                    change: change.clone(),
+                    effects: effects.clone(),
+                    extras,
+                };
+                let before = self.state.clone();
+                let record = self.push(what).clone();
+                assert!(
+                    replays(&before, &record, &AllContents),
+                    "apply gives the state that take saw"
+                );
+                Ok(effects)
+            }
+            Err(reason) => {
+                self.push(What::Refused {
+                    author: change.header.author,
+                    number: change.header.number,
+                    change: change.hash(),
+                    reason: reason.clone(),
+                });
+                Err(reason)
+            }
+        }
+    }
+
+    /// An account named `name`, with the device `key(n)`, as the authority
+    /// writes it after an invite. Its ID is `id(n, 0)` and its home
+    /// `id(n, 1)`.
+    pub(crate) fn person(&mut self, n: u8, name: &str) -> (Id, SecretKey) {
+        let account = id(n, 0);
+        let invite = Ceremony::Invite {
+            code: Hash::of(&[n]),
+        };
+        self.system(
+            AccountAct::Add {
+                account,
+                name: name.into(),
+                home: id(n, 1),
+            },
+            invite.clone(),
+        );
+        self.system(
+            AccountAct::AddDevice {
+                account,
+                key: key(n).public(),
+                label: "phone".into(),
+            },
+            invite,
+        );
+        (account, key(n))
     }
 }
 
-fn sign(key: &SecretKey, tree: Hash, number: u64, acts: &[Act]) -> Change {
+/// The ID of what act `index` of the newest change of `by` made.
+pub(crate) fn made(j: &Journal, by: &SecretKey, index: u32) -> Id {
+    Id {
+        entry: Header::make_of(by.public(), j.state.last_number(&by.public())),
+        index,
+    }
+}
+
+/// Makes a dir named `name` in `dir` as `by`, and gives its ID.
+pub(crate) fn mkdir(j: &mut Journal, by: &SecretKey, dir: Id, name: &str) -> Id {
+    j.take(by, &[create(FileKind::Dir, dir, name, None)])
+        .unwrap_or_else(|r| panic!("mkdir {name}: {r:?}"));
+    made(j, by, 0)
+}
+
+/// Makes a file named `name` in `dir` as `by`, with its name as content.
+pub(crate) fn put(j: &mut Journal, by: &SecretKey, dir: Id, name: &str) -> Id {
+    j.take(
+        by,
+        &[create(
+            FileKind::File,
+            dir,
+            name,
+            Some(Content::of(name.as_bytes())),
+        )],
+    )
+    .unwrap_or_else(|r| panic!("put {name}: {r:?}"));
+    made(j, by, 0)
+}
+
+pub(crate) fn create(kind: FileKind, dir: Id, name: &str, content: Option<Content>) -> Act {
+    Act::Create {
+        kind,
+        dir,
+        name: name.into(),
+        content,
+        if_exists: IfExists::Fail,
+    }
+}
+
+pub(crate) fn give(to: Principal, permissions: &[Permission], on: Id) -> Act {
+    Act::Give {
+        to,
+        on: Resource::Node(on),
+        permissions: permissions.to_vec(),
+        effect: Effect::Allow,
+    }
+}
+
+/// A move of `node` from `from` to `to`, with the name `name`.
+pub(crate) fn mv(node: Id, from: Id, to: Id, name: &str) -> Act {
+    Act::Move {
+        node,
+        from,
+        to,
+        name: name.into(),
+        if_exists: IfExists::Fail,
+    }
+}
+
+pub(crate) fn who(k: &SecretKey) -> Principal {
+    Principal::Key(k.public())
+}
+
+pub(crate) const WRITE: [Permission; 5] = [
+    Permission::FilesList,
+    Permission::FilesRead,
+    Permission::FilesCreate,
+    Permission::FilesChange,
+    Permission::FilesDelete,
+];
+
+pub(crate) fn sign(key: &SecretKey, tree: Hash, number: u64, acts: &[Act]) -> Change {
     Change::sign(
         key,
         tree,
@@ -881,28 +1057,84 @@ fn roles_hold_what_they_were_given() {
 }
 
 #[test]
-#[should_panic(expected = "not built yet: State::file (D1)")]
 fn a_query_that_is_not_built_says_so() {
-    let _ = State::new().file(&id(1, 0));
-}
-
-#[test]
-#[should_panic(expected = "not built yet: take: the number, content and acts")]
-fn take_says_what_is_not_built() {
+    // The queries of package D1 are built now: on an empty state they give
+    // empty answers.
+    let state = State::new();
+    assert_eq!(state.file(&id(1, 0)), None);
+    assert_eq!(state.parent(&id(1, 0)), None);
+    assert_eq!(state.children(&id(1, 0)), []);
+    assert_eq!(state.lookup(&id(1, 0), "a"), None);
+    assert_eq!(state.paths(&id(1, 0)), Vec::<Vec<String>>::new());
+    assert_eq!(state.walk(&id(1, 0)), []);
+    assert_eq!(state.history(&id(1, 0)), []);
+    assert_eq!(state.trash(), []);
+    assert!(!state.may(
+        &who(&key(1)),
+        Permission::FilesRead,
+        &Resource::Node(id(1, 0))
+    ));
+    assert!(!state.may_read(&who(&key(1)), &id(1, 0)));
+    assert_eq!(state.grants(&Resource::Node(id(1, 0))), []);
+    assert!(!state.acts_as(&key(1).public(), &Principal::Account(id(1, 0))));
+    // After the genesis record, the top dir and the admin's home are there.
     let j = Journal::new();
-    let change = sign(
-        &key(1),
-        j.tree(),
-        1,
-        &[Act::Account(AccountAct::Off { account: id(0, 1) })],
-    );
-    let _ = take(&j.state, &change, &ctx());
+    let top = j.top();
+    assert_eq!(j.state.file(&top).unwrap().kind, FileKind::Dir);
+    assert_eq!(j.state.walk(&top), [top, id(0, 2)]);
+    assert_eq!(j.state.lookup(&top, "ADMIN"), Some(id(0, 2)));
+    assert_eq!(j.state.paths(&id(0, 2)), [vec!["admin".to_string()]]);
 }
 
 #[test]
-#[should_panic(expected = "not built yet: name_key")]
+#[should_panic(expected = "not built yet: apply: expiry (D3)")]
+fn expiry_is_not_built_yet() {
+    let mut j = Journal::new();
+    j.push(What::System {
+        act: SystemAct::Expire {
+            nodes: Vec::new(),
+            versions: Vec::new(),
+        },
+        effects: Effects::default(),
+    });
+}
+
+#[test]
+fn take_says_what_is_not_built() {
+    // `take` is built now: the number, the content and the acts are
+    // judged.
+    let mut j = Journal::new();
+    let admin = id(0, 1);
+    let off = [Act::Account(AccountAct::Off { account: admin })];
+    // The last admin stays.
+    assert_eq!(
+        j.take(&key(1), &off),
+        Err(Refusal::Denied {
+            permission: Permission::RulesSet,
+            on: admin
+        })
+    );
+    // An old number is refused, and a gap waits.
+    let old = sign(&key(1), j.tree(), 1, &off);
+    assert!(matches!(
+        take(&j.state, &old, &j.ctx()),
+        Err(Refusal::BadForm(_))
+    ));
+    let late = sign(&key(1), j.tree(), 5, &off);
+    assert_eq!(
+        lacks(&j.state, &late, &j.ctx()),
+        Some(Lack::Gap { expected: 2 })
+    );
+}
+
+#[test]
 fn the_name_rule_is_not_built_yet() {
-    let _ = crate::entry::name_key("A");
+    // The name rule is built now: NFC, then full case folding.
+    use crate::entry::name_key;
+    assert_eq!(name_key("A"), name_key("a"));
+    assert_eq!(name_key("Straße"), name_key("STRASSE"));
+    assert_eq!(name_key("e\u{301}"), name_key("\u{e9}"));
+    assert_ne!(name_key("a"), name_key("b"));
 }
 
 #[test]

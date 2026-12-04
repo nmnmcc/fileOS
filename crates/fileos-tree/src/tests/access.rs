@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Grants and groups.
+
+use super::*;
+
+/// Makes a group owned by `owner` as `by`, with `members`, and gives its
+/// ID.
+fn group(j: &mut Journal, by: &SecretKey, owner: Principal, members: &[Principal]) -> Id {
+    let number = j.state.last_number(&by.public()) + 1;
+    let g = Id {
+        entry: Header::make_of(by.public(), number),
+        index: 0,
+    };
+    j.take(
+        by,
+        &[Act::Group {
+            group: g,
+            members: members.to_vec(),
+            owner,
+        }],
+    )
+    .unwrap_or_else(|r| panic!("group: {r:?}"));
+    g
+}
+
+fn member(to: Principal, group: Id) -> Act {
+    Act::Give {
+        to,
+        on: Resource::Group(group),
+        permissions: vec![Permission::Member],
+        effect: Effect::Allow,
+    }
+}
+
+fn may(j: &Journal, who: Principal, p: Permission, on: Id) -> bool {
+    j.state.may(&who, p, &Resource::Node(on))
+}
+
+#[test]
+fn grants_are_given_on_only_smaller() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (mom_account, mom) = j.person(2, "Mom");
+    let (ann, _) = j.person(3, "Ann");
+    let ann = Principal::Account(ann);
+    let y2026 = mkdir(&mut j, &admin, top, "2026");
+    let may_dir = mkdir(&mut j, &admin, y2026, "05");
+    j.take(
+        &admin,
+        &[give(
+            Principal::Account(mom_account),
+            &[Permission::FilesRead, Permission::AccessGive],
+            y2026,
+        )],
+    )
+    .unwrap();
+    // Less: fine.
+    j.take(&mom, &[give(ann, &[Permission::FilesRead], may_dir)])
+        .unwrap();
+    assert!(may(&j, ann, Permission::FilesRead, may_dir));
+    // A dir above, or a permission Mom does not have: refused.
+    assert_eq!(
+        j.take(&mom, &[give(ann, &[Permission::FilesRead], top)]),
+        Err(Refusal::Denied {
+            permission: Permission::AccessGive,
+            on: top
+        })
+    );
+    assert_eq!(
+        j.take(&mom, &[give(ann, &[Permission::FilesChange], y2026)]),
+        Err(Refusal::Denied {
+            permission: Permission::FilesChange,
+            on: y2026
+        })
+    );
+    // Not on a file or dir that is not there.
+    assert_eq!(
+        j.take(&admin, &[give(ann, &[Permission::FilesRead], id(9, 9))]),
+        Err(Refusal::NotThere { id: id(9, 9) })
+    );
+    // Not to an account that is not there.
+    assert_eq!(
+        j.take(
+            &admin,
+            &[give(
+                Principal::Account(id(9, 9)),
+                &[Permission::FilesRead],
+                top
+            )]
+        ),
+        Err(Refusal::NotThere { id: id(9, 9) })
+    );
+}
+
+#[test]
+fn listing_reading_and_writing_need_their_permissions() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (mom_account, mom) = j.person(2, "Mom");
+    let a = mkdir(&mut j, &admin, top, "a");
+    let b = mkdir(&mut j, &admin, top, "b");
+    let f = put(&mut j, &admin, a, "f");
+    j.take(
+        &admin,
+        &[give(
+            Principal::Account(mom_account),
+            &[Permission::FilesList, Permission::FilesCreate],
+            a,
+        )],
+    )
+    .unwrap();
+    let m = who(&mom);
+    assert!(may(&j, m, Permission::FilesList, a));
+    assert!(!may(&j, m, Permission::FilesList, top));
+    assert!(!may(&j, m, Permission::FilesRead, f));
+    assert!(j.state.may_read(&m, &f), "she may list it");
+    assert!(!j.state.may_read(&m, &b));
+    // Create in a: fine. Delete from a, or create in b: no.
+    put(&mut j, &mom, a, "g");
+    assert_eq!(
+        j.take(
+            &mom,
+            &[Act::Delete {
+                node: f,
+                from: a,
+                base: Some(f)
+            }]
+        ),
+        Err(Refusal::Denied {
+            permission: Permission::FilesDelete,
+            on: f
+        })
+    );
+    assert!(matches!(
+        j.take(&mom, &[create(FileKind::File, b, "x", None)]),
+        Err(Refusal::Denied { .. })
+    ));
+    // A reference to a file needs a read of it.
+    assert!(matches!(
+        j.take(
+            &mom,
+            &[Act::Ref {
+                dir: a,
+                child: f,
+                name: "f2".into()
+            }]
+        ),
+        Err(Refusal::Denied {
+            permission: Permission::FilesRead,
+            ..
+        })
+    ));
+    // Policies need rules.set.
+    assert_eq!(
+        j.take(
+            &mom,
+            &[Act::SetPolicy {
+                dir: a,
+                conflicts: Conflicts::default()
+            }]
+        ),
+        Err(Refusal::Denied {
+            permission: Permission::RulesSet,
+            on: a
+        })
+    );
+}
+
+#[test]
+fn taking_back_a_grant_takes_back_what_was_given_on_from_it() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (mom_account, mom) = j.person(2, "Mom");
+    let (ann_account, _) = j.person(3, "Ann");
+    let (m, ann) = (
+        Principal::Account(mom_account),
+        Principal::Account(ann_account),
+    );
+    j.take(
+        &admin,
+        &[give(
+            m,
+            &[Permission::FilesRead, Permission::AccessGive],
+            top,
+        )],
+    )
+    .unwrap();
+    let g = made(&j, &admin, 0);
+    j.take(&mom, &[give(ann, &[Permission::FilesRead], top)])
+        .unwrap();
+    let anns = made(&j, &mom, 0);
+    assert!(may(&j, ann, Permission::FilesRead, top));
+    assert!(j.state.in_effect(&anns));
+    let effects = j.take(&admin, &[Act::Take { grant: g }]).unwrap();
+    assert_eq!(effects.access, [m]);
+    assert!(!may(&j, m, Permission::FilesRead, top));
+    assert!(!may(&j, ann, Permission::FilesRead, top));
+    let grant = j.state.grants_to(&ann).pop().unwrap();
+    assert_eq!(grant.id, anns);
+    assert_eq!(grant.giver, m, "a device gives for its account");
+    assert!(
+        !j.state.in_effect(&anns),
+        "the access page shows it as not in effect"
+    );
+}
+
+#[test]
+fn a_deny_wins() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (mom_account, mom) = j.person(2, "Mom");
+    let m = Principal::Account(mom_account);
+    let y2026 = mkdir(&mut j, &admin, top, "2026");
+    let private = mkdir(&mut j, &admin, top, "private");
+    j.take(
+        &admin,
+        &[
+            give(m, &WRITE, top),
+            Act::Give {
+                to: m,
+                on: Resource::Node(private),
+                permissions: vec![Permission::FilesCreate],
+                effect: Effect::Deny,
+            },
+        ],
+    )
+    .unwrap();
+    put(&mut j, &mom, y2026, "a");
+    assert_eq!(
+        j.take(&mom, &[create(FileKind::File, private, "a", None)]),
+        Err(Refusal::Denied {
+            permission: Permission::FilesCreate,
+            on: private
+        })
+    );
+    // A deny wins in her home dir too.
+    let home = id(2, 1);
+    put(&mut j, &mom, home, "mine");
+    j.take(
+        &admin,
+        &[Act::Give {
+            to: m,
+            on: Resource::Node(home),
+            permissions: vec![Permission::FilesCreate],
+            effect: Effect::Deny,
+        }],
+    )
+    .unwrap();
+    assert!(matches!(
+        j.take(&mom, &[create(FileKind::File, home, "more", None)]),
+        Err(Refusal::Denied { .. })
+    ));
+}
+
+#[test]
+fn a_grant_to_a_group_is_for_everyone_in_it() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let (mom, _) = j.person(2, "Mom");
+    let (dad, _) = j.person(3, "Dad");
+    let (mom, dad) = (Principal::Account(mom), Principal::Account(dad));
+    let family = group(&mut j, &admin, Principal::Account(id(0, 1)), &[mom]);
+    j.take(
+        &admin,
+        &[give(
+            Principal::Group(family),
+            &[Permission::FilesRead],
+            top,
+        )],
+    )
+    .unwrap();
+    assert!(may(&j, mom, Permission::FilesRead, top));
+    assert!(may(&j, who(&key(2)), Permission::FilesRead, top));
+    assert!(!may(&j, dad, Permission::FilesRead, top));
+    assert!(j.state.acts_as(&key(2).public(), &Principal::Group(family)));
+    // A member by a grant of `member`.
+    j.take(&admin, &[member(dad, family)]).unwrap();
+    let to_dad = made(&j, &admin, 0);
+    assert!(may(&j, dad, Permission::FilesRead, top));
+    j.take(&admin, &[Act::Take { grant: to_dad }]).unwrap();
+    assert!(!may(&j, dad, Permission::FilesRead, top));
+    // A member by the list of the group.
+    let effects = j
+        .take(
+            &admin,
+            &[Act::Group {
+                group: family,
+                members: vec![dad],
+                owner: Principal::Account(id(0, 1)),
+            }],
+        )
+        .unwrap();
+    assert!(effects.access.contains(&mom) && effects.access.contains(&dad));
+    assert!(may(&j, dad, Permission::FilesRead, top));
+    assert!(!may(&j, mom, Permission::FilesRead, top));
+    assert_eq!(j.state.group(&family).unwrap().members, [dad]);
+}
+
+#[test]
+fn a_group_owned_by_a_group_is_managed_by_its_members() {
+    let mut j = Journal::new();
+    let admin = key(1);
+    let (mom_account, mom) = j.person(2, "Mom");
+    let (ann_account, ann) = j.person(3, "Ann");
+    let (m, a) = (
+        Principal::Account(mom_account),
+        Principal::Account(ann_account),
+    );
+    let parents = group(&mut j, &admin, Principal::Account(id(0, 1)), &[m]);
+    // Mom is in "parents", which owns "family": she manages "family".
+    let family = group(&mut j, &mom, Principal::Group(parents), &[]);
+    j.take(&mom, &[member(a, family)]).unwrap();
+    assert!(j.state.acts_as(&ann.public(), &Principal::Group(family)));
+    // Ann is in "family" but does not manage it.
+    assert!(matches!(
+        j.take(&ann, &[member(Principal::Key(key(4).public()), family)]),
+        Err(Refusal::Denied { .. })
+    ));
+    assert_eq!(
+        j.take(
+            &ann,
+            &[Act::Group {
+                group: family,
+                members: vec![a],
+                owner: a,
+            }]
+        ),
+        Err(Refusal::Denied {
+            permission: Permission::AccessGive,
+            on: family
+        })
+    );
+    // Ann cannot make a group owned by a group she is not in.
+    let number = j.state.last_number(&ann.public()) + 1;
+    let g = Id {
+        entry: Header::make_of(ann.public(), number),
+        index: 0,
+    };
+    assert!(matches!(
+        j.take(
+            &ann,
+            &[Act::Group {
+                group: g,
+                members: Vec::new(),
+                owner: Principal::Group(parents),
+            }]
+        ),
+        Err(Refusal::Denied { .. })
+    ));
+    // Owners do not make a loop.
+    assert!(matches!(
+        j.take(
+            &admin,
+            &[Act::Group {
+                group: parents,
+                members: vec![m],
+                owner: Principal::Group(family),
+            }]
+        ),
+        Err(Refusal::BadForm(_))
+    ));
+}
+
+#[test]
+fn groups_in_groups_and_cycles() {
+    let mut j = Journal::new();
+    let admin = key(1);
+    let (ann, _) = j.person(2, "Ann");
+    let owner = Principal::Account(id(0, 1));
+    let a = group(&mut j, &admin, owner, &[]);
+    let b = group(&mut j, &admin, owner, &[Principal::Group(a)]);
+    j.take(
+        &admin,
+        &[Act::Group {
+            group: a,
+            members: vec![Principal::Group(b)],
+            owner,
+        }],
+    )
+    .unwrap();
+    j.take(&admin, &[member(Principal::Account(ann), b)])
+        .unwrap();
+    assert!(
+        j.state.acts_as(&key(2).public(), &Principal::Group(a)),
+        "Ann is in b, which is in a"
+    );
+    assert!(
+        !j.state.acts_as(&key(9).public(), &Principal::Group(a)),
+        "the cycle gives nothing"
+    );
+    // Groups nest at most twelve deep.
+    let mut inner = Principal::Account(ann);
+    let mut chain = Vec::new();
+    for _ in 0..14 {
+        let g = group(&mut j, &admin, owner, &[inner]);
+        chain.push(g);
+        inner = Principal::Group(g);
+    }
+    assert!(
+        j.state
+            .acts_as(&key(2).public(), &Principal::Group(chain[11]))
+    );
+    assert!(
+        !j.state
+            .acts_as(&key(2).public(), &Principal::Group(chain[12]))
+    );
+}
+
+#[test]
+fn a_key_that_is_not_a_device_acts_with_its_grants() {
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    let app = key(40);
+    let d = mkdir(&mut j, &admin, top, "app");
+    // Unknown until it has a grant.
+    assert_eq!(
+        j.take(&app, &[create(FileKind::File, d, "x", None)]),
+        Err(Refusal::UnknownDevice)
+    );
+    j.take(
+        &admin,
+        &[give(
+            who(&app),
+            &[
+                Permission::FilesCreate,
+                Permission::FilesRead,
+                Permission::AccessGive,
+            ],
+            d,
+        )],
+    )
+    .unwrap();
+    put(&mut j, &app, d, "x");
+    assert!(matches!(
+        j.take(&app, &[create(FileKind::File, top, "y", None)]),
+        Err(Refusal::Denied { .. })
+    ));
+    // A key that is not a device signs no acts on accounts.
+    assert_eq!(
+        j.take(&app, &[Act::Account(AccountAct::Off { account: id(0, 1) })]),
+        Err(Refusal::UnknownDevice)
+    );
+    // Its grants are given by the key itself.
+    j.take(
+        &app,
+        &[give(
+            Principal::Key(key(41).public()),
+            &[Permission::FilesRead],
+            d,
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        j.state.grants_to(&Principal::Key(key(41).public()))[0].giver,
+        who(&app)
+    );
+    assert_eq!(
+        j.state.make_user(&Header::make_of(app.public(), 2)),
+        Some(who(&app))
+    );
+}
