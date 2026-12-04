@@ -13,8 +13,17 @@ publish.workspace = true
 fileos-core.workspace = true
 fileos-id.workspace = true
 libp2p.workspace = true
+quinn-udp.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# Only for benches/line.rs: two data-channel ends on our str0m fork.
+str0m.workspace = true
+
+[[bench]]
+name = "line"
+harness = false
 
 [lints]
 workspace = true

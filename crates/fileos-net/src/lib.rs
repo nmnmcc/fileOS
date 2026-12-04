@@ -42,6 +42,8 @@
 //! network, relays (Circuit Relay v2), hole punching (`DCUtR`) and `AutoNAT`.
 //! There is no DHT and no bitswap.
 
+pub mod udp;
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::Duration;

@@ -16,6 +16,7 @@ publish = false
 [dependencies]
 arbitrary = { workspace = true, optional = true }
 bytes = { workspace = true }
+crc32c = { workspace = true }
 fastrand = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }

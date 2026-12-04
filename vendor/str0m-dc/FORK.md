@@ -216,6 +216,44 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
   `a_line_of_another_node_does_not_take_the_pair_of_a_working_line` and
   `a_line_of_another_node_does_not_take_the_pair_of_a_browser`.
 
+## 8. Zero checksum between nodes (RFC 9653)
+
+- The new `RtcConfig::set_sctp_zero_checksum(bool)` (after
+  `set_channel_priority`; off by default) makes SCTP offer RFC 9653 with
+  DTLS as the other way to find damaged packets (method 1), through the new
+  `RtcSctp::set_zero_checksum` (`src/sctp/mod.rs`, called in
+  `Rtc::new_from_config`). dcsctp takes its options when its socket is
+  made, so this makes a new socket; only before `init`.
+- dcsctp leaves the CRC32C out of the packets it sends only when the peer
+  offers the same method in its INIT or INIT ACK. With any other peer every
+  packet has its checksum, as before. A packet with a right checksum is
+  always taken. DTLS checks every record, so nothing is lost.
+- Browsers do not offer it: in the S1 runs the INITs of Chromium, Firefox
+  and WebKit (all dcsctp) had no Zero Checksum Acceptable parameter.
+  fileOS turns it on only for lines between nodes, so a browser line does
+  not use it even if a browser offers it one day.
+- Tests (`src/sctp/tests.rs`): `zero_checksum_is_used_only_when_both_ends_offer_it`
+  (all four on/off pairs: dcsctp's metrics, and the checksum field of every
+  packet after the handshake, both ways), `a_browser_offer_never_gets_zero_checksum`
+  (a node that offers it to a peer that does not, as DTLS client and as
+  server, and a node that does not offer it to a peer that does) and
+  `rtc_config_gives_zero_checksum_to_sctp`.
+- What it saves, with our batched UDP socket and the `crc32c` crate in
+  dcsctp (its change 8), CPU s/GB, send / receive, 1 GiB over loopback
+  between two processes (`crates/fileos-net/benches/line.rs`); the machine
+  was not quiet:
+
+  | machine (load)                                                                  | checksum    | zero checksum | change (median) |
+  | ------------------------------------------------------------------------------- | ----------- | ------------- | --------------- |
+  | Linux 7.2 (OrbStack VM, M5 Pro), lo MTU 1500, offloads off (host 24-41), 3 runs | 1.70 / 1.88 | 1.63 / 1.81   | -4 %, -4 %      |
+  | the same, host load 95-174, 5 runs                                              | 2.72 / 3.11 | 2.61 / 2.99   | -4 %, -4 %      |
+  | Linux, offloads on (UDP GSO and GRO end to end), 3 runs                         | 2.10 / 2.38 | 1.89 / 2.15   | -10 %, -10 %    |
+  | macOS 27.2, M5 Pro (load 6-10), 3 runs                                          | 6.37 / 5.79 | 6.55 / 5.98   | none seen       |
+
+  With the CRC instruction the checksum costs little, so zero checksum
+  gives a few percent. On macOS the system calls are most of the CPU, and
+  the runs are too noisy to see it.
+
 ## Tests
 
 Upstream `481357da` has unit tests in `src/` and test files in `tests/`.

@@ -162,6 +162,14 @@ libp2p = { version = "0.57.1", default-features = false, features = [
   "ed25519",
 ] }
 
+# Batched UDP for the WebRTC lines of fileos-net (src/udp.rs): UDP GSO,
+# recvmmsg and GRO on Linux, one datagram for each call elsewhere. It cut
+# 16-22 % of the CPU per GB of a data channel on Linux. Already in Cargo.lock
+# through libp2p's quinn; new in the build with cfg_aliases (socket2 and libc
+# are already built). "tracing" for its log lines.
+quinn-udp = { version = "0.5.16", default-features = false, features = [
+  "tracing",
+] }
 tokio = { version = "1.54.1", default-features = false, features = [
   "rt-multi-thread",
   "net",
@@ -221,6 +229,12 @@ arbitrary = { version = "1.5.0", default-features = false, features = [
 itertools = { version = "0.14.0", default-features = false, features = [
   "use_std",
 ] }
+# CRC32C for the dcsctp fork, with the CRC instruction of the CPU (SSE 4.2,
+# ARMv8 CRC) and a table where there is none: 7-13 % less CPU per GB of data
+# channels on Linux than the table of upstream dcsctp (vendor/dcsctp/FORK.md,
+# change 8). Its build script makes tables and reads the rustc version
+# (rustc_version, already built for curve25519-dalek).
+crc32c = { version = "0.6.9", default-features = false }
 # Our dcsctp fork itself, for the str0m fork and the congestion tests of
 # fileos-sim.
 dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }

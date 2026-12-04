@@ -329,3 +329,42 @@ What the numbers say:
 default. Seed 1: 201 s, 1667 drops, 3088 packets sent again (1.85 for each
 drop). Seed 2: 221 s, 104 drops, 108 packets sent again. The test asks for
 fewer than 2 for each drop.
+
+## Change 8: CRC32C with the CRC instruction of the CPU
+
+`src/packet/crc32c.rs` takes the checksum from the `crc32c` crate (0.6.9,
+MIT OR Apache-2.0). It uses the CRC32C instruction of the CPU (SSE 4.2 on
+x86-64, the CRC extension on ARMv8) and a table in software where there is
+none. Upstream computed it with its own slice-by-8 table. The `Crc32c` type
+and its use in `src/packet/sctp_packet.rs` are the same as before.
+
+Tests (`src/packet/crc32c.rs`):
+
+- `crc32c_gives_the_same_checksums_as_before`: the five vectors of RFC 3720
+  (appendix B.4), and 2000 random packets of 0 to 9000 bytes, in one piece
+  and in three pieces (as a received packet is checked), against the
+  upstream table code. That code is kept in the test module (`mod old`).
+- The upstream tests of the file (`test_table_0`, `test_crc32c_vectors`,
+  `test_vs_reference`) run as before; `test_table_0` and
+  `test_vs_reference` use the old table in `mod old`.
+- The whole suite passes (552 run, 2 `#[ignore]` upstream), and so do the
+  str0m fork's tests on it.
+
+What it saves: CPU seconds for each GB that a data channel moves, between
+two str0m-dc ends in two processes over loopback, 1 GiB each run, the
+plain socket (one system call for each datagram), str0m's datagram size
+of 1150 bytes, 64 KiB messages, 4 MiB in flight
+(`crates/fileos-net/benches/line.rs`). The rows took turns, so a change of
+load hit both alike. The machine was not quiet: other work ran on it all
+the time; the load is given.
+
+| machine (load)                                                                | upstream table: send, receive       | `crc32c`: send, receive             | change (median) |
+| ----------------------------------------------------------------------------- | ----------------------------------- | ----------------------------------- | --------------- |
+| Linux 7.2 (OrbStack VM, Apple M5 Pro), lo MTU 1500, offloads off (host 24-41) | 2.37, 2.65, 2.13 / 2.40, 2.70, 2.16 | 2.36, 1.85, 2.18 / 2.38, 1.89, 2.23 | -8 %, -7 %      |
+| the same, 5 runs (host load 95-174)                                           | median 3.77 / 3.82                  | median 3.27 / 3.35                  | -13 %, -12 %    |
+| macOS 27.2, Apple M5 Pro, lo0 (load 6-10)                                     | 6.56, 6.80, 6.57 / 5.71, 5.92, 5.72 | 6.26, 7.15, 6.22 / 5.41, 6.31, 5.37 | -5 %, -5 %      |
+
+On macOS the system calls are most of the cost (about 80 % of the CPU is
+system time), so the share of the CRC is smaller there. All runs and the
+other steps (batched UDP, zero checksum) are in the pull request that made
+this change.

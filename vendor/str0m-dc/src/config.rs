@@ -43,6 +43,7 @@ pub struct RtcConfig {
     pub(crate) sctp_max_init_retransmits: Option<u32>,
     pub(crate) channel_priority: Option<Arc<dyn ChannelPriority>>,
     pub(crate) sctp_congestion: Option<SctpCongestion>,
+    pub(crate) sctp_zero_checksum: bool,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) dtls_rng_seed: Option<u64>,
     pub(crate) dtls_server_cookie: bool,
@@ -338,6 +339,21 @@ impl RtcConfig {
         self
     }
 
+    /// Offers SCTP packets with no CRC32C checksum (RFC 9653), with DTLS as the
+    /// other way to find damaged packets: DTLS already checks every record.
+    ///
+    /// SCTP leaves the checksum out only when the peer offers the same in its
+    /// INIT or INIT ACK; with any other peer the checksum is there as before.
+    /// Browsers do not offer it. A packet from the peer with a correct checksum
+    /// is always taken.
+    ///
+    /// fileOS fork: not in upstream str0m. Defaults to off. fileOS turns it on
+    /// for lines between nodes only.
+    pub fn set_sctp_zero_checksum(mut self, enabled: bool) -> Self {
+        self.sctp_zero_checksum = enabled;
+        self
+    }
+
     /// Makes the random values of DTLS come from `seed`.
     ///
     /// ONLY for simulations, where a seed must give the same run. Never for a real
@@ -477,6 +493,7 @@ impl Default for RtcConfig {
             sctp_max_init_retransmits: None,
             channel_priority: None,
             sctp_congestion: None,
+            sctp_zero_checksum: false,
             dtls_version: DtlsVersion::Dtls12,
             dtls_rng_seed: None,
             dtls_server_cookie: false,
