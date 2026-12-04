@@ -16,5 +16,10 @@ getrandom.workspace = true
 
 tempfile.workspace = true
 
+# Only for tests: the store keeps journal records, snapshots and changes as
+# opaque bytes; the tests use real ones.
+[dev-dependencies]
+fileos-tree.workspace = true
+
 [lints]
 workspace = true

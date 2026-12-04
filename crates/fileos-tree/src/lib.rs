@@ -12,6 +12,9 @@
 //! - [`outcome`]: a change is taken with its [`Effects`], refused with a
 //!   [`Refusal`], or waits for what it [`Lack`]s.
 //! - [`journal`]: the chain of [`Record`]s of the authority.
+//! - [`snapshot`]: the [`State`] at a record, in chunks, and [`replay`] of
+//!   the records after it.
+//! - [`cut`]: when the journal may be cut, as a [`CutPolicy`].
 //! - [`state`]: the [`State`] that the records make, and its queries.
 //! - [`keys`]: a key for every dir, wrapped under its dir's key.
 //! - [`rules`]: [`take`] judges a change, and [`apply`] puts a record in
@@ -26,6 +29,7 @@
 //!
 //! This crate is portable: no threads, files, sockets or clocks.
 
+pub mod cut;
 pub mod entry;
 pub mod journal;
 pub mod keys;
@@ -33,8 +37,11 @@ pub mod msg;
 pub mod outcome;
 pub mod roles;
 pub mod rules;
+pub mod snapshot;
 pub mod state;
 
+#[doc(inline)]
+pub use cut::{CutFacts, CutPolicy, DefaultCut};
 #[doc(inline)]
 pub use entry::{AccountAct, Act, Change, Header, Id, Pos, Principal, VersionId};
 #[doc(inline)]
@@ -47,6 +54,8 @@ pub use outcome::{Effects, Extras, Lack, Outcome, Refusal};
 pub use roles::{Authority, Client, Replica, Step};
 #[doc(inline)]
 pub use rules::{apply, take};
+#[doc(inline)]
+pub use snapshot::{SnapshotError, TailError, check_tail, replay};
 #[doc(inline)]
 pub use state::State;
 
