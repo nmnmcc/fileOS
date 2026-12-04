@@ -19,7 +19,9 @@ use fileos_core::{Hash, PublicKey};
 
 use super::layer::Tx;
 use super::tree::{Choice, nfc};
-use super::{Account, AppPassword, Child, Device, Grant, Group, Node, Passkey, Version};
+use super::{
+    Account, AppPassword, Child, Device, Grant, Group, MAKES_KEPT, Node, Passkey, Version,
+};
 use crate::entry::{
     AccountAct, Act, Content, FileKind, Header, Id, IfExists, Pos, Principal, Resource, StaleWrite,
     VersionId, WriteToTrashed, good_name, name_key,
@@ -120,7 +122,8 @@ impl Fx {
 
     /// The effects, from the state after the change. It also marks the
     /// dirs that changed at `pos`, and keeps the first user of the make
-    /// (for a change).
+    /// (for a change that made an ID). Makes older than [`MAKES_KEPT`]
+    /// records go.
     pub(crate) fn finish(
         self,
         tx: &mut Tx<'_>,
@@ -156,10 +159,21 @@ impl Fx {
                 tx.put_changed(dir, pos);
             }
         }
-        if let Some((make, user)) = make
-            && tx.make(&make).is_none()
-        {
-            tx.put_make(make, user);
+        if let Some((make, user)) = make {
+            // A change that made nothing has no IDs to keep: its make is
+            // not kept. Each change adds at most one make, and takes out
+            // all that are too old, so at most `MAKES_KEPT` are kept.
+            if !self.made.is_empty() && tx.make(&make).is_none() {
+                tx.put_make(make, (user, pos.seq));
+                tx.put_make_at(pos.seq, make);
+            }
+            let old: Vec<(u64, Hash)> = tx
+                .makes_before(pos.seq.saturating_sub(MAKES_KEPT - 1))
+                .collect();
+            for (at, make) in old {
+                tx.del_make_at(&at);
+                tx.del_make(&make);
+            }
         }
         let heads = self
             .heads

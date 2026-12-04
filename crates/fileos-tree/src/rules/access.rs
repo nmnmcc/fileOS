@@ -7,12 +7,13 @@
 //! - The giver can always take back what it gave; anyone else needs
 //!   `access.take`.
 //! - A group is made by one who acts as its owner. Its owner, or an admin,
-//!   sets its members and owner. Owners do not make a loop.
+//!   sets its members and owner. Owners do not make a loop. A group has at
+//!   most [`MEMBERS_MAX`] members.
 
 use super::{fresh, need};
 use crate::entry::{Act, Effect, Id, Permission, Principal, Resource};
 use crate::outcome::Refusal;
-use crate::state::{DEPTH, Doing, Tx};
+use crate::state::{DEPTH, Doing, MEMBERS_MAX, Tx};
 
 pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(), Refusal> {
     let me = Principal::Key(d.author);
@@ -66,6 +67,11 @@ pub(super) fn check(tx: &Tx<'_>, d: &Doing, index: u32, act: &Act) -> Result<(),
             members,
             owner,
         } => {
+            if members.len() > MEMBERS_MAX {
+                return Err(Refusal::BadForm(format!(
+                    "a group has at most {MEMBERS_MAX} members"
+                )));
+            }
             let denied = Refusal::Denied {
                 permission: Permission::AccessGive,
                 on: *group,

@@ -86,7 +86,10 @@ impl fmt::Debug for Ctx<'_> {
 ///    number is a change signed again. It is taken only when the `make`
 ///    was first used by the same account (or the same key, for a key that
 ///    is not a device); else [`Refusal::IdTaken`], so no one takes IDs
-///    that another account will make.
+///    that another account will make. Makes are kept only for changes
+///    that made an ID, and only for [`MAKES_KEPT`](crate::state::MAKES_KEPT) records; after that a
+///    change signed again is refused, and the device makes it again with
+///    new IDs.
 /// 5. The content: a single chunk is not too large, and a list of chunks
 ///    that is here is good.
 /// 6. The acts, in order, each on what the ones before it did. An ID that

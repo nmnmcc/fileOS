@@ -34,12 +34,19 @@ use crate::keys::{Wrapped, unwrap};
 use crate::outcome::Refusal;
 
 pub(crate) use doing::{Doing, Fx};
-pub(crate) use grants::{DEPTH, ReadCache};
+pub(crate) use grants::{DEPTH, MEMBERS_MAX, ReadCache};
 pub(crate) use layer::Tx;
 pub(crate) use tree::{Choice, nfc};
 
 /// The most dirs above a node. Deeper is refused ([`Refusal::TooDeep`]).
 pub const DEPTH_MAX: usize = 256;
+
+/// How many records the `make` of a taken change is kept for.
+///
+/// See [`State::make_user`]. After that, a change signed again with it is
+/// refused with [`Refusal::IdTaken`], so the device makes it again with
+/// new IDs. The state does not grow with the length of history.
+pub const MAKES_KEPT: u64 = 1 << 14;
 
 /// An account, as the authority keeps it.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -221,10 +228,13 @@ pub struct State {
     pub(crate) policies: BTreeMap<Id, Conflicts>,
     /// The newest record that changed something in or under each dir.
     pub(crate) changed: BTreeMap<Id, Pos>,
-    /// The first user of each `make` of a taken change: the account of the
-    /// device, or the key when it is not a device. See
-    /// [`take`](crate::rules::take).
-    pub(crate) makes: BTreeMap<Hash, Principal>,
+    /// The first user of each `make` of a taken change that made an ID:
+    /// the account of the device, or the key when it is not a device,
+    /// with the number of the record. Only the makes of the last
+    /// [`MAKES_KEPT`] records are kept. See [`take`](crate::rules::take).
+    pub(crate) makes: BTreeMap<Hash, (Principal, u64)>,
+    /// The makes, by the number of the record that first used each.
+    pub(crate) make_order: BTreeMap<u64, Hash>,
     #[serde(skip)]
     pub(crate) cache: ReadCache,
 }
@@ -554,9 +564,15 @@ impl State {
     }
 
     /// The first user of `make`: the account, or a key that is not a
-    /// device.
+    /// device. Only for makes that made an ID, in the last [`MAKES_KEPT`]
+    /// records.
     pub fn make_user(&self, make: &Hash) -> Option<Principal> {
-        self.makes.get(make).copied()
+        self.makes.get(make).map(|(user, _)| *user)
+    }
+
+    /// How many makes are kept. At most [`MAKES_KEPT`].
+    pub fn makes_kept(&self) -> usize {
+        self.makes.len()
     }
 
     // The whole state.

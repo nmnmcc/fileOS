@@ -151,7 +151,8 @@ pub(crate) struct Layers {
     pub(crate) retention: Layer<Id, Retention>,
     pub(crate) policies: Layer<Id, Conflicts>,
     pub(crate) changed: Layer<Id, Pos>,
-    pub(crate) makes: Layer<Hash, Principal>,
+    pub(crate) makes: Layer<Hash, (Principal, u64)>,
+    pub(crate) make_order: Layer<u64, Hash>,
     pub(crate) accounts: Layer<Id, Account>,
     pub(crate) devices: Layer<PublicKey, Device>,
     pub(crate) passkeys: Layer<Hash, Passkey>,
@@ -273,7 +274,24 @@ table!(
     Id,
     Pos
 );
-table!(makes, make, make_mut, put_make, del_make, Hash, Principal);
+table!(
+    makes,
+    make,
+    make_mut,
+    put_make,
+    del_make,
+    Hash,
+    (Principal, u64)
+);
+table!(
+    make_order,
+    make_at,
+    make_at_mut,
+    put_make_at,
+    del_make_at,
+    u64,
+    Hash
+);
 table!(
     accounts,
     account,
@@ -359,6 +377,15 @@ impl<'s> Tx<'s> {
             .map(|(id, t)| (*id, *t))
     }
 
+    /// The makes first used before the record `seq`, oldest first.
+    pub(crate) fn makes_before(&self, seq: u64) -> impl Iterator<Item = (u64, Hash)> + '_ {
+        self.l
+            .make_order
+            .from(&self.base.make_order, Bound::Unbounded)
+            .take_while(move |(at, _)| **at < seq)
+            .map(|(at, make)| (*at, *make))
+    }
+
     /// The entries of `dir` (places and references), by name key.
     pub(crate) fn entries(&self, dir: Id) -> impl Iterator<Item = (&str, &Child)> + '_ {
         self.l
@@ -392,6 +419,7 @@ impl State {
         l.policies.commit(&mut self.policies);
         l.changed.commit(&mut self.changed);
         l.makes.commit(&mut self.makes);
+        l.make_order.commit(&mut self.make_order);
         l.accounts.commit(&mut self.accounts);
         l.devices.commit(&mut self.devices);
         l.passkeys.commit(&mut self.passkeys);

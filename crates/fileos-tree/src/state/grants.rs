@@ -9,6 +9,10 @@
 //!   takes back every grant given on from it, with no more work.
 //! - Loops of givers are cut: a check that is under way gives nothing.
 //! - Groups nest at most [`DEPTH`] deep.
+//! - One check does at most [`STEPS`] steps. A check that needs more is
+//!   refused (it gives `false`), so groups that one account makes cannot
+//!   make the authority slow. Answers are kept for the rest of the check,
+//!   so a group that is met on many ways is checked once.
 //! - An admin account holds every permission everywhere, so the admin never
 //!   loses access.
 //! - A grant to an account is for every device of it that is not taken
@@ -19,7 +23,7 @@
 //! - The members of a group (in [`Act::Group`](crate::entry::Act::Group))
 //!   and those given `member` on it are in it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
@@ -30,6 +34,13 @@ use crate::entry::{Effect, Id, Permission, Principal, Resource};
 
 /// The most steps of givers and groups in one check.
 pub(crate) const DEPTH: u32 = 12;
+
+/// The most members of one group. More people fit in groups in groups.
+pub(crate) const MEMBERS_MAX: usize = 1024;
+
+/// The most steps (checks that are not answered from what is kept) in one
+/// check. Checks of real trees and groups take some tens of steps.
+pub(crate) const STEPS: u32 = 1 << 14;
 
 /// What a permission is checked against.
 #[derive(Clone, Debug)]
@@ -57,6 +68,14 @@ type Check = (Principal, Permission, Id);
 struct Engine<'a, 's> {
     tx: &'a Tx<'s>,
     chain: RefCell<Vec<Check>>,
+    /// The answers of this run, by check and depth. An answer is kept
+    /// only when no check above it in the chain was cut in it, so it does
+    /// not depend on the checks that are under way.
+    kept: RefCell<BTreeMap<(Check, u32), bool>>,
+    /// The lowest place in the chain that a cut went to, in the check
+    /// under way.
+    low: Cell<usize>,
+    steps: Cell<u32>,
 }
 
 impl Tx<'_> {
@@ -74,13 +93,15 @@ impl Tx<'_> {
 
     /// Says if `who` holds `permission` on `target`.
     pub(crate) fn holds(&self, who: Principal, permission: Permission, target: &Target) -> bool {
-        Engine::new(self).holds_inner(who, permission, target, 0)
+        let engine = Engine::new(self);
+        engine.holds_inner(who, permission, target, 0) && !engine.spent()
     }
 
     /// Says if `who` acts as `as_`: it is `as_`, a device of the account
     /// `as_`, or in the group `as_`.
     pub(crate) fn acts_as(&self, who: Principal, as_: Principal) -> bool {
-        Engine::new(self).acts_as(who, as_, 0)
+        let engine = Engine::new(self);
+        engine.acts_as(who, as_, 0) && !engine.spent()
     }
 
     /// Says if `who` acts as an admin account that is on.
@@ -137,6 +158,7 @@ impl Tx<'_> {
                 || g.permissions
                     .iter()
                     .all(|p| engine.holds_inner(g.giver, *p, &target, 1)))
+            && !engine.spent()
     }
 }
 
@@ -145,7 +167,16 @@ impl<'a, 's> Engine<'a, 's> {
         Self {
             tx,
             chain: RefCell::new(Vec::new()),
+            kept: RefCell::new(BTreeMap::new()),
+            low: Cell::new(usize::MAX),
+            steps: Cell::new(0),
         }
+    }
+
+    /// Says if the check used all its steps. Its answer is then `false`,
+    /// whatever the steps found: a check that is not done gives nothing.
+    fn spent(&self) -> bool {
+        self.steps.get() > STEPS
     }
 
     fn holds_inner(
@@ -159,12 +190,33 @@ impl<'a, 's> Engine<'a, 's> {
         // only add steps, and any way through a loop is also a way without
         // it.
         let check = (who, permission, target.id());
-        if self.chain.borrow().contains(&check) {
+        let place = self.chain.borrow().iter().position(|c| *c == check);
+        if let Some(place) = place {
+            self.low.set(self.low.get().min(place));
             return false;
         }
+        if let Some(answer) = self.kept.borrow().get(&(check, depth)) {
+            return *answer;
+        }
+        if self.spent() {
+            return false;
+        }
+        self.steps.set(self.steps.get() + 1);
+        if self.spent() {
+            return false;
+        }
+        let me = self.chain.borrow().len();
         self.chain.borrow_mut().push(check);
+        let outer = self.low.replace(usize::MAX);
         let out = self.holds_step(who, permission, target, depth);
         self.chain.borrow_mut().pop();
+        let low = self.low.get();
+        // Keep the answer when every cut in it went to this check or to a
+        // check in it: then it does not hang on a check above it.
+        if low >= me && !self.spent() {
+            self.kept.borrow_mut().insert((check, depth), out);
+        }
+        self.low.set(outer.min(low));
         out
     }
 

@@ -406,3 +406,87 @@ fn the_admin_never_loses_access() {
         &Resource::Account(ann_account)
     ));
 }
+
+#[test]
+fn a_make_is_kept_only_when_it_made_ids_and_for_a_time() {
+    use crate::state::MAKES_KEPT;
+    let mut j = Journal::new();
+    let (admin, top) = (key(1), j.top());
+    j.system(
+        AccountAct::AddDevice {
+            account: id(0, 1),
+            key: key(9).public(),
+            label: "tablet".into(),
+        },
+        Ceremony::Pairing,
+    );
+    let first = sign(
+        &admin,
+        j.tree(),
+        1,
+        &[create(FileKind::Dir, top, "a", None)],
+    );
+    let at = j.next().0.seq;
+    j.submit(&first).unwrap();
+    let a = first.header.id(0);
+    assert_eq!(j.state.makes_kept(), 1);
+    // A move makes no ID: its make is not kept.
+    j.take(&admin, &[mv(a, top, top, "b")]).unwrap();
+    assert_eq!(j.state.make_user(&Header::make_of(admin.public(), 2)), None);
+    assert_eq!(j.state.makes_kept(), 1);
+    // Records go by (any kind of record counts).
+    let skip = |j: &mut Journal, to: u64| {
+        let mut n = 0;
+        while j.next().0.seq < to {
+            n += 1;
+            j.push(What::Refused {
+                author: key(50).public(),
+                number: n,
+                change: Hash::of(&n.to_le_bytes()),
+                reason: Refusal::IdTaken,
+            });
+        }
+    };
+    // The make of the first change is kept for `MAKES_KEPT` records: a
+    // change at the last of them still uses it.
+    skip(&mut j, at + MAKES_KEPT - 1);
+    assert_eq!(
+        j.state.make_user(&first.header.make),
+        Some(Principal::Account(id(0, 1)))
+    );
+    let later = sign_with(
+        &j,
+        &key(9),
+        first.header.make,
+        &[
+            mv(a, top, top, "c"),
+            create(FileKind::File, a, "in", Some(Content::of(b"x"))),
+        ],
+    );
+    assert_eq!(j.next().0.seq, at + MAKES_KEPT - 1);
+    j.submit(&later).unwrap();
+    assert_eq!(j.state.lookup(&a, "in"), Some(first.header.id(1)));
+    // After that, the next taken change takes the old make out, and a
+    // change signed again with it is refused: its device makes it again
+    // with new IDs.
+    assert_eq!(j.next().0.seq, at + MAKES_KEPT);
+    put(&mut j, &admin, top, "d");
+    assert_eq!(j.state.make_user(&first.header.make), None);
+    assert_eq!(j.state.makes_kept(), 1);
+    // Act 2 makes an ID of the make that is not in use: it is refused for
+    // the make alone.
+    let late = sign_with(
+        &j,
+        &key(9),
+        first.header.make,
+        &[
+            mv(a, top, top, "e"),
+            mv(first.header.id(1), a, a, "in2"),
+            create(FileKind::File, a, "late", Some(Content::of(b"y"))),
+        ],
+    );
+    assert!(!j.state.nodes.contains_key(&first.header.id(2)));
+    assert_eq!(j.submit(&late), Err(Refusal::IdTaken));
+    assert_eq!(j.state.lookup(&a, "late"), None);
+    assert!(j.state.makes_kept() as u64 <= MAKES_KEPT);
+}

@@ -460,3 +460,207 @@ fn a_key_that_is_not_a_device_acts_with_its_grants() {
         Some(who(&app))
     );
 }
+
+/// Makes `levels` levels of `width` groups owned by `by`'s account, in one
+/// change. Each group has every group of the level below it as a member,
+/// and the groups of the lowest level have `bottom`. Gives the levels, the
+/// top one last.
+fn group_dag(
+    j: &mut Journal,
+    by: &SecretKey,
+    account: Id,
+    levels: u32,
+    width: u32,
+    bottom: &[Principal],
+) -> Vec<Vec<Id>> {
+    let number = j.state.last_number(&by.public()) + 1;
+    let make = Header::make_of(by.public(), number);
+    let mut acts = Vec::new();
+    let mut all: Vec<Vec<Id>> = Vec::new();
+    for level in 0..levels {
+        let members: Vec<Principal> = match all.last() {
+            Some(below) => below.iter().map(|g| Principal::Group(*g)).collect(),
+            None => bottom.to_vec(),
+        };
+        let mut here = Vec::new();
+        for i in 0..width {
+            let g = Id {
+                entry: make,
+                index: level * width + i,
+            };
+            acts.push(Act::Group {
+                group: g,
+                members: members.clone(),
+                owner: Principal::Account(account),
+            });
+            here.push(g);
+        }
+        all.push(here);
+    }
+    j.take(by, &acts)
+        .unwrap_or_else(|r| panic!("groups: {r:?}"));
+    all
+}
+
+#[test]
+fn a_wide_dag_of_groups_is_checked_fast() {
+    let mut j = Journal::new();
+    let (ann_account, ann) = j.person(2, "Ann");
+    let (bob, _) = j.person(3, "Bob");
+    let (carol, _) = j.person(4, "Carol");
+    let (dave, _) = j.person(5, "Dave");
+    let home = id(2, 1);
+    // 12 levels of 8 groups: there are 8^11 ways from the top to the
+    // bottom. Dave is in the groups of the lowest level; Bob and Carol are
+    // in none.
+    let levels = group_dag(
+        &mut j,
+        &ann,
+        ann_account,
+        12,
+        8,
+        &[Principal::Account(dave)],
+    );
+    let top = levels[11][0];
+    // The grant to the top group comes first, so a check for Carol goes
+    // through the whole DAG before it comes to her own grant. With no
+    // kept answers it would use all its steps and give `false`.
+    j.take(
+        &ann,
+        &[
+            give(Principal::Group(top), &[Permission::FilesCreate], home),
+            give(Principal::Account(carol), &[Permission::FilesCreate], home),
+        ],
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    assert!(!may(
+        &j,
+        Principal::Account(bob),
+        Permission::FilesCreate,
+        home
+    ));
+    assert!(may(
+        &j,
+        Principal::Account(carol),
+        Permission::FilesCreate,
+        home
+    ));
+    assert!(may(
+        &j,
+        Principal::Account(dave),
+        Permission::FilesCreate,
+        home
+    ));
+    assert!(j.state.acts_as(&key(5).public(), &Principal::Group(top)));
+    assert!(!j.state.acts_as(&key(3).public(), &Principal::Group(top)));
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "a wide DAG of groups took {took:?}"
+    );
+    // Bob is refused and Carol is taken, and the authority stays fast.
+    let start = std::time::Instant::now();
+    assert!(matches!(
+        j.take(&key(3), &[create(FileKind::Dir, home, "x", None)]),
+        Err(Refusal::Denied { .. })
+    ));
+    j.take(&key(4), &[create(FileKind::Dir, home, "x", None)])
+        .unwrap();
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "two takes took {took:?}"
+    );
+}
+
+#[test]
+fn a_wide_dag_of_groups_with_a_loop_is_checked_fast() {
+    let mut j = Journal::new();
+    let (ann_account, ann) = j.person(2, "Ann");
+    let (bob, _) = j.person(3, "Bob");
+    let home = id(2, 1);
+    let levels = group_dag(&mut j, &ann, ann_account, 12, 8, &[]);
+    let top = levels[11][0];
+    // The lowest groups list the top group: every way from the top comes
+    // back to it, so no answer in the way can be kept.
+    let back: Vec<Act> = levels[0]
+        .iter()
+        .map(|g| Act::Group {
+            group: *g,
+            members: vec![Principal::Group(top)],
+            owner: Principal::Account(ann_account),
+        })
+        .collect();
+    j.take(&ann, &back).unwrap();
+    j.take(
+        &ann,
+        &[
+            give(Principal::Group(top), &[Permission::FilesCreate], home),
+            Act::Give {
+                to: Principal::Group(top),
+                on: Resource::Node(home),
+                permissions: vec![Permission::FilesRead],
+                effect: Effect::Deny,
+            },
+        ],
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    assert!(!may(
+        &j,
+        Principal::Account(bob),
+        Permission::FilesCreate,
+        home
+    ));
+    assert!(!may(
+        &j,
+        Principal::Account(bob),
+        Permission::FilesRead,
+        home
+    ));
+    // Ann's own home is hers: her checks stay fast too.
+    assert!(may(
+        &j,
+        Principal::Account(ann_account),
+        Permission::FilesCreate,
+        home
+    ));
+    assert!(!j.state.acts_as(&key(3).public(), &Principal::Group(top)));
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "a DAG of groups with a loop took {took:?}"
+    );
+}
+
+#[test]
+fn a_group_has_at_most_so_many_members() {
+    let mut j = Journal::new();
+    let admin = key(1);
+    let owner = Principal::Account(id(0, 1));
+    let number = j.state.last_number(&admin.public()) + 1;
+    let g = Id {
+        entry: Header::make_of(admin.public(), number),
+        index: 0,
+    };
+    let members: Vec<Principal> = (0..=crate::state::MEMBERS_MAX)
+        .map(|i| {
+            let mut seed = [0; 32];
+            seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            Principal::Key(SecretKey::from_seed(&seed).public())
+        })
+        .collect();
+    assert!(matches!(
+        j.take(
+            &admin,
+            &[Act::Group {
+                group: g,
+                members: members.clone(),
+                owner,
+            }]
+        ),
+        Err(Refusal::BadForm(_))
+    ));
+    group(&mut j, &admin, owner, &members[..crate::state::MEMBERS_MAX]);
+}
