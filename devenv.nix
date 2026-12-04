@@ -80,6 +80,9 @@ in
         "crates/*/LICENSE-*"
         ".envrc"
         ".python-version"
+        # Vendored forks keep the text of their upstream docs as it is.
+        # Their Rust code is formatted with their own rustfmt.toml.
+        "vendor/*/*.md"
       ];
       programs = {
         rustfmt = {

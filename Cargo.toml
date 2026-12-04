@@ -2,10 +2,11 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*"]
+members = ["crates/*", "apps/*", "vendor/*"]
 # What `cargo build` and `budget` build. It is a list, not "crates/*", so a
 # new crate is not in the budget until a pull request adds it here on purpose.
-# Not fileos-wire: it has no users yet. `check` still checks every crate.
+# Not the vendored forks in vendor/: a fileOS crate that uses one brings
+# it in. Not fileos-wire: it has no users yet. `check` still checks every crate.
 # Not fileos-content and fileos-tree: they are new and not used by the node
 # yet (fileos-dir builds fileos-content as a dependency). They come in with
 # the switch to the authority.
@@ -45,6 +46,9 @@ fileos-net = { path = "crates/fileos-net", version = "0.1.0" }
 fileos-gateway = { path = "crates/fileos-gateway", version = "0.1.0" }
 fileos-node = { path = "crates/fileos-node", version = "0.1.0" }
 fileos-app = { path = "apps/fileos-app", version = "0.1.0" }
+# Vendored forks that we own (see vendor/<name>/FORK.md). Each keeps its own
+# license.
+dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }
 
 # The Wasm app SDK uses WIT. Native code uses Wasmtime on the host side.
 wit-bindgen = { version = "0.63.0", default-features = false, features = [
@@ -189,6 +193,19 @@ rustls = { version = "0.23.46", default-features = false, features = [
 ] }
 webpki-roots = { version = "1.0.12", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
+
+# SCTP for WebRTC data channels: our dcsctp fork (vendor/dcsctp) and what it
+# uses. fastrand, log and thiserror 2 are already built for other crates.
+fastrand = { version = "2.5.0", default-features = false, features = ["std"] }
+log = { version = "0.4.35", default-features = false }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+# Only for fuzzing the fork (its fuzz-internals feature) and its tests.
+arbitrary = { version = "1.5.0", default-features = false, features = [
+  "derive",
+] }
+itertools = { version = "0.14.0", default-features = false, features = [
+  "use_std",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

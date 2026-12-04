@@ -117,6 +117,8 @@ apps/               guest crates, built for wasm32-wasip2 by `apps`
   chat              the chat app
 wit/
   fileos.wit        the interfaces between the core and components (MIT OR Apache-2.0)
+vendor/             forks of outside crates that we own, each with its own license
+  dcsctp            SCTP for WebRTC data channels (Apache-2.0)
 ```
 
 `fileos-tree` is the data layer of the planned design (see the docs page "Self-hosting: the authority, access and accounts"). It is not in `default-members`, so `cargo build` and `budget` do not build it until the node uses it; `check` builds and tests it. Parts that are not built yet panic with "not built yet" and the name of the work package, so no test passes on an empty answer.
@@ -126,6 +128,8 @@ Crates marked _portable_ have `portable = true` under `[package.metadata.fileos]
 The documentation site is in `docs/`. It is built with [Astro Starlight](https://starlight.astro.build) (full-text search, translations). English pages are in `docs/src/content/docs/en-us/`, and Simplified Chinese pages are in `docs/src/content/docs/zh-cn/`, with the same file names. The pages are in three manuals. Each manual is a topic in the switcher at the top of the sidebar: `user/` for people who use fileOS, `admin/` for people who run a node, and `dev/` for developers. Put a new page in both languages, and add it to the `topics` list in `docs/astro.config.mjs`. Write it for the reader of its manual.
 
 The site uses <https://docs.fileos.app/> for canonical URLs, `hreflang` links and the sitemap. Set `DOCS_SITE_URL` when you build for another address. The page at `/` only sends you to a language; it is not indexed and is not in the sitemap.
+
+A fork that we own goes in `vendor/<name>/`, as source and not as a git dependency (`deny.toml` does not let git sources in). It is a member of the workspace, but not a default member, so it is built only when a fileOS crate uses it. It keeps its license files and notices. Its `FORK.md` says which upstream version or commit it comes from and lists every change we made. We do not send our changes upstream.
 
 Dependencies only go down. `fileos-core` depends on no other fileOS crate. Apps depend only on `fileos-app`. `fileos` stays thin, so that it rebuilds in seconds.
 
@@ -162,6 +166,7 @@ fileOS is under [AGPL-3.0-only](LICENSE), with the [fileOS Plugin Exception](PLU
 
 - **AGPL-3.0-only**, for everything except `apps/fileos-app` and `wit/`
 - **MIT OR Apache-2.0**, for `apps/fileos-app` and `wit/`, so that apps can use any license
+- **The license of the fork**, for a fork in `vendor/<name>/` (for example Apache-2.0 for `vendor/dcsctp`)
 
 You keep the copyright to your work. There is no Contributor License Agreement. So no one, not even the maintainers, is able to put fileOS under a different license by themselves.
 
@@ -170,6 +175,8 @@ Put an SPDX header at the start of every source file:
 ```rust
 // SPDX-License-Identifier: AGPL-3.0-only
 ```
+
+Files that come from upstream in `vendor/` keep their own headers; do not change them to AGPL. A new file there gets an SPDX header with the license of that fork.
 
 Dependencies have to use licenses that work with AGPL-3.0-only. The list of allowed licenses is in [`deny.toml`](deny.toml). GPL-2.0-only does not work with it.
 

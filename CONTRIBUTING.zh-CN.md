@@ -114,6 +114,8 @@ apps/               应用 crate，由 `apps` 编译成 wasm32-wasip2
   chat              聊天 App
 wit/
   fileos.wit        内核与组件之间的接口（MIT OR Apache-2.0）
+vendor/             我们自己维护的外部 crate 分支，各自使用自己的许可证
+  dcsctp            WebRTC 数据通道使用的 SCTP（Apache-2.0）
 ```
 
 `fileos-tree` 是计划中新设计的数据层（见文档页面“自托管：权威、访问与账号”）。它不在 `default-members` 中，所以在节点使用它之前，`cargo build` 和 `budget` 不会构建它；`check` 会构建并测试它。尚未实现的部分会以“not built yet”和工作包的名字 panic，因此没有测试会因为空结果而误通过。
@@ -123,6 +125,8 @@ wit/
 文档站点位于 `docs/`，使用 [Astro Starlight](https://starlight.astro.build) 构建，支持全文搜索和多语言。英文页面在 `docs/src/content/docs/en-us/`，简体中文页面在 `docs/src/content/docs/zh-cn/`，文件名一一对应。页面分为三本手册，每本是侧栏顶部切换器中的一个主题：`user/` 写给使用 fileOS 的人，`admin/` 写给运行节点的人，`dev/` 写给开发者。新页面要用两种语言编写，加入 `docs/astro.config.mjs` 的 `topics` 列表，并为该手册的读者而写。
 
 站点使用 <https://docs.fileos.app/> 生成规范网址、`hreflang` 链接和站点地图。如果要为其他地址构建站点，请设置 `DOCS_SITE_URL`。根路径 `/` 仅用于语言跳转，不参与搜索索引，也不列入站点地图。
+
+我们自己维护的分支放在 `vendor/<name>/`，以源代码形式放入，而不是 git 依赖（`deny.toml` 不允许 git 来源）。它是工作区成员，但不是默认成员，所以只有当某个 fileOS crate 用到它时才会被编译。它保留自己的许可证文件和声明。它的 `FORK.md` 写明来自上游的哪个版本或提交，并列出我们做的每一处改动。我们不把这些改动提交给上游。
 
 依赖只能向下。`fileos-core` 不依赖任何其他 fileOS crate。App 只依赖 `fileos-app`。`fileos` 保持精简，以便几秒内重新编译。
 
@@ -159,6 +163,7 @@ fileOS 采用 [AGPL-3.0-only](LICENSE) 授权，并为只使用插件接口的 A
 
 - **AGPL-3.0-only**：除 `apps/fileos-app` 和 `wit/` 以外的所有内容
 - **MIT OR Apache-2.0**：`apps/fileos-app` 和 `wit/`，以便 App 可以使用任何许可证
+- **该分支的许可证**：`vendor/<name>/` 中的分支（例如 `vendor/dcsctp` 使用 Apache-2.0）
 
 你的作品版权仍归你所有。项目不使用贡献者许可协议（CLA），因此任何人（包括维护者）都无法单方面更改 fileOS 的许可证。
 
@@ -167,6 +172,8 @@ fileOS 采用 [AGPL-3.0-only](LICENSE) 授权，并为只使用插件接口的 A
 ```rust
 // SPDX-License-Identifier: AGPL-3.0-only
 ```
+
+`vendor/` 中来自上游的文件保留原有的文件头，不要改成 AGPL。在那里新建的文件，SPDX 文件头使用该分支的许可证。
 
 依赖必须使用与 AGPL-3.0-only 兼容的许可证，白名单见 [`deny.toml`](deny.toml)。GPL-2.0-only 不兼容。
 
