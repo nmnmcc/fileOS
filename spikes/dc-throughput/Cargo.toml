@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Spike S2: how fast a str0m data channel is, next to rustls on TCP.
+# This crate is not part of the fileOS workspace and is never merged.
+
+[package]
+name = "dc-throughput"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+# The default is our own provider in src/provider.rs: dimpl with RustCrypto
+# only, the DTLS back end in the plan.
+# `str0m-rust-crypto` is str0m's own provider. It pulls aws-lc-rs in and uses
+# it for AES-GCM, so it is a second point to compare with.
+str0m-rust-crypto = ["str0m/rust-crypto"]
+# aws-lc-rs, only to compare the cost of the crypto. Not a fileOS candidate.
+aws-lc = ["str0m/aws-lc-rs"]
+
+[dependencies]
+str0m = { version = "0.26.0", default-features = false }
+dimpl = { version = "0.9.0", default-features = false, features = [
+  "rust-crypto",
+] }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+aes = { version = "0.9", default-features = false }
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+  "std",
+] }
+rcgen = { version = "0.14", default-features = false, features = [
+  "crypto",
+  "ring",
+] }
+socket2 = { version = "0.6", default-features = false }
+libc = { version = "0.2", default-features = false }
+log = { version = "0.4", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[profile.release]
+debug = 1
+
+# Its own workspace: cargo does not see it as part of the fileOS one.
+[workspace]

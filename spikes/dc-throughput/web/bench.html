@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<meta charset="utf-8" />
+<title>fileOS spike S2: data channel download</title>
+<pre id="out">starting</pre>
+<script>
+  // The browser makes the offer and the channels, like fileos.app would.
+  // The node writes `total` bytes over them; we count and post the numbers.
+  const q = new URLSearchParams(location.search);
+  const total = Number(q.get("total") || 256 * 1024 * 1024);
+  const n = Number(q.get("channels") || 1);
+  const maxSecs = Number(q.get("max-secs") || 60);
+  const out = document.getElementById("out");
+  const log = (m) => {
+    out.textContent += "\n" + m;
+    fetch("/log", { method: "POST", body: m });
+  };
+  let got = 0,
+    open = 0,
+    t0 = 0,
+    done = false,
+    tStart = performance.now(),
+    connectMs = null;
+  async function finish(why) {
+    if (done) return;
+    done = true;
+    const secs = (performance.now() - t0) / 1000;
+    const r = {
+      side: "browser",
+      why,
+      bytes: got,
+      secs,
+      mb_s: got / 1e6 / secs,
+      complete: got >= total,
+      channels: n,
+      connect_ms: connectMs,
+      ua: navigator.userAgent,
+    };
+    log(JSON.stringify(r));
+    await fetch("/result", { method: "POST", body: JSON.stringify(r) });
+  }
+  async function main() {
+    const pc = new RTCPeerConnection();
+    pc.onconnectionstatechange = () => {
+      log("state " + pc.connectionState);
+      if (pc.connectionState === "connected")
+        connectMs = performance.now() - tStart;
+      if (pc.connectionState === "failed") finish("failed");
+    };
+    for (let i = 0; i < n; i++) {
+      const ch = pc.createDataChannel("c" + i);
+      ch.binaryType = "arraybuffer";
+      ch.onopen = () => {
+        if (++open === n) {
+          t0 = performance.now();
+          setTimeout(() => finish("time"), maxSecs * 1000);
+        }
+      };
+      ch.onmessage = (e) => {
+        got += e.data.byteLength;
+        if (got >= total) finish("total");
+      };
+    }
+    await pc.setLocalDescription(await pc.createOffer());
+    const r = await fetch("/offer", {
+      method: "POST",
+      body: pc.localDescription.sdp,
+    });
+    await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });
+    log("answer set");
+  }
+  main().catch((e) => log("error " + e));
+</script>
