@@ -109,7 +109,7 @@ fileOS 的所有功能，包括外部服务的完整网页界面，都在 fileos
 | 写死的绝对地址   | 后端：外部服务把它在 fileOS 中的地址配置为自己的公开地址（Immich、Jellyfin 等都有这个设置）；权威像 Caddy 那样设置 `Host` 和 `X-Forwarded-*`                             |
 | 页面的请求和跳转 | 前端：Service Worker 截下 fetch、XHR、图片、视频、`EventSource` 和跳转，经 WebRTC 数据通道送到权威                                                                       |
 | Cookie           | 后端：Service Worker 生成的回应不能设置 Cookie，所以权威为每个浏览器会话保存外部服务的 Cookie。页面脚本要读的 Cookie，由 Service Worker 用 Cookie Store API 放到浏览器中 |
-| WebSocket        | 前端，作为每个外部服务可选的开关：见下面的“WebSocket 小脚本”                                                                                                             |
+| WebSocket        | 两端，作为每个外部服务可选的开关：后端加入脚本，前端传送帧；见下面的“WebSocket 小脚本”                                                                                   |
 
 - **每个服务的 origin 自己持有连接。** 服务 origin 的顶层页面是 fileOS 自己的一个小页面，服务的网页在它里面一个同 origin 的 iframe 中，一字不改。这个小页面持有 WebRTC 连接（RTCPeerConnection 不能在 Service Worker 或 Worker 中使用），Service Worker 经 `MessagePort` 使用它。不能反过来把服务嵌进 fileos.app：验证中 Home Assistant 和 Vaultwarden 拒绝被别的站点嵌入，Safari 还挡掉这种 iframe 里的 Cookie。也不能把 fileos.app 藏进服务的页面：那样它的存储是分区的，拿不到 fileos.app 的密钥。
 - **登录：** 服务 origin 第一次打开时跳到 fileos.app，用 passkey 登录，再带着授权跳回来（OAuth，PKCE 加 DPoP）。服务 origin 得到自己的设备密钥，存在自己的存储里，用它在连接上证明自己。

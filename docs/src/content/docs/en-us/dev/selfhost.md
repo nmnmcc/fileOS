@@ -197,7 +197,7 @@ So every problem is solved at one end, with the pages as they are:
 | Fixed full addresses      | The back: the outside service has its fileOS address set as its public address (Immich, Jellyfin and others have this setting); the authority sets `Host` and `X-Forwarded-*`, as Caddy does                                                             |
 | Requests and page changes | The front: the Service Worker takes fetch, XHR, pictures, video, `EventSource` and page changes, and sends them over a WebRTC data channel to the authority                                                                                              |
 | Cookies                   | The back: an answer made by a Service Worker cannot set cookies, so the authority keeps the cookies of outside services for every browser session. Cookies that page scripts read are put in the browser by the Service Worker with the Cookie Store API |
-| WebSocket                 | The front, as a switch for each outside service: see "The WebSocket script" below                                                                                                                                                                        |
+| WebSocket                 | Both ends, as a switch for each outside service: the back puts the script in, the front carries the frames; see "The WebSocket script" below                                                                                                             |
 
 - **The origin of each service keeps its own line.** The top page of a
   service origin is a small page of fileOS, and the service's web page is
