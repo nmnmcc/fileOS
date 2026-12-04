@@ -1,0 +1,2 @@
+{"variant": "today", "jobs": 4, "builds": [{"build": "clean", "wall": 100.93, "cpu": 380.6, "load_before": 11.0, "waited": 30}, {"build": "leaf", "wall": 1.24, "cpu": 1.6, "load_before": 6.9, "waited": 0}, {"build": "core", "wall": 5.45, "cpu": 5.4, "load_before": 6.5, "waited": 0}]}
+{"variant": "nolibp2p", "jobs": 4, "builds": [{"build": "clean", "wall": 87.36, "cpu": 339.7, "load_before": 10.0, "waited": 30}, {"build": "leaf", "wall": 1.1, "cpu": 1.4, "load_before": 7.1, "waited": 0}, {"build": "core", "wall": 5.51, "cpu": 4.9, "load_before": 6.7, "waited": 0}]}

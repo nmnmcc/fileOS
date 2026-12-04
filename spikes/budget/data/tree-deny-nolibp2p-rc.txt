@@ -1,0 +1,44 @@
+### nolibp2p-rc
+lock packages: 343
+packages in the native default build (normal+build, host): 294
+tree -i aws-lc-rs: error: package ID specification `aws-lc-rs` did not match any packages
+tree -i aws-lc-sys: error: package ID specification `aws-lc-sys` did not match any packages
+tree -i openssl-sys: error: package ID specification `openssl-sys` did not match any packages
+tree -i rcgen: error: package ID specification `rcgen` did not match any packages
+tree -i cmake:     Blocking waiting for file lock on package cache
+tree -i libp2p: error: package ID specification `libp2p` did not match any packages
+duplicates (cargo tree -d --depth 0, normal+build, host):
+anyhow v1.0.105
+bitflags v2.13.2
+block-buffer v0.10.4
+block-buffer v0.12.1
+cpufeatures v0.2.17
+cpufeatures v0.3.1
+cranelift-bitset v0.138.0
+crypto-common v0.1.7
+crypto-common v0.2.2
+digest v0.10.7
+digest v0.11.3
+getrandom v0.2.17
+getrandom v0.3.4
+getrandom v0.4.3
+hashbrown v0.16.1
+hashbrown v0.17.2
+indexmap v2.14.2
+pulley-interpreter v51.0.0
+rand v0.10.4
+rand v0.9.5
+rand_core v0.10.1
+rand_core v0.9.5
+semver v1.0.28
+serde v1.0.229
+serde_json v1.0.154
+sha2 v0.10.9
+sha2 v0.11.3
+syn v2.0.119
+syn v3.0.10
+wasm-encoder v0.263.0
+wasmparser v0.263.0
+wasmtime-internal-core v51.0.0
+deny bans/licenses/sources:
+bans FAILED, licenses ok, sources ok
