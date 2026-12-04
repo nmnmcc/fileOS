@@ -187,14 +187,9 @@ fn journal() -> Chain {
         },
         invite.clone(),
     );
-    c.system(
-        AccountAct::AddDevice {
-            account: ann,
-            key: phone.public(),
-            label: "phone".into(),
-        },
-        invite,
-    );
+    // With its proof, so the snapshot carries a signature in it too.
+    let add_phone = AccountAct::add_device(c.tree(), ann, &phone, "phone");
+    c.system(add_phone, invite);
     c.system_act(SystemAct::ReplicaAdded {
         key: key(50).public(),
         trusted: true,
