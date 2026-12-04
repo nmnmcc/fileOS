@@ -1,0 +1,26 @@
+--- a/src/sctp/snap.rs	2026-12-04 07:24:04.453246000 +0800
++++ b/src/sctp/snap.rs	2026-12-04 07:24:04.478566507 +0800
+@@ -22,13 +22,16 @@
+     // SCTP delivers whole messages, so reassembly needs room for one message.
+     // Retain the default 1 MiB receive budget unless the message limit is larger.
+     let max_receive_buffer_size = max_receive_message_size.max(1024 * 1024);
+-    Arc::new(
+-        TransportConfig::default()
+-            .with_max_init_retransmits(None)
+-            .with_max_data_retransmits(None)
+-            .with_max_receive_buffer_size(max_receive_buffer_size)
+-            .with_max_receive_message_size(max_receive_message_size),
+-    )
++    let mut t = TransportConfig::default()
++        .with_max_init_retransmits(None)
++        .with_max_data_retransmits(None)
++        .with_max_receive_buffer_size(max_receive_buffer_size)
++        .with_max_receive_message_size(max_receive_message_size);
++    // Spike S2 only: try a lower SCTP RTO.min than the 1 s of RFC 4960.
++    if let Ok(v) = std::env::var("S2_SCTP_RTO_MIN_MS") {
++        t = t.with_rto_min_ms(v.parse().expect("ms"));
++    }
++    Arc::new(t)
+ }
+ 
+ /// Out-of-band SCTP INIT data for SNAP negotiation.
