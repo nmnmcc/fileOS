@@ -40,6 +40,9 @@ for part in "$@"; do
     done
     run --kind dc --total 1GiB --buf 4MiB --max-msg 4MiB
     run --kind tls --total 1GiB
+    # TCP with segments of an Ethernet-sized packet. macOS lo0 has an MTU
+    # of 16384, so with no limit TCP moves 16 KB segments there.
+    run --kind tls --total 1GiB --mss 1448
     ;;
   chan)
     for ch in 1 4; do

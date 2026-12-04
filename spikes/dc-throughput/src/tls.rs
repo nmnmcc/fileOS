@@ -5,6 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -36,12 +37,22 @@ pub fn send(a: &Args) {
         .with_single_cert(vec![cert.clone()], key)
         .unwrap();
     let l = TcpListener::bind(a.addr("bind")).unwrap();
+    let mss = a.get("mss").map(|v| v.parse::<i32>().unwrap());
+    if let Some(m) = mss {
+        // On the listener, so the SYN-ACK already has it. Linux takes it
+        // there; macOS says EINVAL, so there it is set after accept only.
+        let _ = set_mss(l.as_raw_fd(), m);
+    }
     emit(
         "CERT",
         json!({ "der": hex(&cert), "addr": l.local_addr().unwrap().to_string() }),
     );
     let (tcp, _) = l.accept().unwrap();
     tcp.set_nodelay(true).unwrap();
+    if let Some(m) = mss {
+        set_mss(tcp.as_raw_fd(), m).unwrap();
+    }
+    let mss_now = get_mss(tcp.as_raw_fd());
     let mut s = StreamOwned::new(ServerConnection::new(Arc::new(cfg)).unwrap(), tcp);
     let buf = vec![0x5au8; a.size("msg", 64 << 10)];
     let mut written = 0;
@@ -61,7 +72,10 @@ pub fn send(a: &Args) {
     let _ = s.flush();
     emit(
         "RESULT",
-        json!({"side": "send", "written": written, "secs": secs, "cpu_s": cpu, "cpu_pct": 100.0 * cpu / secs}),
+        json!({
+            "side": "send", "written": written, "secs": secs, "cpu_s": cpu,
+            "cpu_pct": 100.0 * cpu / secs, "mss": mss_now,
+        }),
     );
 }
 
@@ -78,6 +92,9 @@ pub fn recv(a: &Args) {
         .with_no_client_auth();
     let t0 = Instant::now();
     let tcp = TcpStream::connect(a.addr("connect")).unwrap();
+    if let Some(m) = a.get("mss") {
+        set_mss(tcp.as_raw_fd(), m.parse().unwrap()).unwrap();
+    }
     let conn =
         ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost").unwrap()).unwrap();
     let mut s = StreamOwned::new(conn, tcp);
@@ -110,6 +127,42 @@ pub fn recv(a: &Args) {
             "cpu_pct": 100.0 * cpu / secs, "connect_ms": connect_ms, "complete": got >= total,
         }),
     );
+}
+
+/// TCP_MAXSEG: the most data in one TCP segment. macOS `lo0` has an MTU
+/// of 16384, so with no limit TCP sends 16 KB segments while the data
+/// channel sends datagrams of about 1.2 KB. `--mss 1448` makes TCP send
+/// segments of an Ethernet-sized packet, as on a real network.
+fn set_mss(fd: RawFd, mss: i32) -> std::io::Result<()> {
+    let r = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_MAXSEG,
+            (&mss as *const i32).cast(),
+            size_of::<i32>() as libc::socklen_t,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn get_mss(fd: RawFd) -> i32 {
+    let mut v = 0i32;
+    let mut len = size_of::<i32>() as libc::socklen_t;
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_MAXSEG,
+            (&mut v as *mut i32).cast(),
+            &mut len,
+        )
+    };
+    if r == 0 { v } else { -1 }
 }
 
 fn hex(b: &[u8]) -> String {

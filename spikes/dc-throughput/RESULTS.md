@@ -7,11 +7,14 @@ merged. Its draft pull request is the record of what was measured.
 
 - **No loss and no reordering:** str0m and sctp-proto get close to
   window ÷ round trip. On Linux with a 4 MiB window at 30 ms that is 107 MB/s.
-- **CPU:** a data channel costs about **10 times** the CPU of rustls on TCP on
-  Linux (4.6–5.0 s against 0.4–0.6 s of CPU for each GB, on each side). On
-  macOS it costs about **30 times** (12–14 s against 0.4 s). The cost is the
-  work for each 1.2 KB datagram (a system call, DTLS and SCTP), **not the
-  crypto**: RustCrypto, aws-lc-rs and str0m's own provider all cost the same.
+- **CPU:** a data channel costs about **7 to 10 times** the CPU of rustls on
+  TCP when TCP sends packets of the same size (MSS 1448), on Linux and on
+  macOS (section 1). The cost is the work for each 1.2 KB datagram (a system
+  call, DTLS and SCTP), **not the crypto**: RustCrypto, aws-lc-rs and str0m's
+  own provider all cost the same.
+- **The absolute CPU numbers are too high.** The Mac had other work on it,
+  and the same run gave anything from 6 to 14 s of CPU for each GB. Use the
+  ratios, not the s/GB, and get numbers for a NAS from the owner check.
 - **Loss and reordering:** sctp-proto uses RFC 4960 Reno with a 1 s RTO.min,
   no pacing and no way to accept packets out of order. With 1 % loss it gets
   2 to 16 times less than Linux TCP on the same path: 0.4 MB/s at 30 ms and
@@ -26,7 +29,8 @@ merged. Its draft pull request is the record of what was measured.
   `Rtc` is dead. It is the same every time in the simulation (command below).
 - **Browsers:** headless Chrome downloads 256 MiB from a node at 21–46 MB/s
   on the Mac. Headless Firefox gets 11–24 MB/s. Browser CPU is high: about
-  35 s for each GB in Chrome and about 60 s for each GB in Firefox.
+  35 s for each GB in Chrome and about 60 s for each GB in Firefox (on the
+  busy Mac, so too high; see "Machines").
 
 **Recommendation:** use data channels for requests, small files and the
 browser. Do not move big content (video sync between nodes) over the same
@@ -58,40 +62,82 @@ ring 0.17.14. Rust 1.100 on macOS and Rust 1.97.1 on Linux.
 
 Machines:
 
-- **macOS:** Apple M5 Pro, 15 cores, 48 GiB, macOS 27.2.1. **The Mac was
-  busy with other work** the whole time (load average 25 to 100 from other
-  builds). So MB/s on macOS is low and changes a lot from run to run. CPU
-  s/GB changes much less, so use that number.
+- **macOS:** Apple M5 Pro, 15 cores (5 performance, 10 efficiency), 48 GiB,
+  macOS 27.2.1. **The Mac was busy with other work** the whole time (load
+  average 25 to 100 from other builds in the first runs, 11 to 18 in the
+  reruns of section 1). `lo0` has an MTU of 16384; it was not changed (that
+  needs root). See section 1 for what this does to TCP.
 - **Linux:** a container (Ubuntu 24.04) in the OrbStack VM on the same Mac,
   kernel 7.2.12. It has its own network namespace. `lo` has an MTU of 1500 and
   no segment offloads (TSO, GSO, GRO off), so TCP sends real-sized packets
   and netem drops single packets. TCP is CUBIC (the kernel has no BBR).
-  `tcp_wmem` max is 4 MiB. The VM uses the same busy CPUs.
+  `tcp_wmem` max is 4 MiB. The VM uses the same busy CPUs; its own load
+  average (0 to 2 in `load1`) does not show the load of the Mac.
+
+**What the busy Mac does to the numbers.** MB/s on macOS is low and changes
+a lot from run to run. CPU s/GB is **also too high**, not only MB/s: with
+other work on the machine, a thread gets a slower clock and likely an
+efficiency core, so one CPU second does less work. On this Mac the same
+data channel run (1 GiB, buffer 1 MiB) gave 12.5–14.1 s/GB at load 25 to 76,
+7.6–12.1 s/GB at load 11 to 18 (the reruns of section 1 and the
+simulation pairs), and a review rerun at load about 8 gave
+5.9–6.7 s/GB. The load average does not predict it well. Linux in the VM
+went from 4.6–5.0 to 2.7–2.9 s/GB (and 2.2–2.3 in the review rerun). So
+**every absolute CPU number in this report is an upper bound**, maybe 2
+times too high. Ratios between runs made at the same time (data channel
+against TCP, one crypto against another) hold much better. A NAS must be
+measured on the NAS (see the owner checks).
 
 ## Results
 
 ### 1. Node to node on one machine (bench `node_to_node_1gib_lan`)
 
 No relay, no delay, no loss. 1 GiB, or 20 s at most. Median of 3 runs.
+These are the reruns (`results/macos-lan-rerun.jsonl`,
+`results/linux-lan-rerun.jsonl`, Mac load 11 to 18). The Mac was still not
+quiet, so the CPU numbers are still upper bounds (see "Machines"); look at
+the ratios.
 
 | Where | Setup                  | MB/s (median, best) | recv CPU s/GB | send CPU s/GB |
 | ----- | ---------------------- | ------------------- | ------------- | ------------- |
-| Linux | dc, buffer 128 KiB     | 118, 124            | 4.75          | 4.08          |
-| Linux | dc, buffer 1 MiB       | 180, 187            | 4.97          | 4.60          |
-| Linux | dc, 4 MiB / rwnd 4 MiB | 188, 192            | 4.63          | 4.17          |
-| Linux | rustls TCP             | 1657, 1756          | 0.56          | 0.40          |
-| macOS | dc, buffer 128 KiB     | 18, 33              | 13.16         | 14.42         |
-| macOS | dc, buffer 1 MiB       | 60, 67              | 12.53         | 14.06         |
-| macOS | dc, 4 MiB / rwnd 4 MiB | 17, 17              | 12.61         | 14.09         |
-| macOS | rustls TCP             | 729, 783            | 0.40          | 0.41          |
+| Linux | dc, buffer 128 KiB     | 168, 171            | 3.30          | 2.94          |
+| Linux | dc, buffer 1 MiB       | 308, 321            | 2.90          | 2.69          |
+| Linux | dc, 4 MiB / rwnd 4 MiB | 212, 238            | 4.22          | 3.78          |
+| Linux | rustls TCP             | 2426, 2501          | 0.39          | 0.31          |
+| Linux | rustls TCP, MSS 1448   | 2476, 2492          | 0.40          | 0.31          |
+| macOS | dc, buffer 128 KiB     | 114, 127            | 7.70          | 8.33          |
+| macOS | dc, buffer 1 MiB       | 98, 118             | 9.00          | 9.78          |
+| macOS | dc, 4 MiB / rwnd 4 MiB | 83, 84              | 10.55         | 11.45         |
+| macOS | rustls TCP (16 KB)     | 2462, 2494          | 0.36          | 0.38          |
+| macOS | rustls TCP, MSS 1448   | 659, 661            | 0.99          | 1.39          |
+
+**TCP on macOS `lo0` is not like for like without an MSS.** `lo0` has an
+MTU of 16384, so TCP with no limit sends segments of about 16 KB, while the
+data channel sends datagrams of about 1.2 KB. The cost is for each packet,
+so this favors TCP. The rows with "MSS 1448" set TCP_MAXSEG on both sockets
+(the sender reads it back with `getsockopt`: 1448), so TCP sends
+Ethernet-sized segments. On Linux `lo` already has an MTU of 1500, so the
+MSS changes nothing there. Like for like, a data channel with a 1 MiB buffer
+costs about 7 to 9 times the CPU of TCP on both systems (macOS 1 MiB: 9.00
+against 0.99 and 9.78 against 1.39; Linux: 2.90 against 0.39 and 2.69
+against 0.31). Against TCP with 16 KB segments on macOS it is about 25
+times, but that number does not carry over to a real network. TCP still
+makes one system call for each 64 KiB write, not one for each packet; that
+part of its lead is real.
+
+The first runs (`results/macos-lan.jsonl`, `results/linux-lan.jsonl`, Mac
+load 25 to 76, no MSS row) gave 12.5–14.4 s/GB on macOS and 4.1–5.0 s/GB on
+Linux for the data channel, and 0.40–0.56 s/GB for TCP: 1.3 to 1.7 times
+the CPU of the reruns, for the same work.
 
 On one machine, a data channel is CPU bound: one core for each side. The
-simulation (no system calls) used about 2.5–3 s/GB for each side. So on
-macOS most of the 12–14 s is the IO: one `sendto` or `recvfrom` for each
-datagram of about 1.2 KB. A profile of the sender showed `sendto` and
-`recvfrom` at the top, then SCTP CRC32 and malloc; AES was small. On Linux
-`sendmmsg` and UDP GSO could cut this; str0m is sans-IO, so that is in our IO
-code, not in str0m.
+simulation (no system calls) used 2.0–2.3 s/GB for each side, and the real
+data channel run right after it used 10.5–12.1 s/GB (three pairs,
+`results/macos-sim-vs-dc.jsonl`, load 11 to 12). So on macOS about 4/5 of
+the CPU is the IO: one `sendto` or `recvfrom` for each datagram of about
+1.2 KB. A profile of the sender showed `sendto` and `recvfrom` at the top,
+then SCTP CRC32 and malloc; AES was small. On Linux `sendmmsg` and UDP GSO
+could cut this; str0m is sans-IO, so that is in our IO code, not in str0m.
 
 ### 2. Round trip and loss, and rustls TCP on the same path (bench `node_to_node_rtt_100ms_loss_1pct`)
 
@@ -243,11 +289,17 @@ to start.
   address of the browser into one learned address; Firefox checks from many
   addresses. The cause is likely our relay, but it is not proven. This is a
   hole in this spike, not a finding about Firefox.
-- The node needs 15–19 s of CPU for each GB it sends to a browser (macOS).
+- The node used 15–19 s of CPU for each GB it sent to a browser (macOS,
+  load 25 to 40). Like every CPU number from the busy Mac this is too high
+  (see "Machines"). In the same hours a node sending to another node used
+  14 s/GB (the first runs of section 1), so a browser costs the node about
+  the same as a node does.
 
 ### 7. Crypto
 
-`results/macos-crypto.jsonl`, macOS, 1 GiB, buffer 1 MiB, 3 runs each:
+`results/macos-crypto.jsonl`, macOS, 1 GiB, buffer 1 MiB, 3 runs each, load
+24 to 34. The absolute numbers are too high (see "Machines"); the point is
+that the three are the same.
 
 | DTLS crypto                               | recv CPU s/GB | send CPU s/GB |
 | ----------------------------------------- | ------------- | ------------- |
@@ -331,8 +383,11 @@ speed. Two things N1 must know:
 ## What was not done, and why
 
 - A NAS-class machine and a laptop as the plan says: only this Mac (and a
-  Linux VM on it) was here. The Mac was also busy, so MB/s on macOS is a
-  low number; use the CPU s/GB.
+  Linux VM on it) was here.
+- A quiet machine: the Mac was busy the whole time. MB/s on macOS is low,
+  and every CPU s/GB is too high (6 to 14 s/GB for the same run). Only the
+  ratios carry over. Absolute numbers for sizing a NAS must come from the
+  owner check below.
 - Safari: it has no headless mode, and a window on the owner's screen was not
   wanted for an automatic run.
 - Firefox through the relay: failed, see section 6.
@@ -342,9 +397,10 @@ speed. Two things N1 must know:
 ## Checks only the owner can do
 
 - **NAS hardware** (for example an Intel Celeron J4125 or N100, or an ARM
-  NAS): run `dc-throughput bench --kind dc --total 1GiB --buf 1MiB` and
-  `--kind tls`, and give MB/s and CPU s/GB. This sets how many MB/s one core
-  of a NAS can move over a data channel.
+  NAS), with nothing else running on it: run
+  `dc-throughput bench --kind dc --total 1GiB --buf 1MiB` and
+  `--kind tls --total 1GiB --mss 1448`, and give MB/s and CPU s/GB. This
+  sets how many MB/s one core of a NAS can move over a data channel.
 - **Phones:** Chrome on Android and Safari on iOS opening the bench page
   (`dc-throughput serve --http <lan-ip>:8080 --bind <lan-ip>:0 --total 256MiB --buf 1MiB`)
   on home Wi-Fi: MB/s, and whether the phone gets hot or the page is killed.

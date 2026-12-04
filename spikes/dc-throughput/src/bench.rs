@@ -99,6 +99,7 @@ pub fn main(a: &Args) {
         });
     }
     let common = pass(a, &["total", "max-secs", "msg"]);
+    let tcp_only = pass(a, &["mss"]);
     let (recv, send, relay_stats) = if kind == "dc" {
         let (p_recv, p_send) = (free_port(&host), free_port(&host));
         let (mut adv_recv, mut adv_send) = (p_recv.clone(), p_send.clone());
@@ -149,6 +150,7 @@ pub fn main(a: &Args) {
     } else {
         let mut args = s(&["tls-send", "--bind", &format!("{host}:0")]);
         args.extend(common.clone());
+        args.extend(tcp_only.clone());
         let mut sd = Proc::start(&args, &pids);
         let cert = sd.read("CERT");
         let mut args = s(&[
@@ -159,6 +161,7 @@ pub fn main(a: &Args) {
             cert["der"].as_str().unwrap(),
         ]);
         args.extend(common);
+        args.extend(tcp_only);
         let mut r = Proc::start(&args, &pids);
         let recv = r.read("RESULT");
         r.close_and_wait();
@@ -181,6 +184,7 @@ pub fn main(a: &Args) {
         "msg",
         "total",
         "max-secs",
+        "mss",
     ] {
         if let Some(v) = a.get(k) {
             params.insert(k.into(), json!(v));

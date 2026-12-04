@@ -3,7 +3,8 @@
 
 Runs with the same settings are put together. MB/s is given as the median
 and the best run (the machine had other work on it). CPU is CPU seconds per
-GB moved, for each side, as a median: it changes less with load than MB/s.
+GB moved, for each side, as a median. Both change with load: on a busy
+machine CPU s/GB is too high too (see RESULTS.md, "Machines").
 """
 
 import json
@@ -22,6 +23,8 @@ def key(p):
             cfg += " x{} ch".format(p["channels"])
     else:
         cfg = "rustls TCP"
+        if p.get("mss"):
+            cfg += " mss {}".format(p["mss"])
     return (via, "{:g}".format(rtt), p.get("loss", "0"), cfg)
 
 
