@@ -302,35 +302,35 @@ Dependencies go down only. Apps depend only on `fileos-app`.
 
 ## What is built
 
-| Part                                                             | Built                                      |
-| ---------------------------------------------------------------- | ------------------------------------------ |
-| Signed logs in a causal graph, with no ordering node             | Yes (`fileos-dir`, tested in `fileos-sim`) |
-| Files with fixed IDs, versions side by side, content in chunks   | Yes                                        |
-| Files and dirs with IDs: moves, links, the trash, one tree       | Yes (`fileos-dir`, tested in `fileos-sim`) |
-| Grants: permissions, on files and dirs, give on, take back, deny | Yes                                        |
-| Strong removal                                                   | Yes                                        |
-| The state made step by step for new entries on top               | Yes (`fileos-dir`, tested in `fileos-sim`) |
-| Groups, owned by keys or by groups                               | Yes                                        |
-| Checkpoints, compaction, snapshots, retention                    | Yes                                        |
-| The node, store, network and gateway                             | Yes                                        |
-| Identities: `did:fileos`, node certificates, an identity space   | Yes                                        |
-| Apps over `wasi:http`, with the photos and chat apps             | Yes                                        |
-| Encryption: keys that follow dirs, HPKE, crypto-shredding        | Yes                                        |
-| People as principals (an identity acts for its devices)          | Yes                                        |
-| Views for apps, private app data, grants given at run time       | Yes                                        |
-| The picker, sharing between apps                                 | Yes                                        |
-| Apps as workers: a new instance for each event                   | Yes                                        |
-| Schedules: a request from the kernel to the app                  | Yes                                        |
-| Watch options: recursive, kinds, filter, include, batch, since   | Yes                                        |
-| Apps that belong to the identity, the same on every node         | Yes                                        |
-| Apps of a node move to the identity when it joins                | Yes                                        |
-| Two mounts at one name: settled the same way on every node       | Yes                                        |
-| Lists of nodes for each event, with fallback and heartbeats      | Yes (`fileos-dir`, tested in `fileos-sim`) |
-| Requests sent on to another node; addresses `<app>.localhost`    | Yes                                        |
-| `wasi:filesystem` for apps (`std::fs` works)                     | Yes                                        |
-| Sign-in for people (OAuth with PKCE and DPoP)                    | Yes                                        |
-| Signed URLs (URI Signing, RFC 9246)                              | Yes                                        |
-| The kernel as an OpenID Provider (ID tokens, Discovery, JWKS)    | Yes (`EdDSA` only)                         |
+| Part                                                                         | Built                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------ |
+| Signed logs in a causal graph, with no ordering node                         | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Files with fixed IDs, versions side by side, content in chunks               | Yes                                        |
+| Files and dirs with IDs: moves, links, the trash, one tree                   | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Grants: permissions, on files and dirs, give on, take back, deny             | Yes                                        |
+| Strong removal                                                               | Yes                                        |
+| The state made step by step for new entries on top                           | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Groups, owned by keys or by groups                                           | Yes                                        |
+| Checkpoints, compaction, snapshots, retention                                | Yes                                        |
+| The node, store, network and gateway                                         | Yes                                        |
+| Identities: `did:fileos`, node certificates, an identity space               | Yes                                        |
+| Apps over `wasi:http`, with the photos and chat apps                         | Yes                                        |
+| Encryption: keys that follow dirs, HPKE, crypto-shredding                    | Yes                                        |
+| People as principals (an identity acts for its devices)                      | Yes                                        |
+| Views for apps, private app data, grants given at run time                   | Yes                                        |
+| The picker, sharing between apps                                             | Yes                                        |
+| Apps as workers: a new instance for each event                               | Yes                                        |
+| Schedules: a request from the kernel to the app                              | Yes                                        |
+| Watch options: recursive, kinds, filter, include, batch, since               | Yes                                        |
+| Apps that belong to the identity, the same on every node                     | Yes                                        |
+| Apps of a node move to the identity when it joins                            | Yes                                        |
+| Two mounts at one name: settled the same way on every node                   | Yes                                        |
+| Changes and schedules on the first online node, with fallback and heartbeats | Yes (`fileos-dir`, tested in `fileos-sim`) |
+| Addresses `<app>.localhost`, on the node that gets the request               | Yes                                        |
+| `wasi:filesystem` for apps (`std::fs` works)                                 | Yes                                        |
+| Sign-in for people (OAuth with PKCE and DPoP)                                | Yes                                        |
+| Signed URLs (URI Signing, RFC 9246)                                          | Yes                                        |
+| The kernel as an OpenID Provider (ID tokens, Discovery, JWKS)                | Yes (`EdDSA` only)                         |
 
 ## Costs and open questions
 

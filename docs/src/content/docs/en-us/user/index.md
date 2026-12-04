@@ -169,21 +169,15 @@ gives it, and `fileos app refuse <id>` says no. When an app offers a file to
 another app (such as a photo to the chat app), answer with the app:
 `fileos app answer <id> chat`. That app gets that one file only.
 
-An app installed on one of your nodes runs on all of them. You can say which
-nodes do its work, for each kind of event: `fetch` (a page or request),
-`change` (a file it watches) and `schedule`. The first node in the list that
-is online does the work; when it does not, the next one does.
+An app installed on one of your nodes runs on all of them. A page or request
+for an app is handled by the node that gets it. When the app does not run on
+that node, the answer is `404`: the request does not go on to another node.
+Changes to the files an app watches, and its schedules, are handled by the
+first of your nodes that is online, in a fixed order. When that node does not
+do the work, the next one does. You do not set this order.
 
-| Command                                         | What it does                                           |
-| ----------------------------------------------- | ------------------------------------------------------ |
-| `fileos app nodes photos fetch <box>`           | Requests for photos go to the box at home              |
-| `fileos app nodes photos change <box> <laptop>` | The box handles changes, and the laptop when it is off |
-| `fileos app nodes photos change`                | Show the list                                          |
-| `fileos app nodes photos change --default`      | Use the default list again                             |
-| `fileos node always-on yes`                     | This node is always on: it comes first by default      |
-
-By default, a request is handled by the node that gets it, and changes and
-schedules by the nodes that are always on first.
+This will change: apps will run on one node that is always on. See
+[Self-hosting: the authority, access and accounts](../dev/selfhost/).
 
 Two apps come with fileOS:
 

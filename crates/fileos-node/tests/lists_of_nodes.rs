@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Lists of nodes for each event: the person says which nodes handle the
-//! events of an app, every node reads the same list from the home space,
-//! a request that comes to a node not in the list goes to a node in it, and
-//! the next node takes over when the first one is offline. Uses the photos
-//! app from `target/apps` (run `apps` first).
+//! The nodes of a person handle the events of an app in a fixed order
+//! (the order of their keys): the first online node handles a change, and
+//! the next one takes over when the first one is offline. A schedule runs
+//! once: the next node sees the done mark of the first one. People do not
+//! set these lists. Uses the photos and chat apps from `target/apps` (run
+//! `apps` first).
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fileos_node::{EventKind, Fetch, NetConfig, Node, Route, WorkAnswer};
+use fileos_node::{NetConfig, Node, Sources};
 
 fn apps() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/apps");
@@ -21,8 +23,8 @@ fn apps() -> PathBuf {
     dir
 }
 
-fn start(dir: &Path) -> Node {
-    let node = Node::open(dir).unwrap();
+fn start_with(dir: &Path, sources: Sources) -> Node {
+    let node = Node::open_with_sources(dir, sources).unwrap();
     node.start_net(NetConfig {
         listen: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
         peers: Vec::new(),
@@ -58,22 +60,17 @@ fn indexed(node: &Node, path: &str) -> bool {
         .contains_key(&format!("sizes{path}"))
 }
 
-fn get(path: &str) -> Fetch {
-    Fetch {
-        app: "photos".into(),
-        method: "GET".into(),
-        path: path.into(),
-        headers: Vec::new(),
-        body: Vec::new(),
-    }
-}
-
 /// Two nodes that are connected.
 async fn two_nodes(dir_a: &Path, dir_b: &Path) -> (Node, Node) {
-    Node::init(dir_a).unwrap();
-    Node::init(dir_b).unwrap();
-    let laptop = start(dir_a);
-    let vps = start(dir_b);
+    two_nodes_with(dir_a, dir_b, Sources::default()).await
+}
+
+/// Two nodes that are connected, with these sources.
+async fn two_nodes_with(dir_a: &Path, dir_b: &Path, sources: Sources) -> (Node, Node) {
+    Node::init_with_sources(dir_a, sources).unwrap();
+    Node::init_with_sources(dir_b, sources).unwrap();
+    let laptop = start_with(dir_a, sources);
+    let vps = start_with(dir_b, sources);
     until("the laptop listens", || {
         !laptop.status().listening.is_empty()
     })
@@ -113,18 +110,15 @@ fn home_entries(node: &Node) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn done_marks_are_no_events_and_lists_have_only_nodes_of_the_person() {
+async fn done_marks_are_no_events() {
     let apps = apps();
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (laptop, vps) = two_nodes(dir_a.path(), dir_b.path()).await;
-    let id = one_person(&laptop, &vps, &apps.join("Chat.app")).await;
+    one_person(&laptop, &vps, &apps.join("Chat.app")).await;
 
-    // The chat app watches its /chat with no filter. Make it the whole home
-    // space, where the done marks are: a done mark must not be a new event.
-    let both = [laptop.key(), vps.key()];
-    laptop
-        .set_event_nodes(&id, EventKind::Change, Some(&both))
-        .unwrap();
+    // Both nodes are in the list for `change`. The chat app watches its
+    // /chat with no filter. Make it the whole home space, where the done
+    // marks are: a done mark must not be a new event.
     laptop
         .app_grant(
             "chat",
@@ -142,169 +136,125 @@ async fn done_marks_are_no_events_and_lists_have_only_nodes_of_the_person() {
     let before = home_entries(&laptop);
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(home_entries(&laptop), before, "no events without end");
-
-    // A node taken away from the identity is no longer in any list.
-    laptop
-        .set_event_nodes(&id, EventKind::Fetch, Some(&[vps.key()]))
-        .unwrap();
-    assert_eq!(laptop.fetch_route(&id), Route::To(vps.key()));
-    laptop.identity_remove_node(vps.key()).unwrap();
-    until("the laptop uses the default list again", || {
-        laptop.fetch_route(&id) == Route::Here
-    })
-    .await;
-    assert_eq!(
-        laptop.event_nodes(&id, EventKind::Change),
-        (vec![laptop.key()], true)
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_apps_never_get_the_same_address() {
-    let apps = apps();
-    let dir = tempfile::tempdir().unwrap();
-    Node::init(dir.path()).unwrap();
-    let node = Node::open(dir.path()).unwrap();
-    assert_eq!(node.install(&apps.join("Photos.app")).unwrap().id, "photos");
-    // Another app whose manifest ID is "Photos" would also be at
-    // photos.localhost.
-    let other = tempfile::tempdir().unwrap();
-    let copy = other.path().join("Other.app");
-    copy_dir(&apps.join("Photos.app"), &copy);
-    let manifest = std::fs::read_to_string(copy.join("manifest.toml")).unwrap();
-    std::fs::write(
-        copy.join("manifest.toml"),
-        manifest.replace("id = \"photos\"", "id = \"Photos\""),
-    )
-    .unwrap();
-    let error = node.install(&copy).unwrap_err();
-    assert!(error.to_string().contains("photos.localhost"), "{error}");
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.is_dir() {
-            copy_dir(&path, &to.join(entry.file_name()));
-        } else {
-            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn events_go_to_the_nodes_in_their_list() {
+async fn changes_go_to_the_first_online_node_and_the_next_takes_over() {
     let apps = apps();
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (laptop, vps) = two_nodes(dir_a.path(), dir_b.path()).await;
-
-    // One person with two nodes, and the photos app on both, with the same
-    // address: photos.localhost.
-    let did = laptop.identity_new().unwrap();
-    assert!(did.starts_with("did:fileos:"));
-    let id = laptop.install(&apps.join("Photos.app")).unwrap().id;
+    let id = one_person(&laptop, &vps, &apps.join("Photos.app")).await;
     assert_eq!(id, "photos");
-    let space = laptop.identity_add_node(vps.key()).unwrap();
-    vps.identity_join(space).unwrap();
-    until("the VPS runs the photos app", || {
-        vps.http_app(&id).is_some()
-    })
-    .await;
-    until("the laptop sees the VPS as a node of the person", || {
-        laptop
-            .identity()
-            .is_some_and(|i| i.nodes.contains(&vps.key()))
-    })
-    .await;
 
-    // By default, a request is handled where it comes.
-    assert_eq!(laptop.fetch_route(&id), Route::Here);
-
-    // Changes to photos go only to the VPS. The setting is in the home
-    // space, so the VPS reads it too.
-    laptop
-        .set_event_nodes(&id, EventKind::Change, Some(&[vps.key()]))
-        .unwrap();
-    until("the VPS has the list", || {
-        vps.event_nodes(&id, EventKind::Change) == (vec![vps.key()], true)
-    })
-    .await;
-    laptop.put("/photos/a.png", &png()).unwrap();
-    until("the VPS indexes the photo", || {
-        indexed(&vps, "/photos/a.png")
-    })
-    .await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !indexed(&laptop, "/photos/a.png"),
-        "the laptop is not in the list"
-    );
-
-    // Requests that come to the laptop go to the VPS, and the answer comes
-    // back: the gallery has the photo that only the VPS indexed.
-    laptop
-        .set_event_nodes(&id, EventKind::Fetch, Some(&[vps.key()]))
-        .unwrap();
-    assert_eq!(laptop.fetch_route(&id), Route::To(vps.key()));
-    until("the VPS has the list for fetch", || {
-        vps.fetch_route(&id) == Route::Here
-    })
-    .await;
-    let answer = laptop.forward(vps.key(), get("/")).await.unwrap();
-    let WorkAnswer::Fetched { status, body, .. } = answer else {
-        panic!("no answer: {answer:?}");
+    // The list for `change` is both nodes in the order of their keys, the
+    // same on both nodes.
+    let (first, second) = if laptop.key() < vps.key() {
+        (&laptop, &vps)
+    } else {
+        (&vps, &laptop)
     };
-    assert_eq!(status, 200);
-    assert!(String::from_utf8_lossy(&body).contains("/photos/a.png"));
-    let here = laptop
-        .http_app(&id)
-        .unwrap()
-        .request("GET", "/", &[], Vec::new())
-        .await
-        .unwrap();
-    assert!(!String::from_utf8_lossy(&here.body).contains("/photos/a.png"));
-
-    // Both nodes are in the list: the VPS first. The VPS handles the change
-    // and writes a done mark; the laptop waits its turn, sees the mark, and
-    // does not handle the change again.
-    laptop
-        .set_event_nodes(&id, EventKind::Change, Some(&[vps.key(), laptop.key()]))
-        .unwrap();
-    until("the VPS has the new list", || {
-        vps.event_nodes(&id, EventKind::Change).0.len() == 2
+    until("the second node writes in the home space", || {
+        second.put("/photos/a.png", &png()).is_ok()
     })
     .await;
-    laptop.put("/photos/b.png", &png()).unwrap();
-    until("the VPS indexes the photo", || {
-        indexed(&vps, "/photos/b.png")
+    until("the first node indexes the photo", || {
+        indexed(first, "/photos/a.png")
     })
     .await;
+    // Only the first online node sends the changes to the watch of the
+    // app; the second node never does while the first one is online. Wait
+    // more than two times the turn of the second node (TAKE_OVER_AFTER,
+    // 5 s), so that this checks more than the wait. (Done marks are for
+    // schedules: see the test of schedules below.)
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert!(
-        !indexed(&laptop, "/photos/b.png"),
-        "the laptop saw the done mark of the VPS"
+        !indexed(second, "/photos/a.png"),
+        "only the first online node handles a change"
     );
 
-    // The VPS goes offline. A request cannot wait: with no node of its
-    // list online, it fails. A change is handled by the next node in the
-    // list.
-    let vps_key = vps.key();
-    drop(vps);
-    until("the laptop sees the VPS go", || {
-        !laptop.status().peers.contains(&vps_key)
+    // The first node goes offline: the second one handles the next change.
+    let (first_key, second) = (first.key(), second.clone());
+    drop((laptop, vps));
+    until("the second node sees the first go", || {
+        !second.status().peers.contains(&first_key)
     })
     .await;
-    assert_eq!(laptop.fetch_route(&id), Route::NoNode);
-    laptop.put("/photos/c.png", &png()).unwrap();
-    until("the laptop takes over", || {
-        indexed(&laptop, "/photos/c.png")
+    second.put("/photos/b.png", &png()).unwrap();
+    until("the second node takes over", || {
+        indexed(&second, "/photos/b.png")
+    })
+    .await;
+}
+
+/// How far [`moved_clock`] is in front of the real time, in milliseconds.
+static AHEAD: AtomicU64 = AtomicU64::new(0);
+
+/// The real time, moved forward by [`AHEAD`]: a test can bring the time
+/// of a schedule near. Only the test that uses it changes it.
+fn moved_clock() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    now + AHEAD.load(Ordering::Relaxed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_runs_once_and_the_next_node_sees_the_done_mark() {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let apps = apps();
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let sources = Sources {
+        clock: moved_clock,
+        ..Sources::default()
+    };
+    let (laptop, vps) = two_nodes_with(dir_a.path(), dir_b.path(), sources).await;
+    let id = one_person(&laptop, &vps, &apps.join("Photos.app")).await;
+    assert_eq!(id, "photos");
+    until("the VPS sees the laptop as a node of the person", || {
+        vps.identity()
+            .is_some_and(|i| i.nodes.contains(&laptop.key()))
+    })
+    .await;
+    let (first, second) = if laptop.key() < vps.key() {
+        (&laptop, &vps)
+    } else {
+        (&vps, &laptop)
+    };
+
+    // The watch of the photos app takes `*.png` and `*.PNG`, not `*.Png`,
+    // but its schedule `reindex` (once a day) indexes every photo. So only
+    // the node that runs the schedule indexes this one.
+    until("the second node writes in the home space", || {
+        second.put("/photos/c.Png", &png()).is_ok()
+    })
+    .await;
+    until("the photo is on the first node", || {
+        first.read("/photos/c.Png").is_ok()
+    })
+    .await;
+    until("the photo is on the second node", || {
+        second.read("/photos/c.Png").is_ok()
     })
     .await;
 
-    // Back to the default: requests are handled where they come.
-    laptop.set_event_nodes(&id, EventKind::Fetch, None).unwrap();
-    assert_eq!(laptop.fetch_route(&id), Route::Here);
-    assert!(!laptop.event_nodes(&id, EventKind::Fetch).1);
+    // Bring the clock of both nodes to 4 s before the next day, when both
+    // nodes see the same event of the schedule.
+    let now = moved_clock();
+    AHEAD.store((2 * DAY - 4_000 - now % DAY) % DAY, Ordering::Relaxed);
+    first.start_schedules();
+    second.start_schedules();
+
+    // The first node runs it at once, and writes a done mark after the
+    // result. While it runs, it sends heartbeats ("done in 2 T"), and the
+    // second node waits until 3 T (TAKE_OVER_AFTER, 5 s) after the last
+    // one. Then it sees the done mark and does not run it again.
+    until("the first node runs the schedule", || {
+        indexed(first, "/photos/c.Png")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(
+        !indexed(second, "/photos/c.Png"),
+        "the second node saw the done mark of the first node"
+    );
 }

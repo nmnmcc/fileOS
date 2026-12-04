@@ -102,3 +102,38 @@ async fn an_app_sees_only_its_view() {
             .all(|n| n != "dog.png")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_apps_never_get_the_same_address() {
+    let apps = apps();
+    let dir = tempfile::tempdir().unwrap();
+    Node::init(dir.path()).unwrap();
+    let node = Node::open(dir.path()).unwrap();
+    assert_eq!(node.install(&apps.join("Photos.app")).unwrap().id, "photos");
+    // Another app whose manifest ID is "Photos" would also be at
+    // photos.localhost.
+    let other = tempfile::tempdir().unwrap();
+    let copy = other.path().join("Other.app");
+    copy_dir(&apps.join("Photos.app"), &copy);
+    let manifest = std::fs::read_to_string(copy.join("manifest.toml")).unwrap();
+    std::fs::write(
+        copy.join("manifest.toml"),
+        manifest.replace("id = \"photos\"", "id = \"Photos\""),
+    )
+    .unwrap();
+    let error = node.install(&copy).unwrap_err();
+    assert!(error.to_string().contains("photos.localhost"), "{error}");
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}

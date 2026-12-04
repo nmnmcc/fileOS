@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Requests for apps, at `<app-id>.localhost`. A request goes to the app on
-//! this node, or to the first online node in the list of nodes for `fetch`
-//! of the app. The gateway checks the sign-in, and takes away the headers
-//! that only the kernel may give an app.
+//! this node; it is never sent on to another node. The gateway checks the
+//! sign-in, and takes away the headers that only the kernel may give an
+//! app.
 
 use fileos_core::Error;
-use fileos_node::{Fetch, Node, Route, WorkAnswer};
+use fileos_node::Node;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -31,35 +31,18 @@ pub fn kernel_only(path: &str) -> bool {
     path.starts_with("/.well-known/fileos/")
 }
 
-/// A request for an app. It goes to the app on this node, or to the first
-/// online node in the list of nodes for `fetch` of the app.
+/// A request for an app. It goes to the app on this node. When the app
+/// does not run here, the answer is `404`: the request is not sent on to
+/// another node.
 pub async fn serve(node: &Node, id: &str, host: &str, req: Request<Incoming>) -> Reply {
-    let route = {
-        let (node, id) = (node.clone(), id.to_string());
-        tokio::task::spawn_blocking(move || node.fetch_route(&id))
-            .await
-            .unwrap_or(Route::Here)
-    };
-    let app = match route {
-        Route::Here => node.http_app(id),
-        Route::To(_) => None,
-        Route::NoNode => {
-            let mut answer = reply(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("no node that handles the app {id:?} is online\n"),
-            );
-            clean_app_headers(answer.headers_mut());
-            return answer;
-        }
-    };
-    if route == Route::Here && app.is_none() {
+    let Some(app) = node.http_app(id) else {
         let mut answer = reply(
             StatusCode::NOT_FOUND,
             format!("no app {id:?} on this node\n"),
         );
         clean_app_headers(answer.headers_mut());
         return answer;
-    }
+    };
     if kernel_only(req.uri().path()) {
         let mut answer = reply(StatusCode::FORBIDDEN, "this path is for the kernel only\n");
         clean_app_headers(answer.headers_mut());
@@ -145,13 +128,6 @@ pub async fn serve(node: &Node, id: &str, host: &str, req: Request<Incoming>) ->
             return answer;
         }
     }
-    let app = match (app, route) {
-        (Some(app), _) => app,
-        (None, Route::To(_)) => {
-            return forward(node, id, Request::from_parts(parts, body)).await;
-        }
-        (None, _) => return reply(StatusCode::NOT_FOUND, "no such app\n"),
-    };
     let mut answer = match app.handle(Request::from_parts(parts, body)).await {
         Ok(answer) => answer.map(|body| body.map_err(|e| Box::new(e) as BodyError).boxed_unsync()),
         Err(e) if e.is_unavailable() => error_reply(&e),
@@ -175,82 +151,3 @@ pub async fn serve(node: &Node, id: &str, host: &str, req: Request<Incoming>) ->
 /// What an answer clears in the browser when the name of an app was used
 /// by another app before.
 const CLEAR_SITE_DATA: &str = "\"cache\", \"cookies\", \"storage\"";
-
-/// The largest body of a request that is sent on to another node.
-const MAX_FORWARD_BODY: usize = 16 << 20;
-
-/// Sends a request for an app to another node of the person, and gives its
-/// answer back. The request was checked here: kernel paths, sign-in and
-/// the headers that only the kernel gives.
-async fn forward(node: &Node, id: &str, req: Request<Incoming>) -> Reply {
-    let (parts, body) = req.into_parts();
-    let Ok(body) = http_body_util::Limited::new(body, MAX_FORWARD_BODY)
-        .collect()
-        .await
-    else {
-        let mut answer = reply(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "the request is too large to send to another node\n",
-        );
-        clean_app_headers(answer.headers_mut());
-        return answer;
-    };
-    let body = body.to_bytes().to_vec();
-    let fetch = Fetch {
-        app: id.to_string(),
-        method: parts.method.to_string(),
-        path: parts
-            .uri
-            .path_and_query()
-            .map_or_else(|| "/".to_string(), |p| p.as_str().to_string()),
-        headers: parts
-            .headers
-            .iter()
-            .filter(|(n, _)| *n != header::HOST)
-            .map(|(n, v)| (n.as_str().to_string(), v.as_bytes().to_vec()))
-            .collect(),
-        body,
-    };
-    let mut answer = match node.fetch_elsewhere(fetch).await {
-        Ok(WorkAnswer::Fetched {
-            status,
-            headers,
-            body,
-        }) => {
-            let mut answer = reply(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                body,
-            );
-            for (name, value) in headers {
-                if let (Ok(name), Ok(value)) = (
-                    header::HeaderName::from_bytes(name.as_bytes()),
-                    HeaderValue::from_bytes(&value),
-                ) {
-                    answer.headers_mut().append(name, value);
-                }
-            }
-            answer
-        }
-        Ok(WorkAnswer::Failed(error)) => {
-            tracing::warn!(name: "gateway.app.forward.failed", app = id, %error, "the other node could not handle the request");
-            reply(
-                StatusCode::BAD_GATEWAY,
-                "the node that handles the app could not finish the request\n",
-            )
-        }
-        Ok(WorkAnswer::Ok) => reply(StatusCode::BAD_GATEWAY, "no answer from the app\n"),
-        Ok(WorkAnswer::NoApp) => reply(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("no online node in the list runs the app {id:?}\n"),
-        ),
-        Err(error) => error_reply(&error),
-    };
-    // The browser is the one of this node, so this node clears its data.
-    if node.take_clear_site_data(id) {
-        answer
-            .headers_mut()
-            .insert("clear-site-data", HeaderValue::from_static(CLEAR_SITE_DATA));
-    }
-    clean_app_headers(answer.headers_mut());
-    answer
-}

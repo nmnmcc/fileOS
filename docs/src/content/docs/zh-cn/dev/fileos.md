@@ -239,8 +239,8 @@ wit/fileos.wit      App 接口
 | 属于身份的 App，在每个节点上都相同                        | 是                                         |
 | 节点加入身份时，它的 App 移到身份中                       | 是                                         |
 | 一个名字上的两个挂载：每个节点同样解决                    | 是                                         |
-| 每个事件的节点列表，带接替和心跳                          | 是（`fileos-dir`，在 `fileos-sim` 中测试） |
-| 把请求转给另一个节点；`<app>.localhost` 地址              | 是                                         |
+| 变更和定时任务由第一个在线的节点处理，带接替和心跳        | 是（`fileos-dir`，在 `fileos-sim` 中测试） |
+| `<app>.localhost` 地址，由收到请求的节点处理              | 是                                         |
 | App 的 `wasi:filesystem`（可以用 `std::fs`）              | 是                                         |
 | 用户登录（带 PKCE 和 DPoP 的 OAuth）                      | 是                                         |
 | 签名 URL（URI Signing，RFC 9246）                         | 是                                         |

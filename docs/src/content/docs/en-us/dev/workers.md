@@ -1,21 +1,25 @@
 ---
 title: "Apps as workers"
-description: Apps belong to an identity and sync with it, are found by the identity, and run as event-driven workers on the nodes that people choose.
+description: Apps belong to an identity and sync with it, are found by the identity, and run as event-driven workers on the nodes of the person.
 ---
 
 :::note[Status: built in part]
 Built: a new instance for each event and each HTTP request, all the watch
 options (`include`, `batch` and `since`), schedules, `wasi:filesystem`,
-cache files, apps that belong to the identity and sync, lists of nodes
-for each event with fallback and heartbeats, requests sent between nodes, and
-the address `<app>.localhost`. Not built yet: `diff` for CRDT files, and the shared
-domain.
+cache files, apps that belong to the identity and sync, one node of the
+person for each change and schedule with fallback and heartbeats, and the
+address `<app>.localhost`. Not built yet: `diff` for CRDT files, and the
+shared domain.
 :::
 
 :::caution[The plan is changing]
 The new direction in
 [Self-hosting: the authority, access and accounts](../selfhost/)
-will change these parts of this page: a list of nodes for every event: apps run on the authority by default.
+changes where apps run: they will run on the authority. So these parts are
+gone: lists of nodes that people set by hand (`fileos app nodes`), nodes
+that say they are always on (`fileos node always-on`), and HTTP requests
+sent on from one node to another. What is left until the switch is below:
+the nodes of the person in a fixed order, with fallback and heartbeats.
 :::
 
 ## Apps belong to the identity, not to a node
@@ -266,22 +270,15 @@ gives `ui/`.
 
 ### A list of nodes for each event
 
-Each event has an **ordered list of nodes** that may handle it:
+Each event has an **ordered list of nodes** that may handle it. People do
+not set it; it is a policy in the code, with a default:
 
-- People can set the list for each event of each app, or let only some nodes
-  handle an event. The settings are in the home space, so every node reads
-  the same ones. The kernel follows them (mechanism); the person's settings are
-  the policy.
-- With no setting, the default is:
-  - `fetch`: the node that got the request first, because it is fastest and
-    works offline;
-  - `change` and `schedule`: the nodes that are always on first (a VPS, a box
-    at home), then the others.
+- `fetch`: the node that got the request, because it is fastest and works
+  offline. A request for an app that does not run on that node gets `404`:
+  it is not sent on to another node.
+- `change` and `schedule`: every node of the person, in the order of their
+  keys, so every node works out the same list.
 - When no node in the list is online, the event waits. It is not lost.
-- When a request comes to a node that is not in the list, the kernel sends it
-  over libp2p to the first node in the list that is online, and sends the
-  answer back. For example, all requests for the photos app can go to the box
-  at home, where the photos are.
 
 ### Every node watches, and the next takes over
 
@@ -308,47 +305,37 @@ synced, so it is handled once and every node gets the result.
 
 ### How it is built
 
-- **The settings** are files in the home space of the identity:
-  `.work/<app>/<kind>` has the list for one kind of event (`fetch`,
-  `change` or `schedule`), one node key on each line. Set them with
-  `fileos app nodes photos change <node> <node>`, see them with
-  `fileos app nodes photos change`, and go back to the default with
-  `--default`. Only nodes of the person may be in a list, and a node taken
-  away from the identity drops out of every list; when none is left, the
-  default is used.
-- **Nodes that are always on** say so with `fileos node always-on yes`
-  (`.always-on/<node>` in the home space). The default lists for `change` and
-  `schedule` have them first, then the others, each group in the order of
-  their keys, so every node works out the same list.
+- **The list** for `change` and `schedule` is the nodes of the identity, in
+  the order of their keys. A node taken away from the identity drops out of
+  it at once.
 - **Event IDs**: for a change, the hash of the app, the path in the app's
   view and the newest versions of the file (also a version that deletes it),
   not the kind of change, so a node that gets two changes in one batch works
   out the same ID as a node that saw both; for a schedule, the hash of the
   app, the name and the time slot. Changes to the settings and marks of the
-  kernel (`.work/`, `.always-on/`, `.done/`) are no events for apps.
+  kernel (`.done/`, `.links/`) are no events for apps.
 - **T is 5 seconds** (a policy, with a default). The k-th node waits k × T,
   where k counts only the nodes before it that are online.
 - **Heartbeats**: a node that handles an event sends "done in 2 × T" at once
   and then every T / 2 to the other online nodes of the list. A node keeps a
   heartbeat for an event it has not seen yet (at most 1000, until their time
-  is over), because the other node may see the event first. They go on the
-  work channels of the link between the two nodes (14 for requests, 15 for
-  answers), and a node takes them only from nodes of the person.
+  is over), because the other node may see the event first. They go on
+  channel 14 of the link between the two nodes and get no answer (channel
+  15, for answers, is not used any more), and a node takes them only from
+  nodes of the person.
 - **The "done" mark** is `.done/<event ID>` in the home space. Today it is
   written just after the result, not in the same batch: a node that stops
   between the two leaves the event to the next node, which handles it again.
   This is safe because results can be made two times. Marks are kept for one
   day and then deleted by one node: the first online node of the default list
   for `change`. With only one node in the list, no mark is written.
-- **Requests**: the gateway sends a request on to the first online node of
-  the list for `fetch` that runs the app (when one does not, the next is
-  tried), with a body of at most 16 MiB, over the same protocol, and the
-  whole answer comes back. When no node in the list is online, the answer is
-  `503`: a request cannot wait.
+- **Requests**: the gateway gives a request to the app on its own node. When
+  the app does not run there, the answer is `404` (`no app "photos" on this
+node`), and nothing is sent to other nodes.
 - **Addresses**: the ID of an app is the ID in its manifest, so its address
   is `http://photos.localhost:7341/` on every node. IDs that start with
   `app-` are for the kernel: `fileos` becomes `app-fileos`. An app whose ID
   another app has already (such as `Photos` and `photos`) is not installed.
   When an ID is used by another app space than before, the next answer of the
-  gateway of each node has `Clear-Site-Data`, also when the answer came from
-  another node; the node keeps this on disk until then.
+  gateway of each node has `Clear-Site-Data`; the node keeps this on disk
+  until then.

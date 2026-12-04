@@ -44,13 +44,6 @@ pub enum NodeCommand {
     /// Connect to another node by its multiaddr, which ends with
     /// `/p2p/<node>`.
     Connect { addr: String },
-    /// Say if this node is always on, such as a VPS or a box at home. Nodes
-    /// that are always on come first in the default lists of nodes for
-    /// `change` and `schedule` events.
-    AlwaysOn {
-        #[arg(value_parser = ["yes", "no"])]
-        on: String,
-    },
 }
 
 pub fn run(command: NodeCommand, dir: &Path) -> Result<(), Error> {
@@ -80,13 +73,6 @@ pub fn run(command: NodeCommand, dir: &Path) -> Result<(), Error> {
         NodeCommand::Status => print(&Client::new(dir)?.call("GET", "/v0/status", &[])?),
         NodeCommand::Connect { addr } => Client::new(dir)?
             .call("POST", "/v0/dial", addr.as_bytes())
-            .map(drop),
-        NodeCommand::AlwaysOn { on } => Client::new(dir)?
-            .call(
-                if on == "yes" { "PUT" } else { "DELETE" },
-                "/v0/always-on",
-                &[],
-            )
             .map(drop),
     }
 }
@@ -137,4 +123,33 @@ fn serve(
         stopped().await;
         fileos_node::write_gateway_addr(dir, None)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use crate::Cli;
+
+    #[test]
+    fn the_cli_has_no_app_nodes_or_always_on() {
+        let key = "a".repeat(52);
+        for args in [
+            &["fileos", "node", "always-on", "yes"][..],
+            &["fileos", "node", "always-on", "no"],
+            &["fileos", "app", "nodes", "photos", "fetch"],
+            &["fileos", "app", "nodes", "photos", "change", &key],
+            &["fileos", "app", "nodes", "photos", "schedule", "--default"],
+        ] {
+            let error = Cli::try_parse_from(args).err();
+            assert_eq!(
+                error.map(|e| e.kind()),
+                Some(clap::error::ErrorKind::InvalidSubcommand),
+                "{args:?}"
+            );
+        }
+        // The other commands of the two groups are still there.
+        Cli::try_parse_from(["fileos", "node", "status"]).unwrap();
+        Cli::try_parse_from(["fileos", "app", "requests"]).unwrap();
+    }
 }

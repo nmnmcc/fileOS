@@ -137,7 +137,7 @@ A **grant** is the only form of access, for every kind of principal. It is
 | Access | `access.view`     | See the grants on the resource                     |
 |        | `access.give`     | Give on what you have, never more                  |
 |        | `access.take`     | Take back grants that came from yours              |
-| Rules  | `rules.set`       | Put checks on writes; set the node lists of events |
+| Rules  | `rules.set`       | Put checks on writes                               |
 | Share  | `share.send`      | Send a file to another app through the share sheet |
 | Keep   | `data.keep`       | Keep and pass on the ciphertext, with no keys      |
 |        | `data.checkpoint` | Sign checkpoints for the owner (on the top dir)    |

@@ -65,7 +65,7 @@ their root dir, and an app sees its own root dir.
 | `.views/<app>/<name>` files                                     | The app's root dir, with links in it                                |
 | `/granted/<12-hex handle>`                                      | `/granted/<name>`, the dir's own name                               |
 | `.appdata/<id>`                                                 | `/system/appdata/<id>`                                              |
-| `.requests/`, `.work/`, `.always-on/`, `.done/`, `.links/`      | `/system/requests/`, `/system/work/`, and so on                     |
+| `.requests/`, `.done/`, `.links/`                               | `/system/requests/`, `/system/done/`, and so on                     |
 | Three lists of hidden names (`list`, `kernel_name`, `app_file`) | One test: is it under `/system`?                                    |
 | Files copied into the identity's home when a node joins         | Links: the old root's entries are linked into the new root          |
 | The permission `space.checkpoint`                               | `data.checkpoint`                                                   |
@@ -973,8 +973,6 @@ walk from the root, one part at a time.
 ├── identity/              the identity dir, its own log
 └── system/                kernel data
     ├── requests/
-    ├── work/
-    ├── always-on/
     ├── done/
     ├── links/
     ├── app-seed

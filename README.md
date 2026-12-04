@@ -69,7 +69,7 @@ To share `/photos` with another node: `fileos space grant /photos <its node key>
   - [x] Schedules in the manifest: the kernel sends a request to the app's own handler
   - [x] Apps use their view as standard `wasi:filesystem` (`std::fs` works)
   - [x] Watch options: changes in batches, with their content, from where the app last got to
-  - [x] Events on the nodes that people pick, with fallback; requests sent on to another node
+  - [x] Changes and schedules on the first online node of the person, with fallback
 - [ ] **Network and keys**
   - [x] libp2p: TCP, Noise, Yamux, mDNS, relays, hole punching, AutoNAT
   - [x] Encryption: keys that follow prefixes, HPKE (RFC 9180), new keys when access is taken back, keys destroyed on delete
