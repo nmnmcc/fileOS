@@ -127,7 +127,7 @@ tar = { version = "0.4.46", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 # The app runtime. We do not make our own (see the fileOS design page).
-wasmtime = { version = "51.0.0", default-features = false, features = [
+wasmtime = { version = "51.0.1", default-features = false, features = [
   "std",
   "runtime",
   "cranelift",
@@ -135,10 +135,10 @@ wasmtime = { version = "51.0.0", default-features = false, features = [
 ] }
 # Apps are HTTP servers with wasi:http (WASI 0.2). Only the "p2" parts: no
 # outgoing HTTP of its own (no TLS), and no WASI 0.3.
-wasmtime-wasi = { version = "51.0.0", default-features = false, features = [
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = [
   "p2",
 ] }
-wasmtime-wasi-http = { version = "51.0.0", default-features = false, features = [
+wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = [
   "p2",
 ] }
 # The network. We do not make our own (see the fileOS design page).
