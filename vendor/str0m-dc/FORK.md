@@ -152,3 +152,33 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
 - `data_channel_flood` found a dcsctp problem (a sudden 1 s delay made T3-rtx
   expire for nothing, and cwnd took about 100 s to come back). It is fixed in
   our dcsctp fork (its change 6); the test passes with no change to it.
+
+## The gate (2026-12-05, a Mac with Apple silicon)
+
+- `cargo test -p str0m`: all pass, with all 13 tests of `data-channel.rs`.
+- Spike S1 on this fork (node with a stored fileos-rtc certificate, DTLS
+  1.2), Playwright Chromium, Firefox and WebKit, 6 runs a row, the node as
+  DTLS server and as DTLS client: 504 runs, every row as expected. With
+  signaling (none, full, restricted and symmetric NAT; 5 % and 20 % loss) and
+  WebRTC-direct (clean and 5 % loss) the channel opens every time, and an
+  empty text and an empty binary message go to the node and come back empty
+  with their type (all runs but the 20 % loss ones cut short by the time
+  limit). Refused every time: a relay that changes offers or answers, a
+  forged answer signature, a wrong browser fingerprint with a good signature
+  (the node: `remote fingerprint no match`), and a wrong node fingerprint in
+  WebRTC-direct (the browser sends a fatal alert).
+- Spike S2, headless Chrome 158 downloads over one channel (4 MiB buffer),
+  30 s, MB/s of two runs, this fork against str0m 0.26 (dimpl with
+  RustCrypto, sctp-proto) in the same session:
+
+  | delay (RTT) | loss | this fork  | str0m 0.26 |
+  | ----------- | ---- | ---------- | ---------- |
+  | none        | 0 %  | 71.9       | 24.4       |
+  | 30 ms       | 0 %  | 2.47, 3.20 | 2.06, 1.94 |
+  | 100 ms      | 0 %  | 1.26, 0.90 | 0.80, 0.66 |
+  | 30 ms       | 1 %  | 0.30, 0.31 | 0.30, 0.30 |
+  | 100 ms      | 1 %  | 0.12, 0.12 | 0.12, 0.12 |
+
+  With the delay relay, both are much slower than in the first S2 runs
+  (21.6 MB/s at 30 ms for str0m 0.26 then); the machine was busy (load 3 to
+  7). The rows compare the two stacks on the same relay and machine only.
