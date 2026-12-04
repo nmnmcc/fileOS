@@ -1,0 +1,364 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "topo": "A",
+  "immich": {
+    "load": {
+      "ok": true,
+      "ms": 1527
+    },
+    "login": {
+      "ok": false,
+      "ms": 30052,
+      "error": "TimeoutError: frame.waitForURL: Timeout 30000ms exceeded."
+    },
+    "thumbnails": {
+      "ok": false,
+      "ms": 30001,
+      "error": "TimeoutError: frame.waitForFunction: Timeout 30000ms exceeded."
+    },
+    "reloadStaysSignedIn": {
+      "ok": false,
+      "ms": 30058,
+      "error": "TimeoutError: frame.waitForURL: Timeout 30000ms exceeded."
+    },
+    "videoPlayback": {
+      "ok": false,
+      "ms": 20048,
+      "error": "TimeoutError: frame.waitForSelector: Timeout 20000ms exceeded."
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 30413,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 63,
+            "playingPastMs": 565
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 88,
+            "playingPastMs": 588
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 57,
+            "playingPastMs": 566
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 82,
+            "playingPastMs": 587
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 1048,
+            "playingPastMs": 1548
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 74,
+            "playingPastMs": 578
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 1063,
+            "playingPastMs": 1568
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 55,
+            "playingPastMs": 915
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 79,
+            "playingPastMs": 583
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 86,
+            "playingPastMs": 592
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 64,
+            "playingPastMs": 570
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 65,
+            "playingPastMs": 577
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 84,
+            "playingPastMs": 592
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 98,
+            "playingPastMs": 606
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 108,
+            "playingPastMs": 613
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 70,
+            "playingPastMs": 574
+          }
+        ]
+      }
+    },
+    "uploadThroughUi": {
+      "ok": false,
+      "ms": 16040,
+      "error": "TimeoutError: page.waitForEvent: Timeout 15000ms exceeded while waiting for event \"filechooser\""
+    },
+    "node": {
+      "requests": 251,
+      "statuses": {
+        "200": 182,
+        "201": 1,
+        "206": 68
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": [
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js"
+      ]
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed"
+    ]
+  },
+  "jellyfin": {
+    "load": {
+      "ok": true,
+      "ms": 1008
+    },
+    "login": {
+      "ok": true,
+      "ms": 128
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 5112,
+      "seekedMs": 339,
+      "playingPastMs": 1039,
+      "mode": "static",
+      "requests": 9,
+      "ranged": 9,
+      "status206": 9,
+      "sample": [
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-1",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-62071679",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=163840-62071679"
+      ]
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 26829,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 109,
+            "playingPastMs": 612
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 116,
+            "playingPastMs": 624
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 61,
+            "playingPastMs": 759
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 107,
+            "playingPastMs": 611
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 48,
+            "playingPastMs": 550
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 48,
+            "playingPastMs": 551
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 47,
+            "playingPastMs": 558
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 50,
+            "playingPastMs": 558
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 65,
+            "playingPastMs": 565
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 66,
+            "playingPastMs": 578
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 64,
+            "playingPastMs": 571
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 61,
+            "playingPastMs": 568
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 81,
+            "playingPastMs": 589
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 76,
+            "playingPastMs": 588
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 74,
+            "playingPastMs": 584
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 78,
+            "playingPastMs": 584
+          }
+        ]
+      }
+    },
+    "node": {
+      "requests": 252,
+      "statuses": {
+        "200": 168,
+        "204": 7,
+        "206": 76,
+        "302": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 1,
+      "locationSample": ["web/"],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
+    },
+    "websocketErrors": 13,
+    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=071bdc73847d43ed90263a2b28a984b9' failed: There was a bad response from the server.",
+    "otherConsoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "The Notification permission may only be requested in a browsing context with the same security origin as the top level browsing context."
+    ]
+  },
+  "hass": {
+    "load": {
+      "ok": false,
+      "ms": 30055,
+      "error": "TimeoutError: frame.waitForSelector: Timeout 30000ms exceeded."
+    },
+    "login": {
+      "ok": false,
+      "ms": 30003,
+      "error": "TimeoutError: frame.fill: Timeout 30000ms exceeded."
+    },
+    "node": {
+      "requests": 1,
+      "statuses": {
+        "200": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "Refused to display 'http://hass.fam.localhost:8080/' in a frame because it set 'X-Frame-Options' to 'SAMEORIGIN'."
+    ]
+  }
+}

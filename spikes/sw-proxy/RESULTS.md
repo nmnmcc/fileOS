@@ -21,8 +21,10 @@ up. Where a number is from one run only, it says so.
   through the line in Chromium, Firefox and WebKit: photos, upload, video
   with seeking (Range and 206), making a vault item. No page was changed.
   The services had their fileOS address set as their public address, and
-  the node set `Host` and `X-Forwarded-*`. No answer had a `Location` that
-  pointed at the service's own port, so no `Location` mapping was needed.
+  the node set `Host` and `X-Forwarded-*`. In topology B, over every request
+  of each flow, from the first load to the last step, only one answer had a
+  `Location` (Jellyfin's relative `web/`), and none pointed at the
+  service's own port, so no `Location` mapping was needed.
 - **Use topology B, not A.** B: the service origin is the top page, and a
   hidden "fileos.app" frame holds the line. A: "fileos.app" is the top page,
   and each service is a frame of another site in it. A breaks real services:
@@ -42,9 +44,11 @@ up. Where a number is from one run only, it says so.
   Firefox 159, WebKit 27.2) on the service origin at the top. HttpOnly
   cookies stay in the node's jar and never reach the browser.
 - **Problems to fix before production:** the line carries only 30 to 55
-  MiB/s on one machine (the line is the limit, not the Service Worker); a
-  video seek takes about 0.9 to 1.9 s through the line against 0.1 to 0.7 s
-  straight; Firefox's memory grows by up to about 1 GB during a 500 MiB
+  MiB/s on one machine (the line is the limit, not the Service Worker); the
+  first video seek on a new line, made at once after the video starts,
+  takes 1.1 to 4.2 s (in all engines); other seeks take 44 to 376 ms
+  through the line against 53 to 183 ms straight, but 11 of 287 took 0.6 to
+  1.3 s (see "Video seek" below); Firefox's memory grows by up to about 1 GB during a 500 MiB
   download; in B the "fileos.app" frame's storage is in a partition (it is
   a frame of another site), so it does not see the keys of fileos.app
   itself.
@@ -66,7 +70,7 @@ node has its own `Cargo.toml` (with an empty `[workspace]`) and lockfile.
 | Service Worker                   | `web/service/sw.js`                   | Only a router. Other origins go to the network; `/__fileos/` goes to the static host; a top-level page load gets `frame.html`; the rest goes on the port as a stream with credit. Finds a port again after a cold start (`clients.matchAll` and a "need-port" message to the fileOS frames).                                                   |
 | Outside services                 | `docker-compose.yml`, `hass/`, `tls/` | Immich 3.4.2, Jellyfin 12.4.0, Vaultwarden 1.37.5 (web vault 2026.10.1), Home Assistant 2026.12.0, each with its fileOS origin as its public address. Caddy for HTTPS (only for Vaultwarden, see below).                                                                                                                                       |
 | Set-up                           | `setup/setup.py`                      | Accounts, Immich's public address and onboarding, a Jellyfin library, Home Assistant onboarding and its reverse proxy settings.                                                                                                                                                                                                                |
-| Measurements                     | `harness/*.mjs`                       | Playwright 1.65.1: `lab.mjs`, `services.mjs`, `throughput.mjs`, `seek.mjs`, `run-all.sh`.                                                                                                                                                                                                                                                      |
+| Measurements                     | `harness/*.mjs`                       | Playwright 1.65.1: `lab.mjs`, `services.mjs`, `throughput.mjs`, `seekprobe.mjs` (one video seek, the same way through the line and straight), `seek.mjs`, `run-all.sh`.                                                                                                                                                                        |
 
 Origins: "fileos.app" is `http://fileos.localhost:8080`; a service is
 `http://<svc>.fam.localhost:8080`, the design's `<app>.<family>.<app domain>`
@@ -134,7 +138,7 @@ after the WebKit fix described below).
 | Browser memory during it: before, peak (MiB)      | 1092, 1126          | 1080, 1080        | 2074, 2904      | 2191, 2917        | 1283, 1391                | 1331, 1383            |
 | 100 MiB upload, hash checked (MiB/s)              | 50.2                | 40.5              | 15.0            | 34.1              | hangs; rerun 63.3         | 33.1                  |
 | Slow 48 MiB answer over 60 s                      | ok                  | ok                | ok              | ok                | ok                        | ok                    |
-| Video seek to 90 s (ms), straight                 | 1258 (148)          | 1320 (183)        | 1198 (681)      | 1147 (81)         | 1399 (113)                | 1402 (118)            |
+| First video seek on a new line (ms, two runs)     | 3197, 4202          | 2181, 1160        | 1188, 1139      | 1139, 1127        | 1365, 2129                | 1116, 1123            |
 | Video requests with Range, all 206                | 2 of 2              | 2 of 2            | 4 of 4          | 4 of 4            | 20 of 20                  | 21 of 21              |
 | Redirect, SSE (5 events), gzip, form POST         | all ok              | all ok            | all ok          | all ok            | form POST hangs; rerun ok | all ok                |
 | Cookies (see below)                               | partly (CHIPS)      | ok                | ok              | ok                | blocked                   | ok                    |
@@ -147,6 +151,12 @@ after the WebKit fix described below).
 
 Notes on the table:
 
+- **Video seek.** The seek row is from `results/seek/`, not from
+  `run-lab.log`: it is the seek to 90 s at once after `play()` of the first
+  video on the page's line, to the "seeked" event. Other seeks, and the
+  same seeks straight to the lab service, are in "Video seek" under "Speed"
+  below. (The seek numbers in the first `run-lab.log` were made in a
+  different way, and are not used.)
 - **Cold start.** Chromium: the worker was stopped with the DevTools
   protocol (`ServiceWorker.stopAllWorkers`). Firefox: in its own browser
   with `dom.serviceWorkers.idle_timeout` = 1 s, then 8 s idle. In both, the
@@ -185,26 +195,44 @@ Notes on the table:
 
 ## Results: outside services
 
-From `results/run-services*.log`, with screenshots in `results/shots/`. "ok" means the step was checked in the
-page and in the node's log. WebKit was run again with an English locale
-(the first WebKit run used the system's Chinese locale, and the Vaultwarden
-test looks for English button text).
+From `results/services/` (`run-services.log` and `run-services-https.log`,
+with all numbers in the `svc-*.json` files), with screenshots in
+`results/shots/`. "ok" means the step was checked in the page and in the
+node's log. All browsers ran with an English locale (the Vaultwarden test
+looks for English button text). In the full run, Chromium B's Jellyfin
+sign-in click timed out once; it was run again on its own
+(`run-services-chromium-B-jellyfin-rerun.log`, `svc-chromium-B-jellyfin.json`),
+and the table has that run.
 
 | Service and step                                        | Chromium B                 | Firefox B       | WebKit B          | Chromium A                     | Firefox A       | WebKit A                  |
 | ------------------------------------------------------- | -------------------------- | --------------- | ----------------- | ------------------------------ | --------------- | ------------------------- |
 | Immich: sign in, photo grid, reload stays signed in     | ok                         | ok              | ok                | ok                             | ok              | **fails**: cookie blocked |
-| Immich: video plays, seek (ms), Range requests, all 206 | ok, 1934, 2                | ok, 832, 4      | ok, 980, 13       | ok, 950, 2                     | ok, 862, 4      | not reached               |
+| Immich: video plays, seek (ms), Range requests, all 206 | ok, 244, 2                 | ok, 145, 4      | ok, 296, 10       | ok, 250, 2                     | ok, 141, 4      | not reached               |
 | Immich: upload through the page's own file picker       | ok (201)                   | ok (201)        | ok (201)          | ok (201)                       | ok (201)        | not reached               |
 | Immich: `immich_is_authenticated` readable by the page  | yes                        | yes             | yes               | yes (partitioned)              | yes             | no                        |
-| Jellyfin: sign in, home                                 | ok                         | ok              | ok                | ok                             | ok              | ok after the body fix     |
-| Jellyfin: video plays (direct play), seek (ms), all 206 | ok, 934, 2 of 2            | ok, 883, 4 of 4 | ok, 865, 13 of 13 | ok, 934, 2 of 2                | ok, 865, 4 of 4 | ok, 865, 13 of 13         |
+| Jellyfin: sign in, home                                 | ok                         | ok              | ok                | ok                             | ok              | ok with the body fix      |
+| Jellyfin: video plays (direct play), seek (ms), all 206 | ok, 1254, 2 of 2           | ok, 146, 4 of 4 | ok, 376, 10 of 10 | ok, 239, 2 of 2                | ok, 150, 4 of 4 | ok, 339, 9 of 9           |
 | Vaultwarden (HTTPS): make account, sign in, add a login | ok (POST /api/ciphers 200) | ok              | ok                | **blocked**: `frame-ancestors` | **blocked**     | **blocked**               |
 | Home Assistant: sign-in page, sign in, token            | ok, then breaks            | ok, then breaks | ok, then breaks   | **blocked**: `X-Frame-Options` | **blocked**     | **blocked**               |
 
+- **Seek** in this table is the service's own player, seeking to 90 s after
+  1.5 s of play, to the "seeked" event. It holds no playback time. (The
+  first version of this table gave the time until playback was 0.5 s past
+  the seek point, which holds about 0.5 s of playback; those numbers are
+  not used.) Like-for-like numbers, through the line and straight, are in
+  "Video seek" under "Speed" below.
 - **Location and fixed addresses:** with the public address set in each
   service, no answer of any service had a `Location` with the service's own
-  port or `127.0.0.1` (`locationsToUpstream` = 0 everywhere). Nothing had to
-  be mapped.
+  port or `127.0.0.1` (`locationsToUpstream` = 0 everywhere). This counts
+  every request of each flow: the harness keeps the node's log before each
+  time it clears it. In topology B the flows had 36 (Vaultwarden) to 981
+  (Immich) requests. The only `Location` in all of them was Jellyfin's
+  relative `web/` (once in each flow). Nothing had to be mapped. In
+  topology A, Home Assistant and Vaultwarden never got past the first load
+  (1 request), so for them this says nothing about A. (In the first version
+  of this file, the harness cleared the log in the middle of the flows, so
+  for Immich, Jellyfin and Vaultwarden the sign-in and first load were not
+  counted. That is fixed, and these numbers are from the run again.)
 - **The services' own Service Workers.** Immich (`/service-worker.js`) and
   Jellyfin (`/web/serviceworker.js`) try to register one. The static host
   answered 404, registration failed, our worker stayed in control, and both
@@ -318,15 +346,70 @@ to 8:
 - 30 MiB/s is enough for 4K video (about 3 to 6 MB/s) and photos, but it is
   far less than a LAN can do. The node's loop (one `send_to` per packet, no
   GSO, one task) is the first thing to measure.
-- **Video seek** is slow through the line: about 0.9 to 1.9 s against 0.1
-  to 0.7 s straight, in all engines and services. The new Range request
-  reaches the node at once and the service answers in 1 ms, but the data
-  comes slowly for about the first second. All answers share one ordered
-  data channel; with an 8 MiB window one seek took 5.3 s (one try), with
-  256 KiB 0.9 to 1.8 s, so blocking behind other answers on the one ordered
-  channel is likely part of the cause, but this was not proven. A data
-  channel (SCTP stream) for each request, or unordered frames, should be
-  tried in the next step.
+
+### Video seek
+
+All numbers here are from `harness/seekprobe.mjs`, which makes the same
+seek through the line and straight to the service: a `<video>` of its own,
+`play()`, a seek to 90 s, and the time to the "seeked" event. "Early" seeks
+at once after `play()`, while the first Range answer is still coming;
+"steady" seeks after 1.5 s of play. Each call uses a new address (a
+`?try=` part), so the browser's cache never answers. Credit window 1 MiB.
+The files are in `results/seek/` (lab, from
+`node lab.mjs chromium,firefox,webkit B,A videoRange`, two runs with early
+first and two with `SEEK_FIRST=steady`) and `results/services/` (step
+`seekLikeForLike`: the same video of Immich and Jellyfin, through the line
+on the service origin, and straight on `127.0.0.1` with the same sign-in).
+
+| Seek to 90 s, to "seeked" (ms)                                 | Chromium                    | Firefox                | WebKit                       |
+| -------------------------------------------------------------- | --------------------------- | ---------------------- | ---------------------------- |
+| Lab: first video on a new line, early (A and B, two runs each) | 3197, 4202, 2181, 1160      | 1188, 1139, 1139, 1127 | 1365, 2129, 1116, 1123       |
+| Lab: first video on a new line, steady                         | 629, 228, 239, 228          | 161, 159, 162, 172     | 70, 1054, 78, 50             |
+| Lab: all other seeks through the line (56 in each engine)      | 212 to 242                  | 138 to 257             | 44 to 124; 3 at 1052 to 1066 |
+| Lab: straight (64 in each engine)                              | 161 to 183                  | 78 to 102              | 107 to 122                   |
+| Immich and Jellyfin: through the line (32 in each engine)      | 225 to 250; 2 at 1227, 1289 | 133 to 335             | 46 to 116; 3 at 1048 to 1096 |
+| Immich and Jellyfin: straight (32 in each engine)              | 142 to 172                  | 53 to 102              | 55 to 108                    |
+| The services' own players, steady (table above)                | 239 to 250; 1 at 1254       | 141 to 150             | 296 to 376                   |
+
+What this says:
+
+- **The slow case is the first moment of a new line.** A seek made at once
+  after the first video on a new line starts took 1.1 to 4.2 s in every
+  engine (12 of 12). Let the same video play for 1.5 s first, and the seek
+  mostly takes the normal time. In the service runs, the line had already
+  carried the page's scripts and photos before the video, and no early seek
+  was slow.
+- **In steady use the line adds little.** Chromium about 40 to 90 ms more
+  than straight, Firefox about 60 to 80 ms more; WebKit was no slower than
+  straight (often faster, for a reason not found).
+- **But some seeks still take about 1 s.** 11 of the 287 seeks through the
+  line that were not "early on a new line" took 0.6 to 1.3 s. In WebKit
+  they are all near 1.05 s, and in Chromium all but one are near 1.25 s,
+  which looks more like a timer than like a slow line. The cause was not
+  found.
+- **The services' own players** were not measured straight (only our own
+  `<video>` was), so their numbers have no baseline. WebKit's players took
+  296 to 376 ms, where our own `<video>` took 46 to 116 ms through the line.
+
+The cause of the slow first seek is not proven. With the node's credit
+window made smaller or bigger (`SPIKE_WINDOW`, lab, topology B, one run
+each, `results/seek/*-window-*.json`):
+
+| First seek on a new line, early (ms), then all others | Chromium                 | Firefox                  | WebKit                                    |
+| ----------------------------------------------------- | ------------------------ | ------------------------ | ----------------------------------------- |
+| 256 KiB                                               | 1335; 197 to 1353        | 94; 99 to 279            | 44; 41 to 43, one 1044                    |
+| 1 MiB (above, A and B)                                | 1160 to 4202; 212 to 242 | 1127 to 1188; 138 to 257 | 1116 to 2129; 44 to 124, three about 1060 |
+| 8 MiB                                                 | 318; 236 to 2352         | 2572; 177 to 473         | 2463; 52 to 511                           |
+
+In Firefox and WebKit, a small window took the slow first seek away and a
+big one made it slower, so data of the first answer that is already on the
+way, on the one ordered data channel, is likely in front of the seek's
+answer, perhaps because the line's send rate is still low at its start.
+Chromium does not fit this simple picture: with 256 KiB most of its seeks
+took about 1.3 s, and with 8 MiB its first seek was fast (318 ms, one try).
+A data channel (SCTP stream) for each request, unordered frames, or a
+smaller window at the start of a line should be tried in the next step,
+and measured with this same harness.
 
 ## Recommendation
 
@@ -348,7 +431,10 @@ to 8:
    client (or the home network), and that Immich, Jellyfin and Vaultwarden
    work without live updates.
 5. Before production, work on the line: speed (profile the node's loop and
-   str0m's SCTP), a stream for each request (seek time), and Firefox memory.
+   str0m's SCTP), the slow first seek on a new line and the seeks of about
+   1 s (try a stream for each request, unordered frames or a smaller window
+   at the start; in steady use a seek is only about 0 to 90 ms slower than
+   straight), and Firefox memory.
 6. The static host must: give the frame page for every path, give only our
    Service Worker script (404 for any other request with `Service-Worker:
 script`), and refuse WebSocket upgrades with a 4xx.

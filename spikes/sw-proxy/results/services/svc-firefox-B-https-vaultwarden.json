@@ -1,0 +1,45 @@
+{
+  "browser": "firefox",
+  "version": "159.0",
+  "topo": "B",
+  "vaultwarden": {
+    "load": {
+      "ok": true,
+      "ms": 2109
+    },
+    "createAccount": {
+      "ok": true,
+      "ms": 2139,
+      "landed": "/setup-extension"
+    },
+    "login": {
+      "ok": true,
+      "ms": 0
+    },
+    "addItem": {
+      "ok": true,
+      "ms": 3714,
+      "status": 200,
+      "url": "/api/ciphers"
+    },
+    "node": {
+      "requests": 36,
+      "statuses": {
+        "200": 36
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 1,
+    "websocketSample": "[SignalR] Failed to start the connection: Error: WebSocket failed to connect. The connection could not be found on the server, either the endpoint may not be a ",
+    "otherConsoleErrors": [
+      "[JavaScript Error: \"Firefox can’t establish a connection to the server at wss://vaultwarden.fam.localhost:9443/notifications/hub?access_token=REMOVED",
+      "Error",
+      "Error"
+    ]
+  }
+}

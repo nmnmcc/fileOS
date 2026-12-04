@@ -1,0 +1,374 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "topo": "B",
+  "immich": {
+    "load": {
+      "ok": true,
+      "ms": 2546
+    },
+    "login": {
+      "ok": true,
+      "ms": 220,
+      "cookieVisibleToScripts": "immich_is_authenticated=true"
+    },
+    "thumbnails": {
+      "ok": true,
+      "ms": 86,
+      "shown": 14
+    },
+    "reloadStaysSignedIn": {
+      "ok": true,
+      "ms": 320
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 4079,
+      "seekedMs": 296,
+      "playingPastMs": 1058,
+      "requests": 10,
+      "ranged": 10,
+      "status206": 10
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 28158,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 89,
+            "playingPastMs": 593
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 85,
+            "playingPastMs": 590
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 112,
+            "playingPastMs": 622
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 63,
+            "playingPastMs": 571
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 72,
+            "playingPastMs": 574
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 52,
+            "playingPastMs": 551
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 70,
+            "playingPastMs": 580
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 1096,
+            "playingPastMs": 1609
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 91,
+            "playingPastMs": 593
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 95,
+            "playingPastMs": 593
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 68,
+            "playingPastMs": 574
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 55,
+            "playingPastMs": 565
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 104,
+            "playingPastMs": 607
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 81,
+            "playingPastMs": 588
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 92,
+            "playingPastMs": 604
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 76,
+            "playingPastMs": 575
+          }
+        ]
+      }
+    },
+    "uploadThroughUi": {
+      "ok": true,
+      "ms": 445,
+      "status": 201,
+      "bytesIn": 118534
+    },
+    "node": {
+      "requests": 391,
+      "statuses": {
+        "200": 312,
+        "201": 2,
+        "206": 77
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": [
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js"
+      ]
+    },
+    "websocketErrors": 13,
+    "websocketSample": "WebSocket connection to 'ws://immich.fam.localhost:8080/api/socket.io/?EIO=4&transport=websocket' failed: There was a bad response from the server.",
+    "otherConsoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "pageerror: Unhandled Promise Rejection: TypeError: Script http://immich.fam.localhost:8080/service-worker.js load failed"
+    ]
+  },
+  "jellyfin": {
+    "load": {
+      "ok": true,
+      "ms": 1015
+    },
+    "login": {
+      "ok": true,
+      "ms": 117
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 5112,
+      "seekedMs": 376,
+      "playingPastMs": 1079,
+      "mode": "static",
+      "requests": 10,
+      "ranged": 10,
+      "status206": 10,
+      "sample": [
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-1",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=0-62071679",
+        "/Videos/e45f7e2b30817103fde1241d554e31fe/stream.mp4?Static=true&mediaS 206 bytes=194784-62071679"
+      ]
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 26661,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 80,
+            "playingPastMs": 589
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 112,
+            "playingPastMs": 616
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 61,
+            "playingPastMs": 571
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 63,
+            "playingPastMs": 660
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 49,
+            "playingPastMs": 556
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 46,
+            "playingPastMs": 548
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 52,
+            "playingPastMs": 558
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 46,
+            "playingPastMs": 552
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 63,
+            "playingPastMs": 566
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 64,
+            "playingPastMs": 572
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 63,
+            "playingPastMs": 570
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 67,
+            "playingPastMs": 573
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 66,
+            "playingPastMs": 575
+          },
+          {
+            "mode": "steady",
+            "from": 1.52,
+            "seekedMs": 78,
+            "playingPastMs": 580
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 73,
+            "playingPastMs": 582
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 74,
+            "playingPastMs": 580
+          }
+        ]
+      }
+    },
+    "node": {
+      "requests": 259,
+      "statuses": {
+        "200": 174,
+        "204": 7,
+        "206": 77,
+        "302": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 1,
+      "locationSample": ["web/"],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
+    },
+    "websocketErrors": 13,
+    "websocketSample": "WebSocket connection to 'ws://jellyfin.fam.localhost:8080/socket?ApiKey=e67b914cc52b48e9b7c1bf3a28c0e219' failed: There was a bad response from the server.",
+    "otherConsoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+  },
+  "hass": {
+    "load": {
+      "ok": true,
+      "ms": 391
+    },
+    "login": {
+      "ok": true,
+      "ms": 6035,
+      "url": "http://hass.fam.localhost:8080/?auth_callback=1&code=REMOVED",
+      "tokenStatus": 200,
+      "websocketTriesSeenByNode": 0,
+      "bodyText": "A PROJECT FROM THE"
+    },
+    "node": {
+      "requests": 194,
+      "statuses": {
+        "200": 194
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 1,
+    "websocketSample": "WebSocket connection to 'ws://hass.fam.localhost:8080/api/websocket' failed: There was a bad response from the server.",
+    "otherConsoleErrors": [
+      "pageerror: Fetch API cannot load http: /hass.fam.localhost:8080/frontend_latest/core.3537a73384560d72.js due to access control checks.",
+      "pageerror: Unhandled Promise Rejection: TypeError: Importing a module script failed.",
+      "pageerror: Unhandled Promise Rejection: 1"
+    ]
+  }
+}

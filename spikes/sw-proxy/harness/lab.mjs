@@ -3,18 +3,20 @@
 // The lab tests: exact checks of the Service Worker web proxy against the
 // lab service, for each browser and topology.
 //
-//   node lab.mjs [chromium,firefox,webkit] [A,B]
+//   node lab.mjs [chromium,firefox,webkit] [A,B] [only,these,tests]
 //
 // Topology A: "fileos.app" at the top holds the line; the service is a frame.
 // Topology B: the service origin is at the top; a hidden "fileos.app" frame
 // holds the line.
 //
-// The node must run (see RESULTS.md). Results go to out/lab-<browser>-<topo>.json.
+// The node must run (see RESULTS.md). Results go to
+// out/lab-<browser>-<topo>[-<tests>].json.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
 import { launchOptions } from "./launch.mjs";
+import { seekSeries } from "./seekprobe.mjs";
 
 const NODE = "http://fileos.localhost:8080";
 const LAB = "http://lab.fam.localhost:8080";
@@ -303,63 +305,27 @@ const tests = {
   },
 
   async videoRange(t) {
+    // The same seeks through the line (on the service origin) and straight
+    // from the lab service, made the same way (see seekprobe.mjs).
     await clearLog();
-    const r = await t.app.evaluate(async () => {
-      const v = document.createElement("video");
-      v.muted = true;
-      v.src = "/video.mp4";
-      document.body.append(v);
-      const ev = (name, ms) =>
-        new Promise((res, rej) => {
-          v.addEventListener(name, res, { once: true });
-          v.addEventListener(
-            "error",
-            () => rej(new Error("video error " + v.error?.code)),
-            { once: true },
-          );
-          setTimeout(() => rej(new Error("timeout " + name)), ms);
-        });
-      const out = {};
-      try {
-        await ev("loadedmetadata", 20000);
-        out.duration = v.duration;
-        await v.play().catch((e) => (out.playError = String(e)));
-        const a = performance.now();
-        v.currentTime = 90;
-        await ev("seeked", 20000);
-        out.seekMs = performance.now() - a;
-        await new Promise((res) => setTimeout(res, 1500));
-        out.timeAfter = v.currentTime;
-        out.readyState = v.readyState;
-      } catch (e) {
-        out.error = String(e);
-      }
-      v.remove();
-      return out;
-    });
+    const line = await seekSeries(
+      t.app,
+      (i, mode) => `/video.mp4?try=${i}-${mode}-${Date.now()}`,
+    );
     const log = await nodeLog();
-    const vids = log.requests.filter((x) => x.url === "/video.mp4");
-    // The same seek straight from the lab service, for a baseline.
+    const vids = log.requests.filter((x) => x.url.startsWith("/video.mp4"));
     const p2 = await t.ctx.newPage();
     await p2.goto("http://127.0.0.1:9000/");
-    const direct = await p2.evaluate(async () => {
-      const v = document.createElement("video");
-      v.muted = true;
-      v.src = "/video.mp4";
-      document.body.append(v);
-      await new Promise((r) =>
-        v.addEventListener("loadedmetadata", r, { once: true }),
-      );
-      await v.play().catch(() => {});
-      const a = performance.now();
-      v.currentTime = 90;
-      await new Promise((r) => v.addEventListener("seeked", r, { once: true }));
-      return performance.now() - a;
-    });
+    const straight = await seekSeries(
+      p2,
+      (i, mode) => `/video.mp4?try=${i}-${mode}-${Date.now()}`,
+    );
     await p2.close();
-    r.directSeekMs = +direct.toFixed(1);
+    const all = [...line.early, ...line.steady];
     return {
-      ...r,
+      ok: all.every((x) => !x.error) && vids.every((x) => x.status === 206),
+      line,
+      straight,
       requests: vids.length,
       ranged: vids.filter((x) => x.range).length,
       status206: vids.filter((x) => x.status === 206).length,
@@ -695,7 +661,7 @@ for (const name of browsers) {
     }
     results.pageErrors = errors;
     writeFileSync(
-      `out/lab-${name}-${topo}.json`,
+      `out/lab-${name}-${topo}${only ? "-" + only.join("+") : ""}.json`,
       JSON.stringify(results, null, 2),
     );
     await browser.close();

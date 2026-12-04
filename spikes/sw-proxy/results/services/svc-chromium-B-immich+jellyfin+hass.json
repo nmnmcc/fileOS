@@ -1,0 +1,344 @@
+{
+  "browser": "chromium",
+  "version": "159.0.8154.6",
+  "topo": "B",
+  "immich": {
+    "load": {
+      "ok": true,
+      "ms": 3514
+    },
+    "login": {
+      "ok": true,
+      "ms": 283,
+      "cookieVisibleToScripts": "immich_is_authenticated=true"
+    },
+    "thumbnails": {
+      "ok": true,
+      "ms": 67,
+      "shown": 10
+    },
+    "reloadStaysSignedIn": {
+      "ok": true,
+      "ms": 266
+    },
+    "videoPlayback": {
+      "ok": true,
+      "ms": 3216,
+      "seekedMs": 244,
+      "playingPastMs": 960,
+      "requests": 2,
+      "ranged": 2,
+      "status206": 2
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 29812,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 237,
+            "playingPastMs": 782
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 242,
+            "playingPastMs": 793
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 244,
+            "playingPastMs": 790
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 243,
+            "playingPastMs": 785
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 249,
+            "playingPastMs": 803
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 232,
+            "playingPastMs": 783
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 1289,
+            "playingPastMs": 1835
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 237,
+            "playingPastMs": 785
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 143,
+            "playingPastMs": 696
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 157,
+            "playingPastMs": 700
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 152,
+            "playingPastMs": 698
+          },
+          {
+            "mode": "early",
+            "from": 0,
+            "seekedMs": 161,
+            "playingPastMs": 714
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 154,
+            "playingPastMs": 697
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 160,
+            "playingPastMs": 703
+          },
+          {
+            "mode": "steady",
+            "from": 1.51,
+            "seekedMs": 148,
+            "playingPastMs": 700
+          },
+          {
+            "mode": "steady",
+            "from": 1.5,
+            "seekedMs": 154,
+            "playingPastMs": 702
+          }
+        ]
+      }
+    },
+    "uploadThroughUi": {
+      "ok": true,
+      "ms": 371,
+      "status": 201,
+      "bytesIn": 118534
+    },
+    "node": {
+      "requests": 349,
+      "statuses": {
+        "200": 329,
+        "201": 2,
+        "206": 18
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": [
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js",
+        "immich/service-worker.js"
+      ]
+    },
+    "websocketErrors": 12,
+    "websocketSample": "WebSocket connection to 'ws://immich.fam.localhost:8080/api/socket.io/?EIO=4&transport=websocket' failed: Error during WebSocket handshake: Unexpected response ",
+    "otherConsoleErrors": [
+      "A bad HTTP response code (404) was received when fetching the script.",
+      "pageerror: TypeError: Failed to register a ServiceWorker for scope ('http://immich.fam.localhost:8080/') with script ('http://immich.fam.localhost:8080/service-worker.js')",
+      "A bad HTTP response code (404) was received when fetching the script.",
+      "pageerror: TypeError: Failed to register a ServiceWorker for scope ('http://immich.fam.localhost:8080/') with script ('http://immich.fam.localhost:8080/service-worker.js')",
+      "A bad HTTP response code (404) was received when fetching the script.",
+      "pageerror: TypeError: Failed to register a ServiceWorker for scope ('http://immich.fam.localhost:8080/') with script ('http://immich.fam.localhost:8080/service-worker.js')",
+      "A bad HTTP response code (404) was received when fetching the script.",
+      "pageerror: TypeError: Failed to register a ServiceWorker for scope ('http://immich.fam.localhost:8080/') with script ('http://immich.fam.localhost:8080/service-worker.js')"
+    ]
+  },
+  "jellyfin": {
+    "load": {
+      "ok": true,
+      "ms": 1483
+    },
+    "login": {
+      "ok": false,
+      "ms": 30013,
+      "error": "TimeoutError: frame.click: Timeout 30000ms exceeded."
+    },
+    "videoPlayback": {
+      "ok": false,
+      "ms": 13,
+      "error": "Error: frame.evaluate: Response"
+    },
+    "seekLikeForLike": {
+      "ok": true,
+      "ms": 98,
+      "line": {
+        "early": [
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          }
+        ]
+      },
+      "straight": {
+        "early": [
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "early",
+            "error": "Error: video error 4"
+          }
+        ],
+        "steady": [
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          },
+          {
+            "mode": "steady",
+            "error": "Error: video error 4"
+          }
+        ]
+      }
+    },
+    "node": {
+      "requests": 126,
+      "statuses": {
+        "200": 116,
+        "302": 1,
+        "400": 8,
+        "401": 1
+      },
+      "errors": [],
+      "bad": [
+        "GET /Items?Recursive=true&IncludeItemTypes=Movie 401",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=0-early-1796351672818 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=0-steady-1796351672833 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=1-early-1796351672836 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=1-steady-1796351672838 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=2-early-1796351672840 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=2-steady-1796351672842 400",
+        "GET /Videos/undefined/stream?static=true&api_key=REMOVED&try=3-early-1796351672844 400"
+      ],
+      "locations": 1,
+      "locationSample": ["web/"],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": ["jellyfin/web/serviceworker.js"]
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "A bad HTTP response code (404) was received when fetching the script.",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+    ]
+  },
+  "hass": {
+    "load": {
+      "ok": true,
+      "ms": 361
+    },
+    "login": {
+      "ok": true,
+      "ms": 6043,
+      "url": "http://hass.fam.localhost:8080/?auth_callback=1&code=REMOVED",
+      "tokenStatus": 200,
+      "websocketTriesSeenByNode": 0,
+      "bodyText": "A PROJECT FROM THE"
+    },
+    "node": {
+      "requests": 124,
+      "statuses": {
+        "200": 124
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 1,
+    "websocketSample": "WebSocket connection to 'ws://hass.fam.localhost:8080/api/websocket' failed: Error during WebSocket handshake: Unexpected response code: 200",
+    "otherConsoleErrors": ["pageerror: 1"]
+  }
+}

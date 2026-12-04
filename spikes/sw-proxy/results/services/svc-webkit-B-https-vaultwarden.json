@@ -1,0 +1,41 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "topo": "B",
+  "vaultwarden": {
+    "load": {
+      "ok": true,
+      "ms": 3216
+    },
+    "createAccount": {
+      "ok": true,
+      "ms": 2164,
+      "landed": "/setup-extension"
+    },
+    "login": {
+      "ok": true,
+      "ms": 0
+    },
+    "addItem": {
+      "ok": true,
+      "ms": 3680,
+      "status": 200,
+      "url": "/api/ciphers"
+    },
+    "node": {
+      "requests": 36,
+      "statuses": {
+        "200": 36
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 4,
+    "websocketSample": "WebSocket connection to 'wss://vaultwarden.fam.localhost:9443/notifications/hub?access_token=REMOVED",
+    "otherConsoleErrors": []
+  }
+}

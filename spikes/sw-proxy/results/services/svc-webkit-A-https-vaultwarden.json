@@ -1,0 +1,43 @@
+{
+  "browser": "webkit",
+  "version": "27.2",
+  "topo": "A",
+  "vaultwarden": {
+    "load": {
+      "ok": false,
+      "ms": 30137,
+      "error": "TimeoutError: frame.waitForSelector: Timeout 30000ms exceeded."
+    },
+    "createAccount": {
+      "ok": false,
+      "ms": 30000,
+      "error": "TimeoutError: frame.fill: Timeout 30000ms exceeded."
+    },
+    "login": {
+      "ok": false,
+      "ms": 20002,
+      "error": "TimeoutError: frame.fill: Timeout 20000ms exceeded."
+    },
+    "addItem": {
+      "ok": false,
+      "ms": 37009,
+      "error": "TimeoutError: locator.click: Timeout 30000ms exceeded."
+    },
+    "node": {
+      "requests": 1,
+      "statuses": {
+        "200": 1
+      },
+      "errors": [],
+      "bad": [],
+      "locations": 0,
+      "locationSample": [],
+      "locationsToUpstream": 0,
+      "refusedSwScripts": []
+    },
+    "websocketErrors": 0,
+    "otherConsoleErrors": [
+      "Refused to load https://vaultwarden.fam.localhost:9443/#/signup because it does not appear in the frame-ancestors directive of the Content Security Policy."
+    ]
+  }
+}

@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, firefox, webkit } from "playwright";
 import { launchOptions } from "./launch.mjs";
+import { seekSeries } from "./seekprobe.mjs";
 
 // The node's own log is read on plain http. The browser uses the HTTPS front
 // (tls/Caddyfile) when SPIKE_HTTPS=1.
@@ -25,6 +26,11 @@ const SHELL = `${BASE.scheme}://fileos.localhost:${BASE.port}`;
 const BROWSERS = { chromium, firefox, webkit };
 const MEDIA = path.resolve("../.data/media");
 const PASS = "spike-pass-1";
+// The services themselves, with no fileOS between, for the baselines.
+const STRAIGHT = {
+  immich: "http://127.0.0.1:2283",
+  jellyfin: "http://127.0.0.1:8096",
+};
 
 const browsers = (process.argv[2] || "chromium,firefox,webkit").split(",");
 const topos = (process.argv[3] || "B,A").split(",");
@@ -39,8 +45,61 @@ const origin = (svc) => `${BASE.scheme}://${svc}.fam.localhost:${BASE.port}`;
 async function nodeLog() {
   return (await fetch(NODE + "/__node/log")).json();
 }
-async function clearLog() {
+// Clears the node's log. With `t`, the log is first kept in `t.seen`, so the
+// summary at the end counts every request of the flow, not only the ones
+// after the last clear.
+async function clearLog(t) {
+  if (t) {
+    const log = await nodeLog();
+    t.seen.requests.push(...log.requests);
+    t.seen.refused_sw_scripts.push(...log.refused_sw_scripts);
+  }
   await fetch(NODE + "/__node/log", { method: "DELETE" });
+}
+
+// Seeks a video of the service's page as the service's own player does it,
+// once the video has played for 1.5 s. Gives the time to the "seeked" event
+// (the same measure as seekprobe.mjs) and to 0.5 s of playback after it.
+async function playerSeek(app) {
+  return app.evaluate(async () => {
+    const v = document.querySelector("video");
+    const seeked = new Promise((res) =>
+      v.addEventListener("seeked", res, { once: true }),
+    );
+    const a = performance.now();
+    v.currentTime = 90;
+    await seeked;
+    const seekedMs = Math.round(performance.now() - a);
+    while (v.currentTime <= 90.5) {
+      if (performance.now() - a > 30000) throw new Error("no play after seek");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return { seekedMs, playingPastMs: Math.round(performance.now() - a) };
+  });
+}
+
+// True when every seek of both series got to the end.
+function allSeeked(...series) {
+  return series.every((s) =>
+    [...s.early, ...s.steady].every((x) => x.playingPastMs !== undefined),
+  );
+}
+
+// Stops every video in the page, so a measurement after it does not share
+// the line with the service's own player.
+async function stopVideos(app) {
+  await app.evaluate(() =>
+    document.querySelectorAll("video").forEach((v) => {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    }),
+  );
+}
+
+// Takes sign-in codes and tokens out of text that goes into the results.
+function redact(text) {
+  return text.replace(/\b(code|access_token|api_key)=[^&'"\s]+/g, "$1=REMOVED");
 }
 
 function startUrl(svc, topo, p = "/") {
@@ -96,6 +155,12 @@ function summarize(log, svc) {
       .filter((r) => r.status >= 400)
       .map((r) => `${r.method} ${r.url.slice(0, 80)} ${r.status}`)
       .slice(0, 8),
+    // Every answer with a Location, and those that point at the service's
+    // own address (which would need mapping).
+    locations: rs.filter((r) => r.location).length,
+    locationSample: [
+      ...new Set(rs.filter((r) => r.location).map((r) => r.location)),
+    ].slice(0, 4),
     locationsToUpstream: rs.filter(
       (r) =>
         r.location &&
@@ -166,7 +231,8 @@ const flows = {
         });
         return (await r.json()).assets.items.map((a) => a.id);
       });
-      await clearLog();
+      t.videoId = ids[0];
+      await clearLog(t);
       await t.app.goto(origin("immich") + "/photos/" + ids[0]);
       await t.app.waitForSelector("video", { timeout: 20000 });
       await t.app.waitForFunction(
@@ -174,17 +240,7 @@ const flows = {
         null,
         { timeout: 30000 },
       );
-      const a = Date.now();
-      await t.app.evaluate(() => {
-        const v = document.querySelector("video");
-        v.currentTime = 90;
-      });
-      await t.app.waitForFunction(
-        () => document.querySelector("video")?.currentTime > 90.5,
-        null,
-        { timeout: 30000 },
-      );
-      const seekMs = Date.now() - a;
+      const seek = await playerSeek(t.app);
       const log = await nodeLog();
       const vids = log.requests.filter((r) =>
         r.url.includes("/video/playback"),
@@ -193,16 +249,40 @@ const flows = {
         path: `out/shots/${t.name}-${t.topo}${HTTPS ? "-https" : ""}-immich-video.png`,
       });
       return {
-        seekMs,
+        ...seek,
         requests: vids.length,
         ranged: vids.filter((r) => r.range).length,
         status206: vids.filter((r) => r.status === 206).length,
       };
     });
+    await step(out, "seekLikeForLike", async () => {
+      // The same video, in a <video> of our own, through the line and
+      // straight to Immich (signed in there with the API), made the same way.
+      if (!t.videoId) throw new Error("no video from the step before");
+      await stopVideos(t.app);
+      await t.app.goto(origin("immich") + "/photos");
+      await t.app.waitForURL(/\/photos/, { timeout: 20000 });
+      const src = (i, mode) =>
+        `/api/assets/${t.videoId}/video/playback?try=${i}-${mode}-${Date.now()}`;
+      const line = await seekSeries(t.app, src);
+      const p2 = await t.ctx.newPage();
+      await p2.goto(STRAIGHT.immich + "/api/server/ping");
+      await p2.evaluate(async (pass) => {
+        const r = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: "admin@spike.test", password: pass }),
+        });
+        if (!r.ok) throw new Error("straight sign-in " + r.status);
+      }, PASS);
+      const straight = await seekSeries(p2, src);
+      await p2.close();
+      return { ok: allSeeked(line, straight), line, straight };
+    });
     await step(out, "uploadThroughUi", async () => {
       await t.app.goto(origin("immich") + "/photos");
       await t.app.waitForURL(/\/photos/, { timeout: 20000 });
-      await clearLog();
+      await clearLog(t);
       const [chooser] = await Promise.all([
         page.waitForEvent("filechooser", { timeout: 15000 }),
         t.app
@@ -266,31 +346,23 @@ const flows = {
         );
         return r.Items[0].Id;
       });
+      t.videoId = id;
       await t.app.goto(origin("jellyfin") + "/web/#/details?id=" + id);
-      await clearLog();
+      await clearLog(t);
       await t.app.click("button.btnPlay", { timeout: 20000 });
       await t.app.waitForFunction(
         () => document.querySelector("video")?.currentTime > 1.5,
         null,
         { timeout: 40000 },
       );
-      const a = Date.now();
-      await t.app.evaluate(() => {
-        document.querySelector("video").currentTime = 90;
-      });
-      await t.app.waitForFunction(
-        () => document.querySelector("video")?.currentTime > 90.5,
-        null,
-        { timeout: 40000 },
-      );
-      const seekMs = Date.now() - a;
+      const seek = await playerSeek(t.app);
       await page.screenshot({
         path: `out/shots/${t.name}-${t.topo}${HTTPS ? "-https" : ""}-jellyfin-video.png`,
       });
       const log = await nodeLog();
       const vids = log.requests.filter((r) => r.url.startsWith("/Videos/"));
       return {
-        seekMs,
+        ...seek,
         mode: vids.some((r) => r.url.includes(".m3u8")) ? "hls" : "static",
         requests: vids.length,
         ranged: vids.filter((r) => r.range).length,
@@ -299,6 +371,22 @@ const flows = {
           .slice(0, 3)
           .map((r) => `${r.url.slice(0, 70)} ${r.status} ${r.range || ""}`),
       };
+    });
+    await step(out, "seekLikeForLike", async () => {
+      // The same file, in a <video> of our own, through the line and
+      // straight to Jellyfin, made the same way. The token is the one the
+      // page signed in with.
+      if (!t.videoId) throw new Error("no video from the step before");
+      await stopVideos(t.app);
+      const token = await t.app.evaluate(() => window.ApiClient.accessToken());
+      const src = (i, mode) =>
+        `/Videos/${t.videoId}/stream?static=true&api_key=${token}&try=${i}-${mode}-${Date.now()}`;
+      const line = await seekSeries(t.app, src);
+      const p2 = await t.ctx.newPage();
+      await p2.goto(STRAIGHT.jellyfin + "/System/Info/Public");
+      const straight = await seekSeries(p2, src);
+      await p2.close();
+      return { ok: allSeeked(line, straight), line, straight };
     });
   },
 
@@ -357,7 +445,7 @@ const flows = {
       path: `out/shots/${t.name}-${t.topo}${HTTPS ? "-https" : ""}-vaultwarden-vault.png`,
     });
     await step(out, "addItem", async () => {
-      await clearLog();
+      await clearLog(t);
       // A welcome dialog ("Start tour") may be open first.
       await page.waitForTimeout(2000);
       await t.app
@@ -413,7 +501,7 @@ const flows = {
       const log = await nodeLog();
       const token = log.requests.find((r) => r.url.startsWith("/auth/token"));
       return {
-        url: t.app.url().slice(0, 80),
+        url: redact(t.app.url().slice(0, 80)),
         tokenStatus: token?.status,
         websocketTriesSeenByNode: log.requests.filter((r) =>
           r.url.startsWith("/api/websocket"),
@@ -445,14 +533,22 @@ for (const name of browsers) {
       const page = await ctx.newPage();
       const consoleErrors = [];
       ctx.on("console", (m) => {
-        if (m.type() === "error") consoleErrors.push(m.text().slice(0, 160));
+        if (m.type() === "error")
+          consoleErrors.push(redact(m.text().slice(0, 160)));
       });
       page.on("pageerror", (e) =>
-        consoleErrors.push("pageerror: " + String(e).slice(0, 160)),
+        consoleErrors.push(redact("pageerror: " + String(e).slice(0, 160))),
       );
       await clearLog();
       const out = {};
-      const t = { name, topo, page, ctx, app: null };
+      const t = {
+        name,
+        topo,
+        page,
+        ctx,
+        app: null,
+        seen: { requests: [], refused_sw_scripts: [] },
+      };
       try {
         await Promise.race([
           flows[svc](t, out),
@@ -463,7 +559,17 @@ for (const name of browsers) {
       } catch (e) {
         out.flowError = String(e).split("\n")[0];
       }
-      out.node = summarize(await nodeLog(), svc);
+      const last = await nodeLog();
+      out.node = summarize(
+        {
+          requests: [...t.seen.requests, ...last.requests],
+          refused_sw_scripts: [
+            ...t.seen.refused_sw_scripts,
+            ...last.refused_sw_scripts,
+          ],
+        },
+        svc,
+      );
       const ws = consoleErrors.filter((e) => /websocket|socket\.io/i.test(e));
       out.websocketErrors = ws.length;
       out.websocketSample = ws[0];
