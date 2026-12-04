@@ -428,6 +428,14 @@ impl RetransmissionQueue {
 
         self.cwnd = self.mtu;
 
+        // fileOS fork: leave Fast Recovery when T3-rtx expires, as TCP does on an RTO (RFC 5681
+        // section 3.1 and RFC 6582 section 4). All outstanding data is now marked for
+        // retransmission, and slow start must be able to grow cwnd again. Upstream stays in Fast
+        // Recovery until the old exit point is acked. With cwnd at one MTU, and no growth while
+        // in Fast Recovery, that takes one round trip for each MTU that was in flight: a bulk
+        // sender on a link with a full queue stalled for many seconds.
+        self.fast_recovery_exit_tsn = None;
+
         // Errata: <https://datatracker.ietf.org/doc/html/rfc8540#section-3.11>
         self.partial_bytes_acked = 0;
 
@@ -2464,6 +2472,67 @@ mod tests {
         assert!(rtx.has_data_to_be_fast_retransmitted());
         assert_eq!(get_tsns(&rtx.get_chunks_for_fast_retransmit(now, MTU)), [Tsn(14)]);
         assert_eq!(rtx.cwnd(), cwnd_in_fast_recovery);
+    }
+
+    // fileOS fork: a test for the change in `handle_timeout`.
+    #[test]
+    fn a_t3_during_fast_recovery_lets_slow_start_grow() {
+        let mut now = START_TIME;
+        let events = Rc::new(RefCell::new(Events::new()));
+        let events_clone = Rc::clone(&events) as Rc<RefCell<dyn EventSink>>;
+        let mut sq = SendQueue::new(MTU, &Options::default(), events_clone);
+        let mut rtx = create_queue(false, false, events);
+
+        for _ in 0..8 {
+            add_message(&mut sq, now);
+        }
+
+        // Send TSN 10 to 17. TSN 10 is lost.
+        assert_eq!(
+            get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes))),
+            [Tsn(10), Tsn(11), Tsn(12), Tsn(13), Tsn(14), Tsn(15), Tsn(16), Tsn(17)]
+        );
+
+        // Three miss indications for TSN 10: it is fast retransmitted, and the sender goes into
+        // Fast Recovery with exit point 17.
+        for tsn in 11..=13 {
+            rtx.handle_sack(
+                now,
+                &SackChunk {
+                    cumulative_tsn_ack: Tsn(9),
+                    a_rwnd: A_RWND,
+                    gap_ack_blocks: vec![GapAckBlock::new(2, tsn - 9)],
+                    duplicate_tsns: vec![],
+                },
+            );
+        }
+        assert_eq!(get_tsns(&rtx.get_chunks_for_fast_retransmit(now, MTU)), [Tsn(10)]);
+        assert!(
+            rtx.get_handover_readiness()
+                .contains(HandoverReadiness::RETRANSMISSION_QUEUE_FAST_RECOVERY)
+        );
+
+        // The fast retransmission of TSN 10 is lost too, and T3-rtx expires. cwnd goes down to
+        // one MTU, and the sender is no longer in Fast Recovery.
+        let one_mtu = Options::default().mtu;
+        now = rtx.next_timeout().unwrap();
+        assert!(rtx.handle_timeout(now));
+        assert_eq!(rtx.cwnd(), one_mtu);
+        assert!(
+            !rtx.get_handover_readiness()
+                .contains(HandoverReadiness::RETRANSMISSION_QUEUE_FAST_RECOVERY)
+        );
+
+        // TSN 10 is sent again and acked. The cumulative ack (10) is still below the old exit
+        // point (17), but slow start grows cwnd.
+        let resent = get_tsns(&rtx.get_chunks_to_send(now, MTU, |bytes, _| sq.produce(now, bytes)));
+        assert_eq!(resent.first(), Some(&Tsn(10)));
+        handle_sack(&mut rtx, now, Tsn(10));
+        assert!(rtx.cwnd() > one_mtu, "cwnd {} did not grow after the T3 expiry", rtx.cwnd());
+        assert!(
+            !rtx.get_handover_readiness()
+                .contains(HandoverReadiness::RETRANSMISSION_QUEUE_FAST_RECOVERY)
+        );
     }
 
     #[test]

@@ -38,3 +38,11 @@ upstream.
    `47da144588680d084d8b3774320d5ac791fbf2be` ("Stop logging packets and
    socket events", 2026-11-16, after 0.1.18) as it is. It also adds its line
    to `CHANGELOG.md`.
+3. Leave Fast Recovery when T3-rtx expires
+   (`RetransmissionQueue::handle_timeout` in `src/tx/retransmission_queue.rs`).
+   Upstream kept `fast_recovery_exit_tsn`, so after a T3 expiry during Fast
+   Recovery, cwnd stayed at one MTU until the old exit point was acked. In our
+   two-socket simulation with a 100 Mbit link, 30 ms and a 50 ms queue, that
+   gave 0.22 MB/s; with the fix it gave 10.95 MB/s. TCP does the same on an
+   RTO (RFC 5681 section 3.1, RFC 6582 section 4). The C++ dcsctp in browsers
+   has the same code. Test: `a_t3_during_fast_recovery_lets_slow_start_grow`.
