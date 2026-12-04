@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use dcsctp::api::{DcSctpSocket, LifecycleId, Message, Options, PpId};
+use dcsctp::api::{DcSctpSocket, LifecycleId, Message, Options, PpId, ResetStreamsError};
 use dcsctp::api::{SendOptions, SocketEvent, SocketState, SocketTime, StreamId};
 
 use crate::poll::Wake;
@@ -113,6 +113,9 @@ pub(crate) struct RtcSctp {
     // Used to guarantee emission ordering, ResetComplete must
     // be sent after Close.
     reset_complete: VecDeque<u16>,
+    /// Stream ids the peer has reset. The channel closes only after the
+    /// messages that came before the reset are given out.
+    peer_resets: VecDeque<u16>,
     /// Events that came from the socket, to give to the caller.
     events: VecDeque<SctpEvent>,
     /// Packets from the socket to send.
@@ -121,6 +124,9 @@ pub(crate) struct RtcSctp {
     /// Sent messages that the peer has not acknowledged: lifecycle id to stream
     /// id and bytes.
     in_flight: HashMap<u64, (u16, usize)>,
+    /// The number of messages in `in_flight` for each stream id. A stream id is
+    /// here only while the number is not 0.
+    unacked: HashMap<u16, usize>,
     next_lifecycle: u64,
     /// Bytes accepted by `write` and not yet acknowledged, on all streams.
     total_buffered: usize,
@@ -155,6 +161,9 @@ enum RtcSctpState {
 struct ResetState {
     /// We asked to reset our outgoing stream.
     outgoing_requested: bool,
+    /// The reset of our outgoing stream waits until the peer has acknowledged
+    /// every message sent on it (see `reset_outgoing`).
+    outgoing_waiting: bool,
     /// The peer reset its stream to us.
     incoming_done: bool,
     /// The peer has reset its side for our outgoing stream.
@@ -384,10 +393,12 @@ impl RtcSctp {
             entries: Vec::new(),
             resets: BTreeMap::new(),
             reset_complete: VecDeque::new(),
+            peer_resets: VecDeque::new(),
             events: VecDeque::new(),
             packets: VecDeque::new(),
             pushed_back_transmit: None,
             in_flight: HashMap::new(),
+            unacked: HashMap::new(),
             next_lifecycle: 1,
             total_buffered: 0,
             last_now: now,
@@ -594,6 +605,7 @@ impl RtcSctp {
         }
 
         self.in_flight.insert(lifecycle, (id, len));
+        *self.unacked.entry(id).or_default() += 1;
         self.entries[idx].buffered += len;
         self.total_buffered += len;
         self.drain_socket();
@@ -708,22 +720,18 @@ impl RtcSctp {
                         let reset = self.resets.entry(id).or_default();
                         reset.incoming_done = true;
                         // Reset our side too, as browsers do, so the id can be used again.
+                        // This does not wait for our data on the stream: the peer has
+                        // closed the channel and drops what comes on it.
                         if !reset.outgoing_requested {
                             reset.outgoing_requested = true;
                             if self.socket.reset_streams(&[StreamId(id)]).is_err() {
                                 reset.outgoing_done = true;
                             }
                         }
-                        // Only a live entry has anything to drop. An AwaitOpen
-                        // entry is a new channel waiting on the same id: it must
-                        // not be killed by the old one going away.
-                        if let Some(entry) = entry_by_id_mut(&mut self.entries, id) {
-                            if entry.state != StreamEntryState::Closed
-                                && entry.state != StreamEntryState::AwaitOpen
-                            {
-                                entry.do_close = true;
-                            }
-                        }
+                        // fileOS fork: messages that came before the reset may
+                        // still wait in the socket. `do_poll` closes the channel
+                        // after it has given them out.
+                        self.peer_resets.push_back(id);
                         self.maybe_reset_complete(id);
                     }
                 }
@@ -744,6 +752,7 @@ impl RtcSctp {
         // No reset can complete on a dead association.
         self.resets.clear();
         self.reset_complete.clear();
+        self.peer_resets.clear();
         if !self.closing {
             self.events.push_back(SctpEvent::AssociationLost);
         }
@@ -755,6 +764,13 @@ impl RtcSctp {
             return;
         };
         self.total_buffered = self.total_buffered.saturating_sub(len);
+        if let Some(n) = self.unacked.get_mut(&id) {
+            *n -= 1;
+            if *n == 0 {
+                self.unacked.remove(&id);
+                self.start_waiting_reset(id);
+            }
+        }
         let Some(entry) = entry_by_id_mut(&mut self.entries, id) else {
             return;
         };
@@ -836,6 +852,22 @@ impl RtcSctp {
 
             if let Some(message) = self.socket.get_next_message() {
                 self.handle_message(message);
+                continue 'restart;
+            }
+
+            // The peer reset these streams, and every message that came before
+            // the reset is given out (above). Close the channels now.
+            if let Some(id) = self.peer_resets.pop_front() {
+                // Only a live entry has anything to drop. An AwaitOpen
+                // entry is a new channel waiting on the same id: it must
+                // not be killed by the old one going away.
+                if let Some(entry) = entry_by_id_mut(&mut self.entries, id) {
+                    if entry.state != StreamEntryState::Closed
+                        && entry.state != StreamEntryState::AwaitOpen
+                    {
+                        entry.do_close = true;
+                    }
+                }
                 continue 'restart;
             }
 
@@ -922,6 +954,22 @@ impl RtcSctp {
     /// Handles one message the socket has put together.
     fn handle_message(&mut self, message: Message) {
         let id = message.stream_id.0;
+
+        // fileOS fork: we closed the channel on this id and the peer has not
+        // reset its side yet, so the message is for the old channel. Drop it
+        // here; it must not be held for a new channel on the same id.
+        let live = entry_by_id(&self.entries, id).is_some_and(|e| {
+            e.state != StreamEntryState::Closed && e.state != StreamEntryState::AwaitOpen
+        });
+        let old = self
+            .resets
+            .get(&id)
+            .is_some_and(|r| r.outgoing_requested && !r.incoming_done);
+        if old && !live {
+            debug!("Drop a message on stream {}: the channel is closed", id);
+            return;
+        }
+
         let entry = stream_entry(
             &mut self.entries,
             id,
@@ -1116,6 +1164,12 @@ impl RtcSctp {
         self.pushed_back_transmit = Some(data);
     }
 
+    /// The send limit from the peer's `a=max-message-size` (0 is no limit).
+    #[cfg(test)]
+    pub(crate) fn remote_max_message_size(&self) -> u32 {
+        self.remote_max_message_size
+    }
+
     pub fn config(&self, sctp_stream_id: u16) -> Option<&ChannelConfig> {
         entry_by_id(&self.entries, sctp_stream_id).and_then(|s| s.config.as_ref())
     }
@@ -1132,16 +1186,55 @@ impl RtcSctp {
             .is_some_and(|r| r.outgoing_requested);
 
         if connected && !requested {
-            match self.socket.reset_streams(&[StreamId(stream_id)]) {
-                Ok(()) => {
-                    self.resets.entry(stream_id).or_default().outgoing_requested = true;
-                }
-                Err(e) => debug!("No reset of stream {}: {:?}", stream_id, e),
+            if let Err(e) = self.reset_outgoing(stream_id) {
+                debug!("No reset of stream {}: {:?}", stream_id, e);
             }
             self.drain_socket();
         }
 
         self.resets.contains_key(&stream_id)
+    }
+
+    /// Asks to reset our outgoing stream `id`, now or when the peer has
+    /// acknowledged every message sent on it.
+    ///
+    /// fileOS fork: dcsctp drops the messages of a stream that are queued and
+    /// not yet started when the stream is reset. So a close right after a
+    /// `write` would lose data that `write` took. Upstream str0m on sctp-proto
+    /// does not lose it: sctp-proto sends the reset only when the stream has no
+    /// unacknowledged data. We do the same, so all data written before a close
+    /// is delivered (or dropped by the partial reliability of the channel), as
+    /// in browsers.
+    fn reset_outgoing(&mut self, id: u16) -> Result<(), ResetStreamsError> {
+        if self.unacked.contains_key(&id) {
+            debug!("Stream {} reset waits for its data to be acknowledged", id);
+            let reset = self.resets.entry(id).or_default();
+            reset.outgoing_requested = true;
+            reset.outgoing_waiting = true;
+            return Ok(());
+        }
+        self.socket.reset_streams(&[StreamId(id)])?;
+        self.resets.entry(id).or_default().outgoing_requested = true;
+        Ok(())
+    }
+
+    /// Sends the reset of our outgoing stream `id` if it waits for the data on
+    /// the stream to be acknowledged, and that is now done.
+    fn start_waiting_reset(&mut self, id: u16) {
+        let Some(reset) = self.resets.get_mut(&id) else {
+            return;
+        };
+        if !reset.outgoing_waiting {
+            return;
+        }
+        reset.outgoing_waiting = false;
+        if let Err(e) = self.socket.reset_streams(&[StreamId(id)]) {
+            // The `Close` already said a reset is coming, so the id is held. No
+            // reset can come now: let the id go.
+            debug!("No reset of stream {}: {:?}", id, e);
+            self.resets.remove(&id);
+            self.reset_complete.push_back(id);
+        }
     }
 
     fn apply_remote_max_message_size(&mut self) {

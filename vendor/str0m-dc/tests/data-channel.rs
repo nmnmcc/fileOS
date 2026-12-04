@@ -914,3 +914,75 @@ pub fn channel_config_with_protocol() -> Result<(), RtcError> {
 
     Ok(())
 }
+
+/// fileOS fork: not in upstream. A close right after many writes must still
+/// deliver every message that `write` took, as upstream str0m on sctp-proto
+/// and browsers do. dcsctp drops queued messages of a stream it resets, so the
+/// fork waits with the reset until the stream's data is acknowledged.
+#[test]
+pub fn data_channel_write_then_close_delivers_everything() -> Result<(), RtcError> {
+    init_log();
+    let mut l = TestRtc::new(Peer::Left);
+    let mut r = TestRtc::new(Peer::Right);
+    l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
+    r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
+    let mut change = l.sdp_api();
+    let cid = change.add_channel("c".into());
+    let (offer, pending) = change.apply().unwrap();
+    let answer = r.rtc.sdp_api().accept_offer(offer)?;
+    l.rtc.sdp_api().accept_answer(pending, answer)?;
+    loop {
+        if l.is_connected() || r.is_connected() {
+            break;
+        }
+        progress(&mut l, &mut r)?;
+    }
+    let max = l.last.max(r.last);
+    l.last = max;
+    r.last = max;
+    loop {
+        progress(&mut l, &mut r)?;
+        let lo = l
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::ChannelOpen(id, _) if *id == cid));
+        let ro = r
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::ChannelOpen(_, _)));
+        if lo && ro {
+            break;
+        }
+        assert!(l.duration() < Duration::from_secs(10));
+    }
+
+    let mut ch = l.channel(cid).unwrap();
+    for i in 0..100u8 {
+        assert!(ch.write(true, &[i; 1000]).unwrap());
+    }
+    l.direct_api().close_data_channel(cid);
+
+    let start = l.duration();
+    while l.duration() < start + Duration::from_secs(5) {
+        progress(&mut l, &mut r)?;
+    }
+
+    let data: Vec<_> = r
+        .events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Event::ChannelData(d) => Some(d.data.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(data.len(), 100);
+    for (i, d) in data.iter().enumerate() {
+        assert_eq!(d, &vec![i as u8; 1000]);
+    }
+    assert!(
+        r.events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::ChannelClose(_)))
+    );
+    Ok(())
+}

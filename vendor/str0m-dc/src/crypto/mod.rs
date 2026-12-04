@@ -206,6 +206,9 @@ impl From<CryptoError> for DtlsError {
 }
 
 #[cfg(test)]
+mod compliance;
+
+#[cfg(test)]
 mod test {
     use super::*;
 

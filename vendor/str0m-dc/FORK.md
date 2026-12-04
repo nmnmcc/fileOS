@@ -81,6 +81,19 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
   the `Close`. Only then can the id be used again. A failed reset keeps the
   id held. An `open_stream` on an id with a reset that is not done waits up
   to 10 s, then closes.
+- **No data lost on close.** dcsctp drops the messages of a stream that are
+  queued and not yet started when the stream is reset. So after a local close
+  the fork sends the reset only when every message sent on the stream is
+  acknowledged (or dropped by the partial reliability of the channel), as
+  sctp-proto does for upstream (it waits for "no unacked data"), and as
+  browsers do. Without this, 100 writes of 1000 bytes and a close gave 11 of
+  100 messages to the peer, with no error. When the peer resets first, we
+  reset our side at once: the peer has closed the channel and drops what
+  comes on it. Messages that came before a peer reset are given out before
+  the `Close` (dcsctp can give the reset and the last messages in one
+  `handle_input`); before this, they were dropped. A message for a channel
+  we closed, from before the peer reset its side, is dropped and not held
+  for a new channel on the same id.
 - **Max message size** (RFC 8841). The remote `a=max-message-size` is the
   send limit of dcsctp (0 means no limit); a larger write is
   `SctpError::Send(MessageTooLarge)`. A larger message that comes in is
@@ -117,7 +130,9 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
 - `Cargo.toml` is ours: no features but `pii`, workspace dependencies,
   `publish = false`, an allowed cargo lint for not taking the lints of
   fileOS, and `clippy::collapsible_if` allowed (upstream's style of nested
-  `if`).
+  `if`). `serde_json` is a dev-dependency, for upstream's SDP serde tests.
+- `Rtc` is `Send` and `Sync`, as upstream (`rtc_is_send`). For this our
+  dcsctp socket is `Sync` too (its change 4).
 - The code examples that used media, `serde_json` or a crypto feature use
   data channels and `to_sdp_string` / `from_sdp_string`, and run.
 - Code that only the media used is gone (`io::DATAGRAM_MAX_PACKET_SIZE`,
@@ -131,27 +146,126 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
 
 ## Tests
 
-- Unit tests in `src/`: upstream's that are about data channels, ICE, DTLS
-  and SDP, and the new `src/sctp/tests.rs` (two `RtcSctp` joined with no
-  DTLS: DCEP, implicit ACK, negotiated channels, held messages, reset and
-  reuse, waiting opens, buffered amount, max message size, empty messages,
-  the priority policy, reliability, a lost association).
-- `tests/`: upstream's `data-channel.rs` (all 13), `data-channel-direct.rs`,
-  `dtls-fingerprint.rs`, `dtls-security.rs`, `flappy-ice-state.rs`,
-  `handshake-direct.rs`, `ice-lite-connectivity.rs`,
-  `ice-remote-binding-keepalive.rs`, `ice-restart.rs`, `idle-rtc.rs` and
-  `partial-init.rs`, on the helpers of `tests/common.rs` less media, pcap,
-  providers and SNAP. Changed:
-  - `data_channel_configured_max_message_size` ran with SNAP off and on; it
-    runs with SNAP off only.
-  - `handshake_direct_api_snap` and `sha1_fingerprint_uses_configured_provider`
-    are gone (no SNAP, one provider). `handshake-direct.rs` runs all of its
-    DTLS 1.2, 1.3 and auto pairs on ring.
-  - `reject-application.rs` is gone: it needs a media line.
-  - The tests take `str0m_netem` by its name (upstream renames it `netem`).
-- `data_channel_flood` found a dcsctp problem (a sudden 1 s delay made T3-rtx
-  expire for nothing, and cwnd took about 100 s to come back). It is fixed in
-  our dcsctp fork (its change 6); the test passes with no change to it.
+Upstream `481357da` has unit tests in `src/` and test files in `tests/`.
+Below is what the fork has of them, and why the rest is left out. In short:
+a test is left out only when it needs media (RTP, RTCP, SRTP, codecs, BWE,
+simulcast), SNAP or the crypto provider API, which the fork does not have.
+Where a test is changed to run on the fork, a `fileOS fork:` comment in it
+says how. All the tests of a file that are kept run with no change to what
+they check, unless such a comment says otherwise.
+
+### Unit tests in `src/`
+
+| File                  | Upstream | Fork | Left out, and why                                                                                                                                                                                                                                                                                       |
+| --------------------- | -------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channel.rs`          | 12       | 12   |                                                                                                                                                                                                                                                                                                         |
+| `dtls.rs`             | 2        | 2    |                                                                                                                                                                                                                                                                                                         |
+| `crypto/finger.rs`    | 1        | 1    |                                                                                                                                                                                                                                                                                                         |
+| `lib.rs`              | 4        | 4    | (`rtc_is_send` made us make the dcsctp socket `Sync`.)                                                                                                                                                                                                                                                  |
+| `config.rs`           | 8        | 7    | `enable_comfort_noise_updates_codec_config`: codecs.                                                                                                                                                                                                                                                    |
+| `change/sdp.rs`       | 17       | 8    | Media: `as_new_medias_contiguous_indices_with_non_media_changes`, `reoffer_preserves_media_extensions`, `conflicting_remote_payloads_do_not_panic`, `add_media_keeps_tilde_in_msid`, `twcc_negotiation_uses_first_media_section_for_each_pt`, `test_rtp_payload_priority` and the three simulcast tests. |
+| `sdp/data.rs`         | 74       | 16   | 57 in the codec modules (`format_params`, `sdp_parsing` of `a=rtpmap`, Opus, H.265, H.266, `no_confusion*`, `multi_codec*`) and `remote_twcc_feedback_is_explicit_and_per_payload_type`: codecs and RTCP.                                                                                              |
+| `sdp/parser.rs`       | 39       | 30   | `a=fmtp` and `a=rtpmap` parsing (five tests), static audio payload types, H.265 `sprop`, and two `a=simulcast` tests that check upstream's own rewrite of the line: the fork does not read `a=simulcast` and writes the line as it came.                                                                 |
+| `sdp/mod.rs`          | 2        | 2    |                                                                                                                                                                                                                                                                                                         |
+| `poll.rs`             | 5        | 1    | Four readiness tests of BWE and RTCP feedback.                                                                                                                                                                                                                                                          |
+| `session.rs`          | 8        | 0    | All are about RTP, RTCP, SRTP and RED. (`session_mtu_matches_config`: the fork's `Session` has no MTU; `config.rs` tests the MTU.)                                                                                                                                                                      |
+| `util/mod.rs`         | 9        | 0    | RTT from RTCP sender reports.                                                                                                                                                                                                                                                                           |
+| `util/time_tricks.rs` | 6        | 3    | NTP time: RTCP only.                                                                                                                                                                                                                                                                                    |
+| `sctp/mod.rs`         | 14       | 0    | See `sctp/tests.rs` below.                                                                                                                                                                                                                                                                              |
+| `crypto/`             | -        | 13   | `crypto/compliance.rs`: the SHA-1, SHA-256 and HMAC-SHA1 vectors of upstream's `tests/crypto-compliance.rs`, on the ring functions of the fork.                                                                                                                                                         |
+| media modules         | many     | 0    | `bwe`, `format`, `media`, `pacer`, `packet`, `rtp`, `streams`, `_internal_test_exports`: the code is gone.                                                                                                                                                                                              |
+
+`sctp/tests.rs` is new. Upstream's `sctp/mod.rs` tests are about the
+sctp-proto glue. On the dcsctp glue it has: the three readiness tests,
+`malformed_dcep_open_closes_before_idle`,
+`unexpected_dcep_on_open_stream_closes_before_idle`,
+`malformed_dcep_ack_closes_before_idle`,
+`negotiated_reuse_does_not_report_open_for_old_closed_stream`,
+`close_is_reported_before_reset_complete_when_events_are_batched`,
+`dcep_receiver_applies_reliability_params` and
+`max_payload_size_matches_mtu_minus_overhead`, written again on two joined
+`RtcSctp` with no DTLS. Left out: the two SNAP tests,
+`open_stream_out_of_band_after_remote_reset` and
+`err_stream_already_exist_in_band_returns_close` (they put sctp-proto into
+states that dcsctp does not have; `reopen_waits_for_the_reset_then_gives_up`
+tests the same time limit). The file also has new tests: DCEP, implicit
+ACK, negotiated channels, held messages, reset and reuse, waiting opens,
+buffered amount, max message size, empty messages, the priority policy,
+reliability, a lost association, and no data lost on close
+(`close_after_writes_delivers_everything`,
+`messages_before_a_peer_reset_are_given_out`,
+`peer_close_with_our_writes_queued_frees_the_id`,
+`waiting_reset_goes_out_when_partial_reliability_drops_data`).
+
+### Test files in `tests/`
+
+Kept with all their tests: `data-channel.rs` (all 13, and the new
+`data_channel_write_then_close_delivers_everything`), `data-channel-direct.rs`,
+`dtls-error-readiness.rs`, `dtls-fingerprint.rs`, `dtls-retransmit.rs` (the
+test of str0m PR #943, the timing of dimpl's `handle_timeout`),
+`dtls-security.rs`, `flappy-ice-state.rs`, `handshake-direct.rs`,
+`ice-candidates.rs` (all 9), `ice-lite-connectivity.rs`,
+`ice-remote-binding-keepalive.rs`, `ice-restart.rs`, `idle-rtc.rs`,
+`mtu-compliance.rs` (all 3) and `partial-init.rs`, on the helpers of
+`tests/common.rs` less media, pcap, providers and SNAP. The tests take
+`str0m_netem` by its name (upstream renames it `netem`). Changes:
+
+- `data_channel_configured_max_message_size` ran with SNAP off and on; it
+  runs with SNAP off only.
+- `handshake_direct_api_snap` and `sha1_fingerprint_uses_configured_provider`
+  are gone (no SNAP, one provider). `handshake-direct.rs` runs all of its
+  DTLS 1.2, 1.3 and auto pairs on ring.
+- `mtu-compliance.rs`: the audio m-line and its writes are gone; the data
+  channel traffic is the same.
+- `ice-candidates.rs`: the two tests with rejected m-lines get the offer with
+  an audio m-line as text (the fork can not add media), and the fork refuses
+  that line. `ice_custom_credentials` reads the credentials through the
+  direct API, not `_internal_test_exports`.
+
+Kept in part:
+
+- `api-errors.rs`: 3 of 6. Left out: two tests of media directions and
+  `api_operations_after_disconnect` (it writes RTP).
+- `config-validation.rs`: 2 of 11. `config_fingerprint_verification_disabled`
+  without `set_rtp_mode`; `config_clone_multiple_instances` with data
+  channel settings in place of the media reordering settings. The other 9
+  test media settings (reordering, raw packets, stats, RTCP intervals, send
+  buffers).
+- `dtls-close.rs`: 2 of 3. `close_sends_rtcp_bye_for_local_senders` is RTCP.
+- `sdp-negotiation.rs`: 2 of 30. `snap_sdp_neither_enabled` as it is.
+  `snap_sdp_offerer_only_enabled` puts an `a=sctp-init` (good, and broken as
+  in `snap_sdp_malformed_base64_ignored`) into the offer as text; it checks
+  that the fork answers with no `a=sctp-init` and that the normal handshake
+  works (upstream checks for the opposite, as it has SNAP). Left out: 19
+  media tests and 9 SNAP tests that need SNAP on the answerer or a
+  renegotiation with media.
+- `reject-application.rs`: the offer gets its video m-line as text, with no
+  SNAP. The fork refuses the video line too, so the answer's BUNDLE group is
+  empty (upstream's has the video mid), and `r.rtc.media(..)` is not checked.
+- `sdp-unique-mids.rs`: 1 of 5. `offer_with_duplicate_mids_is_rejected`
+  gets its audio m-line as text. The other 4 need an offer or an answer
+  that the fork makes with media.
+- `pii.rs` (run with `--features pii`; `check` does not): the data channel
+  takes the place of RTP, and addresses are found by hand, not with `regex`.
+
+Left out:
+
+- `crypto-compliance.rs`: on the provider API; its SHA-1, SHA-256 and
+  HMAC-SHA1 parts are in `src/crypto/compliance.rs`, the SRTP parts have no
+  code to test.
+- `random-provider.rs`, `sctp-random.rs`, `sctp-random-direct.rs`,
+  `sctp-random-first-provider.rs`, `sctp-random-sdp.rs`,
+  `sctp-random-snap.rs`: they put a random source into the crypto provider.
+  The fork's random bytes come from ring only.
+- `sdp-m-recycle.rs`, `malformed-packet-injection.rs`
+  (SRTP, SRTCP, REMB, TWCC), `network-conditions.rs`, `poll-scaling.rs`,
+  `stale-network-time-after-pause.rs`, `writer-borrow.rs`, and every other
+  file that adds media or sends RTP or RTCP (`abs-capture-time.rs` to
+  `vla.rs`, `bwe/`, `drv_input.rs`).
+
+`data_channel_flood` found a dcsctp problem (a sudden 1 s delay made T3-rtx
+expire for nothing, and cwnd took about 100 s to come back). It is fixed in
+our dcsctp fork (its change 6); the test passes with no change to it.
 
 ## The gate (2026-12-05, a Mac with Apple silicon)
 

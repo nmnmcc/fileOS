@@ -138,3 +138,58 @@ macro_rules! sdp_ser {
 
 sdp_ser!(SdpOffer, "Offer", "offer");
 sdp_ser!(SdpAnswer, "Answer", "answer");
+
+// fileOS fork: upstream's unit tests of this file. serde_json is a
+// dev-dependency of the fork for them.
+#[cfg(test)]
+mod upstream_test {
+    use crate::VERSION;
+    use crate::ids::SessionId;
+
+    use super::*;
+
+    fn sdp() -> Sdp {
+        Sdp {
+            session: Session {
+                id: SessionId::from(123_u64),
+                attrs: vec![],
+                bw: None,
+            },
+            media_lines: vec![],
+        }
+    }
+
+    #[test]
+    fn serialize_deserialize_offer() {
+        let offer = SdpOffer(sdp());
+        let json = serde_json::to_string(&offer).unwrap();
+
+        let expected = format!(
+            "{{\"type\":\"offer\",\"sdp\":\
+             \"v=0\\r\\no=str0m-{VERSION} 123 2 \
+             IN IP4 0.0.0.0\\r\\ns=-\\r\\nt=0 0\\r\\n\"}}"
+        );
+        assert_eq!(json, expected);
+
+        let offer2: SdpOffer = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(offer, offer2);
+    }
+
+    #[test]
+    fn serialize_deserialize_answer() {
+        let answer = SdpAnswer(sdp());
+        let json = serde_json::to_string(&answer).unwrap();
+
+        let expected = format!(
+            "{{\"type\":\"answer\",\"sdp\":\
+             \"v=0\\r\\no=str0m-{VERSION} 123 2 \
+             IN IP4 0.0.0.0\\r\\ns=-\\r\\nt=0 0\\r\\n\"}}"
+        );
+        assert_eq!(json, expected);
+
+        let answer2: SdpAnswer = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(answer, answer2);
+    }
+}

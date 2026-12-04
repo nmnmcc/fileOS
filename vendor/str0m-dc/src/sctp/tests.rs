@@ -368,6 +368,132 @@ fn close_resets_both_ways_and_frees_the_id() {
     assert_eq!(p.take_b_data(), vec![(0, true, b"again".to_vec())]);
 }
 
+/// dcsctp drops queued messages of a stream it resets. A close right after
+/// writes must still deliver every message, and the id is free after that.
+#[test]
+fn close_after_writes_delivers_everything() {
+    let mut p = Pair::new();
+    p.a.open_stream(0, ChannelConfig::default());
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.b_events, 0));
+    for i in 0..100u8 {
+        assert_eq!(p.a.write(0, true, &[i; 1000]).unwrap(), 1000);
+    }
+    p.a.close_stream(0);
+    p.run(Duration::from_secs(5));
+    let data = p.take_b_data();
+    assert_eq!(data.len(), 100);
+    for (i, (id, binary, d)) in data.iter().enumerate() {
+        assert_eq!((*id, *binary), (0, true));
+        assert_eq!(d, &vec![i as u8; 1000]);
+    }
+    assert!(
+        p.b_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Close { id: 0, .. }))
+    );
+    assert!(
+        p.a_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::StreamResetComplete { id: 0 }))
+    );
+    assert!(
+        p.b_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::StreamResetComplete { id: 0 }))
+    );
+}
+
+/// When the peer resets its stream, we reset ours at once, even with data
+/// queued on it: the peer has closed the channel and would drop that data.
+#[test]
+fn peer_close_with_our_writes_queued_frees_the_id() {
+    let mut p = Pair::new();
+    p.a.open_stream(0, ChannelConfig::default());
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.b_events, 0));
+    p.b_events.clear();
+    for i in 0..100u8 {
+        p.b.write(0, true, &[i; 1000]).unwrap();
+    }
+    p.a.close_stream(0);
+    p.run(Duration::from_secs(5));
+    assert_eq!(p.b.available(), DEFAULT_MAX_BUFFERED_AMOUNT);
+    assert!(
+        p.b_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Close { id: 0, .. }))
+    );
+    for events in [&p.a_events, &p.b_events] {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SctpEvent::StreamResetComplete { id: 0 }))
+        );
+    }
+    // a closed the channel: nothing of b's data is given to a.
+    assert!(
+        !p.a_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::Data { .. }))
+    );
+}
+
+/// A peer (a browser, say) may send its reset right after its last message,
+/// before it is acknowledged. Messages that came before the reset are given out
+/// before the channel closes.
+#[test]
+fn messages_before_a_peer_reset_are_given_out() {
+    let mut p = Pair::new();
+    p.a.open_stream(0, ChannelConfig::default());
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.b_events, 0));
+    p.b_events.clear();
+    for i in 0..3u8 {
+        p.a.write(0, true, &[i; 100]).unwrap();
+    }
+    // Reset at once, as a peer that does not wait for the acks.
+    p.a.socket.reset_streams(&[StreamId(0)]).unwrap();
+    p.a.drain_socket();
+    p.a.resets.entry(0).or_default().outgoing_requested = true;
+    p.a.entries[0].do_close = true;
+    p.run(Duration::from_millis(500));
+    let data = p.take_b_data();
+    assert_eq!(data.len(), 3);
+    let close = p
+        .b_events
+        .iter()
+        .any(|e| matches!(e, SctpEvent::Close { id: 0, .. }));
+    assert!(close);
+}
+
+/// With a lifetime, a message that can not be delivered is dropped, and then
+/// the waiting reset goes out.
+#[test]
+fn waiting_reset_goes_out_when_partial_reliability_drops_data() {
+    let mut p = Pair::new();
+    let config = ChannelConfig {
+        ordered: false,
+        reliability: Reliability::MaxPacketLifetime { lifetime: 100 },
+        ..Default::default()
+    };
+    p.a.open_stream(0, config);
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.b_events, 0));
+    p.drop_a_to_b = true;
+    p.a.write(0, true, &[1; 1000]).unwrap();
+    p.a.close_stream(0);
+    p.run(Duration::from_millis(500));
+    p.drop_a_to_b = false;
+    p.run(Duration::from_secs(5));
+    assert_eq!(p.a.buffered_amount(0), 0);
+    assert!(
+        p.a_events
+            .iter()
+            .any(|e| matches!(e, SctpEvent::StreamResetComplete { id: 0 }))
+    );
+}
+
 #[test]
 fn reopen_waits_for_the_reset_then_gives_up() {
     let mut p = Pair::new();
@@ -513,4 +639,215 @@ fn close_after_connected_is_graceful() {
             .iter()
             .all(|e| !matches!(e, SctpEvent::AssociationLost))
     );
+}
+
+// fileOS fork: upstream's tests of its sctp-proto glue, on the dcsctp glue.
+// Where upstream writes straight to the sctp-proto association, these send
+// straight on the dcsctp socket.
+
+/// Sends a DCEP message straight on the socket, not through `RtcSctp`.
+fn send_raw_dcep(sctp: &mut RtcSctp, id: u16, payload: &[u8]) {
+    let message = Message::new(
+        StreamId(id),
+        PpId(PPID_DCEP),
+        Bytes::copy_from_slice(payload),
+    );
+    sctp.socket.send(message, &SendOptions::default()).unwrap();
+    sctp.drain_socket();
+}
+
+/// Gives the packets `from` has made to `to`, with no poll of `from`.
+fn transfer_packets(now: Instant, from: &mut RtcSctp, to: &mut RtcSctp) {
+    for packet in std::mem::take(&mut from.packets) {
+        to.handle_input(now, &packet);
+    }
+}
+
+fn assert_close_before_idle(sctp: &mut RtcSctp, id: u16) {
+    for _ in 0..100 {
+        match sctp.poll() {
+            Some(SctpEvent::Close {
+                id: closed,
+                reset_pending,
+            }) => {
+                assert_eq!(closed, id);
+                assert!(reset_pending, "the malformed stream must start a reset");
+                return;
+            }
+            Some(_) => {}
+            None => panic!("SCTP reported idle before draining the deferred close"),
+        }
+    }
+    panic!("SCTP did not finish draining");
+}
+
+#[test]
+fn malformed_dcep_open_closes_before_idle() {
+    let mut p = Pair::new();
+    // Send an actual SCTP DATA chunk with an invalid DCEP OPEN body.
+    send_raw_dcep(&mut p.a, 0, &[0xff]);
+    let now = p.now;
+    transfer_packets(now, &mut p.a, &mut p.b);
+    assert_close_before_idle(&mut p.b, 0);
+}
+
+#[test]
+fn unexpected_dcep_on_open_stream_closes_before_idle() {
+    let mut p = Pair::new();
+    let config = ChannelConfig {
+        negotiated: Some(0),
+        ..Default::default()
+    };
+    p.a.open_stream(0, config.clone());
+    p.b.open_stream(0, config);
+    assert!(matches!(p.a.poll(), Some(SctpEvent::Open { id: 0, .. })));
+    assert!(matches!(p.b.poll(), Some(SctpEvent::Open { id: 0, .. })));
+    send_raw_dcep(&mut p.a, 0, &[2]);
+    let now = p.now;
+    transfer_packets(now, &mut p.a, &mut p.b);
+    assert_close_before_idle(&mut p.b, 0);
+}
+
+#[test]
+fn malformed_dcep_ack_closes_before_idle() {
+    let mut p = Pair::new();
+    let now = p.now;
+    p.a.open_stream(0, ChannelConfig::default());
+    while let Some(event) = p.a.poll() {
+        if let SctpEvent::Transmit { packets } = event {
+            for packet in packets {
+                p.b.handle_input(now, &packet);
+            }
+        }
+    }
+    assert_eq!(
+        entry_by_id(&p.a.entries, 0).unwrap().state,
+        StreamEntryState::AwaitDcepAck
+    );
+    // Bypass b's DCEP handler (b is not polled) to return a malformed ACK.
+    send_raw_dcep(&mut p.b, 0, &[0xff]);
+    transfer_packets(now, &mut p.b, &mut p.a);
+    assert_close_before_idle(&mut p.a, 0);
+}
+
+/// Upstream puts an old sctp-proto stream that is still closing under the new
+/// entry. Here the old channel's reset can not finish (its packets are lost),
+/// and a negotiated channel on the same id must not open while it waits.
+#[test]
+fn negotiated_reuse_does_not_report_open_for_old_closed_stream() {
+    let mut p = Pair::new();
+    let config = ChannelConfig {
+        label: "old".to_string(),
+        negotiated: Some(0),
+        ..Default::default()
+    };
+    p.a.open_stream(0, config.clone());
+    p.b.open_stream(0, config);
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.a_events, 0));
+    p.drop_a_to_b = true;
+    p.a.close_stream(0);
+    p.pump();
+    p.a_events.clear();
+
+    p.a.open_stream(
+        0,
+        ChannelConfig {
+            label: "replacement".to_string(),
+            negotiated: Some(0),
+            ..Default::default()
+        },
+    );
+    p.run(Duration::from_secs(1));
+    assert!(
+        !opened(&p.a_events, 0),
+        "replacement was reported open while the old stream still exists"
+    );
+}
+
+#[test]
+fn close_is_reported_before_reset_complete_when_events_are_batched() {
+    let mut p = Pair::new();
+    let now = p.now;
+    let config = ChannelConfig {
+        label: "batched-close".to_string(),
+        negotiated: Some(0),
+        ..Default::default()
+    };
+    p.a.open_stream(0, config.clone());
+    p.b.open_stream(0, config);
+    assert!(matches!(p.a.poll(), Some(SctpEvent::Open { id: 0, .. })));
+    assert!(matches!(p.b.poll(), Some(SctpEvent::Open { id: 0, .. })));
+
+    p.a.close_stream(0);
+    assert!(matches!(p.a.poll(), Some(SctpEvent::Close { id: 0, .. })));
+
+    // Move all reset packets in both directions without polling application
+    // events. This batches the peer reset and the reset completion on b,
+    // which is valid for a sans-I/O caller.
+    for _ in 0..4 {
+        transfer_packets(now, &mut p.a, &mut p.b);
+        transfer_packets(now, &mut p.b, &mut p.a);
+    }
+
+    // a gave its Close above; b must give its Close first.
+    for (sctp, mut closed) in [(&mut p.a, true), (&mut p.b, false)] {
+        for _ in 0..10 {
+            match sctp.poll() {
+                Some(SctpEvent::Close { id: 0, .. }) => closed = true,
+                Some(SctpEvent::StreamResetComplete { id: 0 }) => {
+                    assert!(closed, "ResetComplete was reported before Close");
+                    break;
+                }
+                Some(_) => {}
+                None => panic!("the reset did not complete"),
+            }
+        }
+    }
+}
+
+/// The DCEP-receiving side of an in-band channel must apply the DcepOpen
+/// reliability parameters (here: unordered) to what it sends.
+#[test]
+fn dcep_receiver_applies_reliability_params() {
+    let mut p = Pair::new();
+    p.a.open_stream(
+        0,
+        ChannelConfig {
+            ordered: false,
+            ..Default::default()
+        },
+    );
+    p.run(Duration::from_millis(10));
+    assert!(opened(&p.b_events, 0));
+
+    let payload = b"from dcep receiver";
+    p.b.write(0, true, payload).unwrap();
+    let wire: Vec<u8> = std::mem::take(&mut p.b.packets)
+        .into_iter()
+        .flatten()
+        .collect();
+    let pos = wire
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    // The flags byte is the second byte of the chunk: 16 bytes before the
+    // payload in DATA (type 0), 20 in I-DATA (type 64). 0x04 is the U flag.
+    let flags = if wire[pos - 16] == 0 {
+        wire[pos - 15]
+    } else {
+        assert_eq!(wire[pos - 20], 64, "a DATA or I-DATA chunk");
+        wire[pos - 19]
+    };
+    assert!(flags & 0x04 != 0, "DCEP receiver should send unordered");
+}
+
+#[test]
+fn max_payload_size_matches_mtu_minus_overhead() {
+    let now = Instant::now();
+    let overhead = crate::io::MAX_DTLS_OVERHEAD;
+    let default_sctp = new_sctp(now);
+    assert_eq!(default_sctp.sctp_mtu(), DATAGRAM_MTU_TARGET - overhead);
+    let small_sctp = RtcSctp::new(900, LOCAL_MAX_MESSAGE_SIZE, DEFAULT_RECEIVE_WINDOW, now);
+    assert_eq!(small_sctp.sctp_mtu(), 900 - overhead);
 }

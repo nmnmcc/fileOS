@@ -496,3 +496,634 @@ where
 {
     choice((crlf().map(|_| ()), newline().map(|_| ()), eof()))
 }
+
+// fileOS fork: upstream's unit tests of this file, less the ones that use
+// what the fork does not have (see FORK.md).
+#[cfg(test)]
+mod upstream_test {
+    use super::*;
+    use crate::io::Protocol;
+    use crate::io::TcpType;
+
+    #[test]
+    fn line_a() {
+        assert_eq!(
+            line(letter(), any_value()).parse("a=mid:0"),
+            Ok(("mid:0".to_string(), ""))
+        )
+    }
+
+    #[test]
+    fn line_end_crlf() {
+        assert_eq!(line_end().parse("\r\n"), Ok(((), "")));
+    }
+
+    #[test]
+    fn line_end_lf() {
+        assert_eq!(line_end().parse("\n"), Ok(((), "")));
+    }
+
+    #[test]
+    fn line_end_eof() {
+        assert_eq!(line_end().parse(""), Ok(((), "")));
+    }
+
+    #[test]
+    fn typed_line_v() {
+        assert_eq!(typed_line('v', token('0')).parse("v=0"), Ok(('0', "")))
+    }
+
+    #[test]
+    fn attribute_line_flag_foo() {
+        assert_eq!(attribute_line_flag("foo").parse("a=foo"), Ok(((), "")))
+    }
+
+    #[test]
+    fn attribute_line_foo_bar() {
+        assert_eq!(
+            attribute_line("foo", any_value()).parse("a=foo:bar"),
+            Ok(("bar".to_string(), ""))
+        )
+    }
+
+    #[test]
+    fn session_attribute_line_simple() {
+        let x = session_attribute_line().parse("a=ice-lite");
+        assert_eq!(x, Ok((SessionAttribute::IceLite, "")));
+    }
+
+    #[test]
+    fn session_attribute_line_finger() {
+        let x = session_attribute_line().parse("a=fingerprint:sha-256 45:AD:5C:82:F8:BE");
+        assert_eq!(
+            x,
+            Ok((
+                SessionAttribute::Fingerprint(Fingerprint {
+                    hash_func: "sha-256".to_string(),
+                    bytes: vec![69, 173, 92, 130, 248, 190],
+                }),
+                ""
+            ))
+        );
+    }
+
+    #[test]
+    fn media_attribute_line_rid_simple() {
+        let x = media_attribute_line().parse("a=rid:lo send").unwrap();
+        assert_eq!("a=rid:lo send\r\n", x.0.to_string());
+    }
+
+    #[test]
+    fn media_attribute_line_rid_pt() {
+        let x = media_attribute_line()
+            .parse("a=rid:lo send pt=99,100")
+            .unwrap();
+        assert_eq!("a=rid:lo send pt=99,100\r\n", x.0.to_string());
+    }
+
+    #[test]
+    fn media_attribute_line_rid_restr() {
+        let x = media_attribute_line()
+            .parse("a=rid:lo send max-br=64000;max-height=360")
+            .unwrap();
+        assert_eq!(
+            "a=rid:lo send max-br=64000;max-height=360\r\n",
+            x.0.to_string()
+        );
+    }
+
+    #[test]
+    fn media_attribute_line_rid_pt_restr() {
+        let x = media_attribute_line()
+            .parse("a=rid:lo send pt=99,100;max-br=64000;max-height=360")
+            .unwrap();
+        assert_eq!(
+            "a=rid:lo send pt=99,100;max-br=64000;max-height=360\r\n",
+            x.0.to_string()
+        );
+    }
+
+    #[test]
+    fn media_attribute_line_simulcast() {
+        let x = media_attribute_line()
+            .parse("a=simulcast:send 3;4")
+            .unwrap();
+        assert_eq!("a=simulcast:send 3;4\r\n", x.0.to_string());
+    }
+
+    #[test]
+    fn media_attribute_line_simulcast_send_recv() {
+        let x = media_attribute_line()
+            .parse("a=simulcast:send 2;3 recv 4")
+            .unwrap();
+        assert_eq!("a=simulcast:send 2;3 recv 4\r\n", x.0.to_string());
+    }
+
+    #[test]
+    fn media_line_simple() {
+        let m = media_line().parse("m=audio 9 UDP/TLS/RTP/SAVPF 10\r\n");
+        assert_eq!(
+            m,
+            Ok((
+                (MediaType::Audio, "9".into(), Proto::Srtp, vec![10.into()],),
+                ""
+            ))
+        );
+    }
+
+    #[test]
+    fn session_parser_simple() {
+        let sdp = "v=0\n\
+            o=- 6564425948916445306 2 IN IP4 127.0.0.1\n\
+            s=-\n\
+            t=0 0\n\
+            a=group:BUNDLE 0\n\
+            a=msid-semantic: WMS\n\
+            m=application 9 DTLS/SCTP 5000\n\
+            ";
+        assert_eq!(
+            session_parser().parse(sdp),
+            Ok((
+                Session {
+                    id: 6_564_425_948_916_445_306.into(),
+                    bw: None,
+                    attrs: vec![
+                        SessionAttribute::Group {
+                            typ: "BUNDLE".into(),
+                            mids: vec!["0".into()],
+                        },
+                        SessionAttribute::Unused("msid-semantic: WMS".into())
+                    ],
+                },
+                "m=application 9 DTLS/SCTP 5000\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn session_parser_group_without_mids() {
+        for group in ["a=group:BUNDLE\r\n", "a=group:BUNDLE \r\n"] {
+            let sdp = format!(
+                "v=0\r\n\
+                o=- 6564425948916445306 2 IN IP4 127.0.0.1\r\n\
+                s=-\r\n\
+                t=0 0\r\n\
+                {group}"
+            );
+            let (session, rest) = session_parser().parse(sdp.as_str()).unwrap();
+            assert_eq!(
+                session.attrs,
+                vec![SessionAttribute::Group {
+                    typ: "BUNDLE".into(),
+                    mids: vec![],
+                }]
+            );
+            assert_eq!(rest, "");
+        }
+    }
+
+    #[test]
+    fn session_parser_named_session() {
+        // A session name other than "-".
+        let sdp = "v=0\r\n\
+            o=publisher 4489045141692799359 2 IN IP4 127.0.0.1\r\n\
+            s=NamedPublishSession\r\n\
+            t=0 0\r\n\
+            a=group:BUNDLE 0 1\r\n\
+            a=extmap-allow-mixed\r\n\
+            a=msid-semantic: WMS\r\n";
+        assert_eq!(
+            session_parser().parse(sdp),
+            Ok((
+                Session {
+                    id: 4_489_045_141_692_799_359.into(),
+                    bw: None,
+                    attrs: vec![
+                        SessionAttribute::Group {
+                            typ: "BUNDLE".into(),
+                            mids: vec!["0".into(), "1".into()],
+                        },
+                        SessionAttribute::Unused("extmap-allow-mixed".into()),
+                        SessionAttribute::Unused("msid-semantic: WMS".into()),
+                    ],
+                },
+                ""
+            ))
+        );
+    }
+
+    #[test]
+    fn session_parser_space_session_name() {
+        // "If a session has no meaningful name, the value "s= " SHOULD be used
+        // (i.e., a single space as the session name)." (RFC 8866 section 5.3)
+        let sdp = "v=0\n\
+            o=- 6564425948916445306 2 IN IP4 127.0.0.1\n\
+            s= \n\
+            t=0 0\n\
+            ";
+        assert_eq!(
+            session_parser().parse(sdp),
+            Ok((
+                Session {
+                    id: 6_564_425_948_916_445_306.into(),
+                    bw: None,
+                    attrs: vec![],
+                },
+                ""
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_sdp_firefox() {
+        let sdp = "v=0\r\n\
+            o=mozilla...THIS_IS_SDPARTA-83.0 7052848360639826063 0 IN IP4 0.0.0.0\r\n\
+            s=-\r\n\
+            t=0 0\r\n\
+            a=fingerprint:sha-256 \
+                37:FC:96:B5:73:98:E6:F9:C5:0B:D9:EE:B1:F8:D0:01:07:2E:75:E8:6C:A4:32:A7:DC:63:\
+                99:5E:68:5C:BF:FB\r\n\
+            a=ice-options:trickle\r\n\
+            a=msid-semantic:WMS *\r\n";
+
+        assert_eq!(
+            sdp_parser().parse(sdp),
+            Ok((
+                Sdp {
+                    session: Session {
+                        id: 7052848360639826063.into(),
+                        bw: None,
+                        attrs: vec![
+                            SessionAttribute::Fingerprint(Fingerprint {
+                                hash_func: "sha-256".into(),
+                                bytes: vec![
+                                    0x37, 0xFC, 0x96, 0xB5, 0x73, 0x98, 0xE6, 0xF9, 0xC5, 0x0B,
+                                    0xD9, 0xEE, 0xB1, 0xF8, 0xD0, 0x01, 0x07, 0x2E, 0x75, 0xE8,
+                                    0x6C, 0xA4, 0x32, 0xA7, 0xDC, 0x63, 0x99, 0x5E, 0x68, 0x5C,
+                                    0xBF, 0xFB
+                                ]
+                            }),
+                            SessionAttribute::IceOptions("trickle".to_string()),
+                            SessionAttribute::MsidSemantic {
+                                semantic: "WMS".into(),
+                                stream_ids: vec!["*".into()]
+                            },
+                        ]
+                    },
+                    media_lines: vec![]
+                },
+                ""
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_offer_sdp_firefox() {
+        let sdp = "v=0\r\n\
+            o=mozilla...THIS_IS_SDPARTA-84.0 9033133899747520364 1 IN IP4 0.0.0.0\r\n\
+            s=-\r\n\
+            t=0 0\r\n\
+            a=fingerprint:sha-256 \
+                AE:DC:49:AE:CA:55:35:CB:4E:FA:FE:70:99:30:C0:14:C3:B8:06:80:1F:A9:DA:9A:7C:FB:\
+                B7:20:AB:83:60:45\r\n\
+            a=group:BUNDLE 0\r\n\
+            a=ice-options:trickle\r\n\
+            a=msid-semantic:WMS *\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 109 9 0 8 101\r\n\
+            c=IN IP4 0.0.0.0\r\n\
+            a=sendonly\r\n\
+            a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n\
+            a=extmap:2/recvonly urn:ietf:params:rtp-hdrext:csrc-audio-level\r\n\
+            a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid\r\n\
+            a=fmtp:109 maxplaybackrate=48000;stereo=1;useinbandfec=1\r\n\
+            a=fmtp:101 0-15\r\n\
+            a=ice-pwd:cd25258044061ec2ecc73378eb3dc6a3\r\n\
+            a=ice-ufrag:c1e284ad\r\n\
+            a=mid:0\r\n\
+            a=msid:- {5c7f12e5-b4bd-7142-9a06-2885a2d1cb66}\r\n\
+            a=rtcp-mux\r\n\
+            a=rtpmap:109 opus/48000/2\r\n\
+            a=rtpmap:9 G722/8000/1\r\n\
+            a=rtpmap:0 PCMU/8000\r\n\
+            a=rtpmap:8 PCMA/8000\r\n\
+            a=rtpmap:101 telephone-event/8000/1\r\n\
+            a=setup:actpass\r\n\
+            a=ssrc:1481683531 cname:{326ec0d2-d1ae-974c-b1ad-aea85cdfa0ad}\r\n";
+
+        let parsed = sdp_parser().parse(sdp);
+
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn parse_offer_sdp_chrome() {
+        let sdp = "v=0\r\n\
+            o=- 5058682828002148772 3 IN IP4 127.0.0.1\r\n\
+            s=-\r\n\
+            t=0 0\r\n\
+            a=group:BUNDLE 0\r\n\
+            a=msid-semantic: WMS 5UUdwiuY7OML2EkQtF38pJtNP5v7In1LhjEK\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 111 103 104 9 0 8 106 105 13 110 112 113 126\r\n\
+            c=IN IP4 0.0.0.0\r\n\
+            a=rtcp:9 IN IP4 0.0.0.0\r\n\
+            a=ice-ufrag:S5hk\r\n\
+            a=ice-pwd:0zV/Yu3y8aDzbHgqWhnVQhqP\r\n\
+            a=ice-options:trickle\r\n\
+            a=fingerprint:sha-256 \
+                8C:64:ED:03:76:D0:3D:B4:88:08:91:64:08:80:A8:C6:5A:BF:8B:4E:38:27:96:CA:08:49:\
+                25:73:46:60:20:DC\r\n\
+            a=setup:actpass\r\n\
+            a=mid:0\r\n\
+            a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\r\n\
+            a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n\
+            a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n\
+            a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n\
+            a=extmap:5 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id\r\n\
+            a=extmap:6 urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id\r\n\
+            a=sendrecv\r\n\
+            a=msid:5UUdwiuY7OML2EkQtF38pJtNP5v7In1LhjEK f78dde68-7055-4e20-bb37-433803dd1ed1\r\n\
+            a=rtcp-mux\r\n\
+            a=rtpmap:111 opus/48000/2\r\n\
+            a=rtcp-fb:111 transport-cc\r\n\
+            a=fmtp:111 minptime=10;useinbandfec=1\r\n\
+            a=rtpmap:103 ISAC/16000\r\n\
+            a=rtpmap:104 ISAC/32000\r\n\
+            a=rtpmap:9 G722/8000\r\n\
+            a=rtpmap:0 PCMU/8000\r\n\
+            a=rtpmap:8 PCMA/8000\r\n\
+            a=rtpmap:106 CN/32000\r\n\
+            a=rtpmap:105 CN/16000\r\n\
+            a=rtpmap:13 CN/8000\r\n\
+            a=rtpmap:110 telephone-event/48000\r\n\
+            a=rtpmap:112 telephone-event/32000\r\n\
+            a=rtpmap:113 telephone-event/16000\r\n\
+            a=rtpmap:126 telephone-event/8000\r\n\
+            a=ssrc:3948621874 cname:xeXs3aE9AOBn00yJ\r\n\
+            a=ssrc:3948621874 msid:5UUdwiuY7OML2EkQtF38pJtNP5v7In1LhjEK \
+                f78dde68-7055-4e20-bb37-433803dd1ed1\r\n\
+            a=ssrc:3948621874 mslabel:5UUdwiuY7OML2EkQtF38pJtNP5v7In1LhjEK\r\n\
+            a=ssrc:3948621874 label:f78dde68-7055-4e20-bb37-433803dd1ed1\r\n\
+            ";
+
+        let parsed = sdp_parser().parse(sdp);
+
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn parse_offer_sdp_ffmpeg_whip() {
+        // ffmpeg -re \
+        //   -f lavfi -i "testsrc=size=640x480:rate=30" \
+        //   -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+        //   -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 60 -tune zerolatency \
+        //   -c:a libopus -ar 48000 -ac 2 \
+        //   -f whip "http://127.0.0.1:8080/whip"
+        let sdp = "v=0\r\n\
+            o=FFmpeg 4489045141692799359 2 IN IP4 127.0.0.1\r\n\
+            s=FFmpegPublishSession\r\n\
+            t=0 0\r\n\
+            a=group:BUNDLE 0 1\r\n\
+            a=extmap-allow-mixed\r\n\
+            a=msid-semantic: WMS\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
+            c=IN IP4 0.0.0.0\r\n\
+            a=ice-ufrag:08a9c3f4\r\n\
+            a=ice-pwd:a202d23be47d1decaa6f67d04d4e6c16\r\n\
+            a=fingerprint:sha-256 21:69:7C:46:D3:DC:4D:D3:66:61:5C:C5:6A:0B:F7:36\
+            :BD:91:A9:2A:FF:BC:1A:59:D9:38:38:C8:E2:A4:8D:AF\r\n\
+            a=setup:passive\r\n\
+            a=mid:0\r\n\
+            a=sendonly\r\n\
+            a=msid:FFmpeg audio\r\n\
+            a=rtcp-mux\r\n\
+            a=rtpmap:111 opus/48000/2\r\n\
+            a=ssrc:3166090378 cname:FFmpeg\r\n\
+            a=ssrc:3166090378 msid:FFmpeg audio\r\n\
+            m=video 9 UDP/TLS/RTP/SAVPF 106 105\r\n\
+            c=IN IP4 0.0.0.0\r\n\
+            a=ice-ufrag:08a9c3f4\r\n\
+            a=ice-pwd:a202d23be47d1decaa6f67d04d4e6c16\r\n\
+            a=fingerprint:sha-256 21:69:7C:46:D3:DC:4D:D3:66:61:5C:C5:6A:0B:F7:36\
+            :BD:91:A9:2A:FF:BC:1A:59:D9:38:38:C8:E2:A4:8D:AF\r\n\
+            a=setup:passive\r\n\
+            a=mid:1\r\n\
+            a=sendonly\r\n\
+            a=msid:FFmpeg video\r\n\
+            a=rtcp-mux\r\n\
+            a=rtcp-rsize\r\n\
+            a=rtpmap:106 H264/90000\r\n\
+            a=fmtp:106 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001e\r\n\
+            a=rtcp-fb:106 nack\r\n\
+            a=rtpmap:105 rtx/90000\r\n\
+            a=fmtp:105 apt=106\r\n\
+            a=ssrc-group:FID 3166090379 3166090380\r\n\
+            a=ssrc:3166090379 cname:FFmpeg\r\n\
+            a=ssrc:3166090379 msid:FFmpeg video\r\n\
+            ";
+
+        let (sdp, _) = sdp_parser().parse(sdp).unwrap();
+
+        assert_eq!(sdp.media_lines.len(), 2);
+        assert_eq!(sdp.media_lines[0].mid().to_string(), "0");
+        assert_eq!(sdp.media_lines[1].mid().to_string(), "1");
+    }
+
+    #[test]
+    fn parse_safari_data_channel() {
+        let sdp = "v=0\r\n\
+        o=- 4611516372927609806 2 IN IP4 127.0.0.1\r\n\
+        s=-\r\n\
+        t=0 0\r\n\
+        a=group:BUNDLE 0\r\n\
+        a=extmap-allow-mixed\r\n\
+        a=msid-semantic: WMS\r\n\
+        m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+        c=IN IP4 0.0.0.0\r\n\
+        a=ice-ufrag:HhS+\r\n\
+        a=ice-pwd:FhYTGhlAtKCe6KFIX8b+AThW\r\n\
+        a=ice-options:trickle\r\n\
+        a=fingerprint:sha-256 \
+            B4:12:1C:7C:7D:ED:F1:FA:61:07:57:9C:29:BE:58:E3:BC:41:E7:13:8E:7D:D3:9D:1F:94:6E:\
+            A5:23:46:94:23\r\n\
+        a=setup:actpass\r\n\
+        a=mid:0\r\n\
+        a=sctp-port:5000\r\n\
+        a=max-message-size:262144\r\n\
+        ";
+
+        let (sdp, _) = sdp_parser().parse(sdp).unwrap();
+
+        assert!(!sdp.media_lines.is_empty());
+        assert_eq!(sdp.media_lines[0].mid().to_string(), "0");
+    }
+
+    #[test]
+    fn parse_minimal() {
+        let sdp = "v=0\r\n\
+        o=- 5058682828002148772 3 IN IP4 127.0.0.1\r\n\
+        s=-\r\n\
+        t=0 0\r\n\
+        m=audio 9 UDP/TLS/RTP/SAVPF\r\n\
+        c=IN IP4 0.0.0.0\r\n\
+        a=rtcp:9 IN IP4 0.0.0.0\r\n\
+        a=setup:actpass\r\n\
+        a=inactive\r\n\
+        a=mid:0\r\n\
+        ";
+
+        let parsed = sdp_parser().parse(sdp);
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn parse_candidates() {
+        let a = "a=candidate:1 1 udp 1845494015 198.51.100.100 11100 typ srflx raddr \
+            203.0.113.100 rport 10100 ufrag abc\r\n";
+
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.ufrag(), Some("abc"));
+
+        let a = "a=candidate:1 1 udp 1845494015 198.51.100.100 11100 typ host ufrag abc\r\n";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.ufrag(), Some("abc"));
+
+        let a = "a=candidate:3684617590 1 udp 2122260223 10.217.229.219 50028 typ host \
+            generation 0 network-id 1 network-cost 900";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "10.217.229.219:50028".parse().unwrap());
+
+        let a = "a=candidate:387183333 1 udp 1686052607 113.185.55.72 31267 typ srflx raddr \
+            10.217.229.219 rport 50028 generation 0 network-id 1 network-cost 900";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "113.185.55.72:31267".parse().unwrap());
+
+        let a = "a=candidate:2501718406 1 tcp 1518280447 10.217.229.219 9 typ host tcptype \
+            active generation 0 network-id 1 network-cost 900";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "10.217.229.219:9".parse().unwrap());
+
+        let a = "a=candidate:387183333 1 udp 1686052607 113.185.55.72 41775 typ srflx raddr \
+            10.217.229.219 rport 50028 generation 0 network-id 1 network-cost 900";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "113.185.55.72:41775".parse().unwrap());
+
+        let a = "a=candidate:3936339338 1 udp 2122265343 fd00:f8aa:3ff5:5914:90bf:3c5:3378:9d4b 59125 \
+            typ host generation 0 network-id 4 network-cost 50";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(
+            c.addr(),
+            "[fd00:f8aa:3ff5:5914:90bf:3c5:3378:9d4b]:59125"
+                .parse()
+                .unwrap()
+        );
+        assert_eq!(c.proto(), Protocol::Udp);
+
+        let a = "a=candidate:2113932030 1 tcp 2113932030 142.250.82.253 19305 \
+            typ host tcptype passive generation 0";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "142.250.82.253:19305".parse().unwrap());
+        assert_eq!(c.proto(), Protocol::Tcp);
+        assert_eq!(c.tcptype(), Some(TcpType::Passive));
+
+        let a =
+            "a=candidate:2113932029 1 ssltcp 2113932029 142.250.82.252 443 typ host generation 0";
+        let (c, _) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(c.addr(), "142.250.82.252:443".parse().unwrap());
+        assert_eq!(c.proto(), Protocol::SslTcp);
+        assert_eq!(c.tcptype(), None);
+    }
+
+    #[test]
+    fn parse_candidate_extensions_any_order() {
+        // ufrag before generation (RFC 8839 §5.1 allows extensions in any order).
+        let a = "a=candidate:1722980356 2 udp 2130585855 2600:f0f0:5510:e432:5f3c:7042:deaa:821e 3478 \
+            typ host ufrag chJHOvWZDdWVmdOT generation 0\r\n";
+        let (c, rest) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(
+            c.addr(),
+            "[2600:f0f0:5510:e432:5f3c:7042:deaa:821e]:3478"
+                .parse()
+                .unwrap()
+        );
+        assert_eq!(c.ufrag(), Some("chJHOvWZDdWVmdOT"));
+
+        // network-cost before network-id, tcptype last.
+        let a = "a=candidate:2501718406 1 tcp 1518280447 10.217.229.219 9 typ host \
+            network-cost 900 network-id 1 generation 0 tcptype passive\r\n";
+        let (c, rest) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(c.tcptype(), Some(TcpType::Passive));
+
+        // Unknown extension is ignored.
+        let a = "a=candidate:1 1 udp 1845494015 198.51.100.100 11100 typ srflx raddr 203.0.113.100 \
+            rport 10100 x-unknown foo ufrag abc\r\n";
+        let (c, rest) = candidate_attribute().parse(a).unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(c.ufrag(), Some("abc"));
+
+        // Invalid tcptype value is still rejected.
+        let a = "a=candidate:1 1 tcp 1518280447 10.217.229.219 9 typ host tcptype bogus\r\n";
+        assert!(candidate_attribute().parse(a).is_err());
+
+        // A trailing unknown extension can omit its value.
+        let a = "a=candidate:1 1 udp 1845494015 198.51.100.100 11100 typ host generation\r\n";
+        assert!(candidate_attribute().parse(a).is_ok());
+    }
+
+    #[test]
+    fn parse_firefox_missing_setup_on_mid1() {
+        let sdp = "v=0\r\n\
+        o=mozilla...THIS_IS_SDPARTA-99.0 7710052215259647220 2 IN IP4 0.0.0.0\r\n\
+        s=-\r\n\
+        t=0 0\r\n\
+        a=fingerprint:sha-256 \
+            A6:64:23:37:94:7E:4B:40:F6:62:86:8C:DD:09:D5:08:7E:D4:0E:68:58:93:45:EC:99:F2:91:\
+            F7:19:72:E7:BB\r\n\
+        a=group:BUNDLE 0 hxI i1X mxk B3D kNI nbB xIZ bKm Hkn\r\n\
+        a=ice-options:trickle\r\n\
+        a=msid-semantic:WMS *\r\n\
+        m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n\
+        c=IN IP4 0.0.0.0\r\n\
+        a=inactive\r\n\
+        a=mid:1\r\n\
+        a=rtpmap:0 PCMU/8000\r\n\
+        ";
+
+        let (sdp, _) = sdp_parser().parse(sdp).unwrap();
+
+        // Firefox 'a=setup' attribute can be missing
+        // the "a=setup:" sdp attribute (which should be mandatory)
+        // - https://www.rfc-editor.org/rfc/rfc5763#section-5
+        // - https://www.rfc-editor.org/rfc/rfc4145
+
+        assert!(sdp.media_lines[0].setup().is_none()); // must not crash
+    }
+
+    #[test]
+    fn parse_no_media_c_line() {
+        let sdp = "v=0\r\n\
+        o=- 0 0 IN IP4 172.17.0.1\r\n\
+        s=-\r\n\
+        c=IN IP4 172.17.0.1\r\n\
+        t=0 0\r\n\
+        m=application 9999 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+        a=mid:0\r\n\
+        a=ice-options:ice2\r\n\
+        a=ice-ufrag:libp2p+webrtc+v1/a75469cf670c4079f8c06af4a963c8a1:\
+            libp2p+webrtc+v1/a75469cf670c4079f8c06af4a963c8a1\r\n\
+        a=ice-pwd:libp2p+webrtc+v1/a75469cf670c4079f8c06af4a963c8a1:\
+            libp2p+webrtc+v1/a75469cf670c4079f8c06af4a963c8a1\r\n\
+        a=fingerprint:sha-256 \
+            FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:\
+            FF:FF:FF:FF:FF\r\n\
+        a=setup:actpass\r\n\
+        a=sctp-port:5000\r\n\
+        a=max-message-size:16384\r\n\
+        ";
+
+        let parsed = sdp_parser().parse(sdp);
+        println!("{:?}", parsed);
+        parsed.expect("to parse ok");
+    }
+}

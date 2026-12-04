@@ -44,3 +44,27 @@ static BEGINNING_OF_TIME: LazyLock<(Instant, SystemTime)> = LazyLock::new(|| {
 pub(crate) fn already_happened() -> Instant {
     BEGINNING_OF_TIME.0
 }
+
+// fileOS fork: upstream's unit tests of this file, less the ones that use
+// what the fork does not have (see FORK.md).
+#[cfg(test)]
+mod upstream_test {
+    use super::*;
+
+    #[test]
+    fn not_happening_works() {
+        assert_eq!(not_happening(), not_happening());
+        assert!(Instant::now() < not_happening());
+    }
+
+    #[test]
+    fn already_happened_works() {
+        assert_eq!(already_happened(), already_happened());
+        assert!(Instant::now() > already_happened());
+    }
+
+    #[test]
+    fn already_happened_ne() {
+        assert_ne!(not_happening(), already_happened())
+    }
+}

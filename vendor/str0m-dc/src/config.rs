@@ -406,3 +406,71 @@ impl Default for RtcConfig {
         }
     }
 }
+
+// fileOS fork: upstream's unit tests of this file, less the ones that use
+// what the fork does not have (see FORK.md).
+#[cfg(test)]
+mod upstream_test {
+    use super::*;
+
+    #[test]
+    fn sctp_max_message_size_round_trips() {
+        assert_eq!(
+            RtcConfig::default().sctp_max_message_size(),
+            crate::sctp::LOCAL_MAX_MESSAGE_SIZE
+        );
+        for bytes in [0, 32 * 1024, 512 * 1024, u32::MAX] {
+            let config = RtcConfig::new().set_sctp_max_message_size(bytes);
+            assert_eq!(config.clone().sctp_max_message_size(), bytes);
+        }
+    }
+
+    #[test]
+    fn default_mtu_is_datagram_mtu_target() {
+        let cfg = RtcConfig::default();
+        assert_eq!(cfg.mtu(), DATAGRAM_MTU_TARGET);
+        assert_eq!(cfg.mtu_warn(), DATAGRAM_MTU_WARN);
+    }
+
+    #[test]
+    fn set_mtu_round_trips() {
+        let cfg = RtcConfig::default().set_mtu(900..=1400);
+        assert_eq!(cfg.mtu(), 900);
+        assert_eq!(cfg.mtu_warn(), 1400);
+
+        let cfg = RtcConfig::default().set_mtu(900..=usize::MAX);
+        assert_eq!(cfg.mtu(), 900);
+        assert_eq!(cfg.mtu_warn(), usize::MAX);
+    }
+
+    #[test]
+    fn set_mtu_accepts_equal_bounds() {
+        let cfg = RtcConfig::default().set_mtu(1200..=1200);
+        assert_eq!(cfg.mtu(), 1200);
+        assert_eq!(cfg.mtu_warn(), 1200);
+
+        let cfg = RtcConfig::default().set_mtu(DATAGRAM_MTU_TARGET_MIN..=DATAGRAM_MTU_TARGET_MIN);
+        assert_eq!(cfg.mtu(), DATAGRAM_MTU_TARGET_MIN);
+
+        let cfg = RtcConfig::default().set_mtu(DATAGRAM_MTU_TARGET_MAX..=DATAGRAM_MTU_TARGET_MAX);
+        assert_eq!(cfg.mtu(), DATAGRAM_MTU_TARGET_MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "mtu target")]
+    fn set_mtu_panics_on_target_below_min() {
+        let _ = RtcConfig::default().set_mtu((DATAGRAM_MTU_TARGET_MIN - 1)..=usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "mtu target")]
+    fn set_mtu_panics_on_target_above_max() {
+        let _ = RtcConfig::default().set_mtu((DATAGRAM_MTU_TARGET_MAX + 1)..=usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "mtu range start must be <= end")]
+    fn set_mtu_panics_on_inverted_range() {
+        let _ = RtcConfig::default().set_mtu(RangeInclusive::new(1300, 1299));
+    }
+}

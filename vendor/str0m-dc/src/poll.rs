@@ -233,3 +233,26 @@ impl Drop for Wake<'_> {
         self.readiness.timeout |= self.timeout;
     }
 }
+
+// fileOS fork: upstream's unit tests of this file, less the ones that use
+// what the fork does not have (see FORK.md).
+#[cfg(test)]
+mod upstream_test {
+    use super::*;
+
+    #[test]
+    fn narrowing_preserves_other_operations() {
+        for events in [false, true] {
+            for timeout in [false, true] {
+                let mut readiness = Readiness { events, timeout };
+                {
+                    let mut wake = readiness.wake();
+                    wake.no_events();
+                    wake.no_timeout();
+                }
+                assert_eq!(readiness.wants_events(), events);
+                assert_eq!(readiness.wants_timeout(), timeout);
+            }
+        }
+    }
+}

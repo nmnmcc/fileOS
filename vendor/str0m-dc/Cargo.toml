@@ -41,6 +41,7 @@ is.workspace = true
 str0m-proto.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 str0m-netem.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 

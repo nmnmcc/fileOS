@@ -915,3 +915,311 @@ impl Changes {
         None
     }
 }
+
+// fileOS fork: upstream's unit tests of this file, less the ones that use
+// what the fork does not have (see FORK.md).
+#[cfg(test)]
+mod upstream_test {
+    use std::time::Instant;
+
+    use super::*;
+
+    fn get_setup_from_media_line(line: &MediaLine) -> Setup {
+        line.setup().expect("Expected a=setup attribute in SDP")
+    }
+
+    #[test]
+    fn test_out_of_order_error() {
+        let now = Instant::now();
+        let mut rtc1 = Rtc::new(now);
+        let mut rtc2 = Rtc::new(now);
+
+        let mut change1 = rtc1.sdp_api();
+        change1.add_channel("ch1".into());
+        let (offer1, pending1) = change1.apply().unwrap();
+
+        let mut change2 = rtc2.sdp_api();
+        change2.add_channel("ch2".into());
+        let (offer2, _) = change2.apply().unwrap();
+
+        // invalidates pending1
+        let _ = rtc1.sdp_api().accept_offer(offer2).unwrap();
+        let answer2 = rtc2.sdp_api().accept_offer(offer1).unwrap();
+
+        let r = rtc1.sdp_api().accept_answer(pending1, answer2);
+
+        assert!(matches!(r, Err(RtcError::ChangesOutOfOrder)));
+    }
+
+    #[test]
+    fn test_local_max_message_size_advertised() {
+        let now = Instant::now();
+        let mut rtc = Rtc::new(now);
+
+        // Create an offer with a data channel
+        let mut change = rtc.sdp_api();
+        change.add_channel("test-channel".into());
+        let (offer, _) = change.apply().unwrap();
+
+        // Find the application m-line in the offer
+        let app_line = offer
+            .media_lines
+            .iter()
+            .find(|m| m.typ.is_channel())
+            .expect("should have application m-line");
+
+        // Verify that max-message-size attribute is present and matches LOCAL_MAX_MESSAGE_SIZE
+        let max_size = app_line
+            .max_message_size()
+            .expect("max-message-size attribute should be present");
+
+        assert_eq!(
+            max_size,
+            crate::sctp::LOCAL_MAX_MESSAGE_SIZE as usize,
+            "max-message-size should match LOCAL_MAX_MESSAGE_SIZE constant"
+        );
+
+        // Also verify it's in the SDP string output
+        let sdp_string = offer.to_sdp_string();
+        let expected_line = format!("a=max-message-size:{}", crate::sctp::LOCAL_MAX_MESSAGE_SIZE);
+        assert!(
+            sdp_string.contains(&expected_line),
+            "SDP should contain max-message-size attribute with LOCAL_MAX_MESSAGE_SIZE value"
+        );
+    }
+
+    #[test]
+    fn test_remote_max_message_size_parsing() {
+        // Parse SDP with max-message-size attribute and verify value is extracted correctly
+        let sdp = "v=0\r\n\
+            o=- 0 0 IN IP4 172.17.0.1\r\n\
+            s=-\r\n\
+            c=IN IP4 172.17.0.1\r\n\
+            t=0 0\r\n\
+            a=group:BUNDLE 0\r\n\
+            a=fingerprint:sha-256 B4:12:1C:7C:7D:ED:F1:FA:61:07:57:9C:29:BE:58:E3:BC:41:E7:13:8E:7D\
+            :D3:9D:1F:94:6E:A5:23:46:94:23\r\n\
+            m=application 9999 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+            a=mid:0\r\n\
+            a=ice-ufrag:test\r\n\
+            a=ice-pwd:testpassword1234\r\n\
+            a=setup:actpass\r\n\
+            a=sctp-port:5000\r\n\
+            a=max-message-size:131072\r\n\
+            ";
+
+        let offer = SdpOffer::from_sdp_string(sdp).expect("should parse");
+
+        // Find the application m-line
+        let app_line = offer
+            .media_lines
+            .iter()
+            .find(|m| m.typ.is_channel())
+            .expect("should have application m-line");
+
+        assert_eq!(
+            app_line.max_message_size(),
+            Some(131072),
+            "max-message-size should be parsed as 131072"
+        );
+    }
+
+    /// RFC 8842 §5.2: an offer MUST use a=setup:actpass regardless of DTLS role.
+    #[test]
+    fn offer_uses_actpass() {
+        let now = Instant::now();
+        let mut rtc = Rtc::new(now);
+
+        let mut change = rtc.sdp_api();
+        // fileOS fork: a data channel, not audio.
+        change.add_channel("dc".into());
+        let (offer, _pending) = change.apply().unwrap();
+
+        let setup = get_setup_from_media_line(&offer.media_lines[0]);
+        assert_eq!(
+            setup,
+            Setup::ActPass,
+            "Offer must use a=setup:actpass per RFC 8842 §5.2"
+        );
+    }
+
+    /// RFC 8842 §5.5: the answerer uses the negotiated DTLS role (active or passive).
+    /// When the offerer uses actpass, the answerer picks passive (DTLS server) and the
+    /// offerer becomes active (DTLS client). The answerer's SDP must reflect passive.
+    #[test]
+    fn answer_uses_negotiated_dtls_role() {
+        let now = Instant::now();
+        let mut offerer = Rtc::new(now);
+        let mut answerer = Rtc::new(now);
+
+        // Offerer creates the offer.
+        // fileOS fork: a data channel, not audio.
+        let mut change = offerer.sdp_api();
+        change.add_channel("dc".into());
+        let (offer, pending) = change.apply().unwrap();
+
+        // Verify the offer itself is actpass.
+        assert_eq!(
+            get_setup_from_media_line(&offer.media_lines[0]),
+            Setup::ActPass,
+            "Offer must use a=setup:actpass"
+        );
+
+        // Answerer accepts and generates the answer.
+        let answer = answerer.sdp_api().accept_offer(offer).unwrap();
+
+        // When the offerer sends actpass, the answerer takes the passive DTLS role
+        // (see set_dtls_role: ActPass from remote → local takes Passive).
+        // The answerer's SDP must reflect that with a=setup:passive.
+        assert_eq!(
+            get_setup_from_media_line(&answer.media_lines[0]),
+            Setup::Passive,
+            "Answerer's SDP must use a=setup:passive when responding to an actpass offer"
+        );
+
+        // Complete the exchange on the offerer side.
+        offerer.sdp_api().accept_answer(pending, answer).unwrap();
+
+        // Now generate a subsequent offer from the offerer (re-offer).
+        // Even after the DTLS role is settled (offerer is now passive), a new offer
+        // must still carry a=setup:actpass per RFC 8842 §5.2.
+        // fileOS fork: an ICE restart makes the re-offer, not a video m-line.
+        let mut change = offerer.sdp_api();
+        change.ice_restart(true);
+        let (reoffer, _) = change.apply().unwrap();
+
+        assert_eq!(
+            get_setup_from_media_line(&reoffer.media_lines[0]),
+            Setup::ActPass,
+            "Re-offer must still use a=setup:actpass even after DTLS role is settled"
+        );
+    }
+
+    #[test]
+    fn test_remote_max_message_size_applied() {
+        let now = Instant::now();
+        let custom_max_size1 = 98304u32;
+        let custom_max_size2 = 131072u32;
+        let mut rtc1 = Rtc::builder()
+            .set_sctp_max_message_size(custom_max_size1)
+            .build(now);
+        let mut rtc2 = Rtc::builder()
+            .set_sctp_max_message_size(custom_max_size2)
+            .build(now);
+
+        // Create an offer from rtc1 with a channel
+        let mut change1 = rtc1.sdp_api();
+        change1.add_channel("test-channel".into());
+        let (offer1, pending1) = change1.apply().unwrap();
+
+        let offer_sdp = offer1.to_sdp_string();
+        assert!(offer_sdp.contains(&format!("a=max-message-size:{custom_max_size1}\r\n")));
+        let offer = SdpOffer::from_sdp_string(&offer_sdp).unwrap();
+        let answer = rtc2.sdp_api().accept_offer(offer).unwrap();
+
+        // Verify that rtc2's SCTP send limit is set to the custom value from rtc1's offer
+        assert_eq!(
+            rtc2.sctp.remote_max_message_size(),
+            custom_max_size1,
+            "rtc2 should have remote max message size set to rtc1's advertised value"
+        );
+
+        // Now verify the reverse: rtc1 accepts rtc2's answer and applies its max-message-size
+        let answer_sdp = answer.to_sdp_string();
+        assert!(answer_sdp.contains(&format!("a=max-message-size:{custom_max_size2}\r\n")));
+        let answer = SdpAnswer::from_sdp_string(&answer_sdp).unwrap();
+
+        rtc1.sdp_api().accept_answer(pending1, answer).unwrap();
+
+        assert_eq!(
+            rtc1.sctp.remote_max_message_size(),
+            custom_max_size2,
+            "rtc1 should have remote max message size set to rtc2's advertised value"
+        );
+
+        // fileOS fork: an ICE restart makes the re-offer, not an audio m-line.
+        let mut change = rtc1.sdp_api();
+        change.ice_restart(true);
+        let (offer, pending) = change.apply().unwrap();
+        assert_eq!(
+            offer
+                .media_lines
+                .iter()
+                .find(|m| m.typ.is_channel())
+                .unwrap()
+                .max_message_size(),
+            Some(custom_max_size1 as usize)
+        );
+        let answer = rtc2.sdp_api().accept_offer(offer).unwrap();
+        assert_eq!(
+            answer
+                .media_lines
+                .iter()
+                .find(|m| m.typ.is_channel())
+                .unwrap()
+                .max_message_size(),
+            Some(custom_max_size2 as usize)
+        );
+        rtc1.sdp_api().accept_answer(pending, answer).unwrap();
+    }
+
+    #[test]
+    fn test_remote_max_message_size_zero_means_unbounded() {
+        // RFC 8841 §6.1: a=max-message-size:0 means the peer can receive a message
+        // of any size, so we represent it as u32::MAX rather than passing 0 through
+        // (which would reject every non-empty outbound message in sctp-proto).
+
+        let now = Instant::now();
+        let mut rtc1 = Rtc::new(now);
+        let mut rtc2 = Rtc::new(now);
+
+        let mut change1 = rtc1.sdp_api();
+        change1.add_channel("test-channel".into());
+        let (offer1, _pending1) = change1.apply().unwrap();
+
+        let sdp_string = offer1.to_sdp_string();
+        let modified_sdp = sdp_string.replace(
+            &format!("a=max-message-size:{}", crate::sctp::LOCAL_MAX_MESSAGE_SIZE),
+            "a=max-message-size:0",
+        );
+
+        let modified_offer =
+            SdpOffer::from_sdp_string(&modified_sdp).expect("modified SDP should parse");
+
+        rtc2.sdp_api().accept_offer(modified_offer).unwrap();
+
+        assert_eq!(
+            rtc2.sctp.remote_max_message_size(),
+            u32::MAX,
+            "a=max-message-size:0 should be treated as unbounded (u32::MAX)"
+        );
+    }
+
+    #[test]
+    fn test_remote_max_message_size_too_large_clamps_to_unbounded() {
+        let now = Instant::now();
+        let mut rtc1 = Rtc::new(now);
+        let mut rtc2 = Rtc::new(now);
+
+        let mut change1 = rtc1.sdp_api();
+        change1.add_channel("test-channel".into());
+        let (offer1, _pending1) = change1.apply().unwrap();
+
+        let sdp_string = offer1.to_sdp_string();
+        let modified_sdp = sdp_string.replace(
+            &format!("a=max-message-size:{}", crate::sctp::LOCAL_MAX_MESSAGE_SIZE),
+            "a=max-message-size:4294967296",
+        );
+
+        let modified_offer =
+            SdpOffer::from_sdp_string(&modified_sdp).expect("modified SDP should parse");
+
+        rtc2.sdp_api().accept_offer(modified_offer).unwrap();
+
+        assert_eq!(
+            rtc2.sctp.remote_max_message_size(),
+            u32::MAX,
+            "a=max-message-size larger than u32::MAX should be treated as unbounded"
+        );
+    }
+}

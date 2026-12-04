@@ -120,7 +120,7 @@ impl Item {
 struct ThresholdWatcher<'a> {
     value: usize,
     low_threshold: usize,
-    low_cb: Box<dyn Fn() + Send + 'a>,
+    low_cb: Box<dyn Fn() + Send + Sync + 'a>,
 }
 
 fn add_lifecycle_events(events: &Arc<Mutex<dyn EventSink>>, lifecycle_id: Option<LifecycleId>) {
@@ -131,7 +131,7 @@ fn add_lifecycle_events(events: &Arc<Mutex<dyn EventSink>>, lifecycle_id: Option
 }
 
 impl<'a> ThresholdWatcher<'a> {
-    pub fn new(low_threshold: usize, low_cb: impl Fn() + Send + 'a) -> Self {
+    pub fn new(low_threshold: usize, low_cb: impl Fn() + Send + Sync + 'a) -> Self {
         Self { value: 0, low_threshold, low_cb: Box::new(low_cb) }
     }
 
@@ -173,7 +173,7 @@ struct OutgoingStream<'a> {
 }
 
 impl<'a> OutgoingStream<'a> {
-    fn new(priority: u16, low_threshold: usize, low_cb: impl Fn() + Send + 'a) -> Self {
+    fn new(priority: u16, low_threshold: usize, low_cb: impl Fn() + Send + Sync + 'a) -> Self {
         Self {
             priority,
             pause_state: PauseState::NotPaused,

@@ -46,16 +46,17 @@ upstream.
    gave 0.22 MB/s; with the fix it gave 10.95 MB/s. TCP does the same on an
    RTO (RFC 5681 section 3.1, RFC 6582 section 4). The C++ dcsctp in browsers
    has the same code. Test: `a_t3_during_fast_recovery_lets_slow_start_grow`.
-4. The socket is `Send`. The event sink that the socket, the send queue and
+4. The socket is `Send` and `Sync`. The event sink that the socket, the send queue and
    the retransmission queue share was `Rc<RefCell<dyn EventSink>>`; it is now
    `Arc<Mutex<dyn EventSink>>`, and `EventSink` needs `Send` (`src/lib.rs`,
    `src/socket/*.rs`, `src/tx/send_queue.rs`,
    `src/tx/retransmission_queue.rs`). The socket time was
    `Rc<RefCell<SocketTime>>` and is now a plain `SocketTime` field. The
-   callback of `ThresholdWatcher` needs `Send`. The `DcSctpSocket` trait needs
-   `Send`, so `Box<dyn DcSctpSocket>` is `Send`. str0m checks that its `Rtc`
-   is `Send`. The lock is never held across a call, so it is never taken
-   twice. Test: `tests/send.rs` (`socket_is_send`).
+   callback of `ThresholdWatcher` needs `Send` and `Sync`. The `DcSctpSocket`
+   trait needs `Send` and `Sync`, so `Box<dyn DcSctpSocket>` is `Send` and
+   `Sync`. str0m checks that its `Rtc` is `Send` and `Sync` (upstream str0m's
+   `rtc_is_send` test). The lock is never held across a call, so it is never
+   taken twice. Test: `tests/send.rs` (`socket_is_send`).
 5. Runs that give the same result for a seed, for fileos-sim.
    - The new `dcsctp::seed_thread_rng(seed)` (`src/lib.rs`) seeds the
      fastrand generator of the calling thread. Sockets take their

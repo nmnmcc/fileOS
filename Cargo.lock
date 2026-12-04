@@ -3711,6 +3711,7 @@ dependencies = [
  "is",
  "ring",
  "serde",
+ "serde_json",
  "str0m-netem",
  "str0m-proto",
  "subtle",
