@@ -55,6 +55,11 @@ const topics = [
       page("dev", "Overview", "概览"),
       page("dev/contributing", "Contributing", "参与贡献"),
       page("dev/fileos", "Architecture: fileOS", "架构：fileOS"),
+      page(
+        "dev/selfhost",
+        "Self-hosting: authority, access and accounts",
+        "自托管：权威、访问与账号",
+      ),
       page("dev/identity", "Identity and finding nodes", "身份与查找节点"),
       page("dev/http", "HTTP and the browser", "HTTP 与浏览器"),
       page(

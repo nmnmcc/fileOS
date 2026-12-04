@@ -10,6 +10,12 @@ gateway on top of it. [What is built](#what-is-built) says what is not yet.
 The name "fileOS" is a working name.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: sync with no ordering node.
+:::
+
 :::tip[Planned: one tree of files and dirs]
 The next changes replace spaces, mounts and views with one normal tree: a
 dir is a file, every file has an ID, and logs are hidden. The design is in

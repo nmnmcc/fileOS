@@ -9,6 +9,12 @@ Connect (steps 1 to 3 of the [plan](#plan)) are built. The rest is not built
 yet.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: where the browser and the kernel are (a node on the device, the shared domain, the node in the browser), and one issuer for every node. The new direction does not use the Public Suffix List.
+:::
+
 ## The goal
 
 - **Everything goes through HTTP.** The command line, the web interface and

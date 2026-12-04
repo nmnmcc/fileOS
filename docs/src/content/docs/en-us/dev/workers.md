@@ -12,6 +12,12 @@ the address `<app>.localhost`. Not built yet: `diff` for CRDT files, and the sha
 domain.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: a list of nodes for every event: apps run on the authority by default.
+:::
+
 ## Apps belong to the identity, not to a node
 
 Files sync between the nodes of an identity, so apps must too. Otherwise each

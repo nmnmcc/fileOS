@@ -10,6 +10,12 @@ retention and [encryption](#encryption). Not built yet: checks on writes,
 bookmarks, the authority path, budgets and CRDT files.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: no ordering node, the rules for a take-back at the same time as a write, "final" history at checkpoints, and epoch keys sent between members with HPKE.
+:::
+
 ## Why there is no ordering node
 
 In a network of people, we cannot take it that any node is always online

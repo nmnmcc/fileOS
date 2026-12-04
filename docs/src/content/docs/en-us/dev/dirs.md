@@ -19,6 +19,12 @@ page is the plan that each step follows; when a step makes it more exact,
 the step changes this page too.
 :::
 
+:::caution[The plan is changing]
+The new direction in
+[Self-hosting: the authority, access and accounts](../selfhost/)
+will change these parts of this page: the log split and moves between logs (step 3), and the plan for steps 4 to 7.
+:::
+
 ## The goal
 
 People and apps see **one normal file system**: dirs, files, moves, links
