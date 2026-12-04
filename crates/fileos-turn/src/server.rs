@@ -35,13 +35,24 @@
 //! - The [`RelayPolicy`]: no peers it refuses (403, and it is checked
 //!   again for every packet, with the port), and quotas for each family
 //!   (486, and relayed bytes over the rate are dropped).
+//! - The node's own addresses: the server learns them from the `to`
+//!   address of every message and from every relay address it gives out.
+//!   It never sends to them (except to the policy's `own_ports`), never to
+//!   a relay address of its own, and it drops all that comes from its own
+//!   relay addresses. So a client cannot reach other services on the node,
+//!   and cannot use TURN inside TURN.
+//! - Answers before the credentials are good (401, 438, 400) count against
+//!   the source's binding limit on UDP, where a source address can be
+//!   false. On TCP they do not: there the source is true, and a client
+//!   on TCP does not send a request again (RFC 8489 section 6.2.2), so a
+//!   dropped answer would stop it for about 40 s.
 //! - EVEN-PORT, RESERVATION-TOKEN and DONT-FRAGMENT are refused with 420:
 //!   the caller's sockets cannot promise them.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 
-use crate::binding::BindingServer;
+use crate::binding::{self, BindingServer};
 use crate::codec::{
     self, Attr, ChannelData, Class, FIRST_CHANNEL, Family, LAST_CHANNEL, Message, UDP, Writer,
     kind, method,
@@ -68,6 +79,9 @@ pub const PENDING_MS: u64 = 5_000;
 pub const MAX_PERMISSIONS: usize = 64;
 /// The most channels on one allocation.
 pub const MAX_CHANNELS: usize = 64;
+/// The most own addresses the server learns. A node has a few; past this,
+/// it learns no more (put the others in the policy's `own`).
+pub const MAX_OWN: usize = 64;
 // The most data one Data indication carries: the largest STUN message,
 // less the header, XOR-PEER-ADDRESS (IPv6), the DATA header and
 // FINGERPRINT.
@@ -201,6 +215,28 @@ pub struct TurnServer {
     out: VecDeque<TurnOut>,
     tx_seed: Option<u64>,
     tx_count: u64,
+    // The node's own addresses that the server has seen (see `own_key`).
+    own: BTreeSet<IpAddr>,
+    // The relay addresses that are open now, in canonical form.
+    relay_addrs: BTreeSet<SocketAddr>,
+}
+
+fn canonical_addr(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(canonical(a.ip()), a.port())
+}
+
+// The key of an own address: the IPv4 address, or the /64 of an IPv6
+// address. The other hosts in the node's /64 are on its own network, and
+// one host may have many addresses in its /64.
+fn own_key(ip: IpAddr) -> IpAddr {
+    match canonical(ip) {
+        IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            IpAddr::from(o)
+        }
+        v4 @ IpAddr::V4(_) => v4,
+    }
 }
 
 fn splitmix(mut z: u64) -> u64 {
@@ -263,7 +299,38 @@ impl TurnServer {
             out: VecDeque::new(),
             tx_seed: None,
             tx_count: 0,
+            own: BTreeSet::new(),
+            relay_addrs: BTreeSet::new(),
         }
+    }
+
+    fn learn_own(&mut self, ip: IpAddr) {
+        if ip.is_unspecified() || self.own.len() >= MAX_OWN {
+            return;
+        }
+        self.own.insert(own_key(ip));
+    }
+
+    /// Whether the relay may send to this peer, and take data from it: the
+    /// policy lets it, it is not a relay address of this server, and it is
+    /// not on one of the node's own addresses the server has seen (except
+    /// on the policy's `own_ports`).
+    pub fn may_send_to(&self, peer: SocketAddr) -> bool {
+        if !self.policy.may_send_to(peer) {
+            return false;
+        }
+        let peer = canonical_addr(peer);
+        if self.relay_addrs.contains(&peer) {
+            return false;
+        }
+        if self.own.contains(&own_key(peer.ip())) {
+            return self.policy.own_ports.contains(&peer.port());
+        }
+        true
+    }
+
+    fn may_answer(&mut self, now_ms: u64, tuple: FiveTuple) -> bool {
+        tuple.transport == Transport::Tcp || self.binding.allow(now_ms, tuple.client.ip())
     }
 
     /// The realm.
@@ -324,6 +391,11 @@ impl TurnServer {
             rng(&mut s);
             self.tx_seed = Some(u64::from_be_bytes(s));
         }
+        // TURN inside TURN: a packet that one of our own relays sent here.
+        if self.relay_addrs.contains(&canonical_addr(from)) {
+            return;
+        }
+        self.learn_own(to.ip());
         let Some(&first) = bytes.first() else {
             return;
         };
@@ -350,7 +422,12 @@ impl TurnServer {
     fn message(&mut self, now_ms: u64, tuple: FiveTuple, m: &Message<'_>) {
         match (m.class, m.method) {
             (Class::Request, method::BINDING) => {
-                if let Some(a) = self.binding.answer_message(now_ms, tuple.client, m) {
+                let a = if tuple.transport == Transport::Tcp {
+                    binding::answer_message(tuple.client, m)
+                } else {
+                    self.binding.answer_message(now_ms, tuple.client, m)
+                };
+                if let Some(a) = a {
                     self.send_client(tuple, a);
                 }
             }
@@ -362,7 +439,7 @@ impl TurnServer {
                 | method::CHANNEL_BIND,
             ) => self.request(now_ms, tuple, m),
             (Class::Request, _) => {
-                if self.binding.allow(now_ms, tuple.client.ip()) {
+                if self.may_answer(now_ms, tuple) {
                     let a = error(m, 400, None, &[]);
                     self.send_client(tuple, a);
                 }
@@ -372,12 +449,13 @@ impl TurnServer {
         }
     }
 
-    // Long-term credentials (RFC 8489 section 9.2). An answer that is
-    // sent before the credentials are good counts against the source's
-    // binding limit, so the server is a poor amplifier.
+    // Long-term credentials (RFC 8489 section 9.2). On UDP, an answer that
+    // is sent before the credentials are good counts against the source's
+    // binding limit, so the server is a poor amplifier. On TCP it does not
+    // (see the top of this file).
     fn authenticate(&mut self, now_ms: u64, tuple: FiveTuple, m: &Message<'_>) -> Option<Auth> {
         let challenge = |s: &mut TurnServer, code: u16| {
-            if s.binding.allow(now_ms, tuple.client.ip()) {
+            if s.may_answer(now_ms, tuple) {
                 let nonce = s.nonces.make(now_ms, tuple.client);
                 let realm = s.realm.clone();
                 let a = error(m, code, None, &[Attr::Nonce(&nonce), Attr::Realm(&realm)]);
@@ -390,7 +468,7 @@ impl TurnServer {
         }
         let (Some(username), Some(realm), Some(nonce)) = (m.username(), m.realm(), m.nonce())
         else {
-            if self.binding.allow(now_ms, tuple.client.ip()) {
+            if self.may_answer(now_ms, tuple) {
                 let a = error(m, 400, None, &[]);
                 self.send_client(tuple, a);
             }
@@ -566,6 +644,14 @@ impl TurnServer {
             return;
         }
         relay.addr = good;
+        if let Some(x) = good {
+            let x = canonical_addr(x);
+            self.relay_addrs.insert(x);
+            self.learn_own(x.ip());
+        }
+        let Some(a) = self.allocations.get_mut(&tuple) else {
+            return;
+        };
         if a.answer.is_some() || a.relays.iter().any(|r| r.addr.is_none()) {
             return;
         }
@@ -623,7 +709,7 @@ impl TurnServer {
     // the allocation has no relay for. An IPv4-mapped IPv6 address is an
     // IPv4 peer written the wrong way: 443 too.
     fn check_peer(&self, a: &Allocation, peer: SocketAddr) -> Result<(), u16> {
-        if !self.policy.may_send_to(peer) {
+        if !self.may_send_to(peer) {
             return Err(403);
         }
         if canonical(peer.ip()) != peer.ip() || a.relay_for(peer.ip()).is_none() {
@@ -721,7 +807,7 @@ impl TurnServer {
         let Some(a) = self.allocations.get(&tuple) else {
             return;
         };
-        if !a.ready() || !a.permitted(peer.ip(), now_ms) || !self.policy.may_send_to(peer) {
+        if !a.ready() || !a.permitted(peer.ip(), now_ms) || !self.may_send_to(peer) {
             return;
         }
         let Some(from) = a.relay_for(peer.ip()) else {
@@ -771,7 +857,7 @@ impl TurnServer {
         };
         if !a.ready()
             || !a.permitted(peer.ip(), now_ms)
-            || !self.policy.may_send_to(peer)
+            || !self.may_send_to(peer)
             || bytes.len() > MAX_DATA
         {
             return;
@@ -810,6 +896,9 @@ impl TurnServer {
         };
         self.quotas.free(tuple.client.ip(), a.family);
         for r in a.relays {
+            if let Some(x) = r.addr {
+                self.relay_addrs.remove(&canonical_addr(x));
+            }
             if self.sockets.remove(&r.id).is_some() && r.addr.is_some() {
                 self.out.push_back(TurnOut::FreeSocket { id: r.id });
             }

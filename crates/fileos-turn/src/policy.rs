@@ -22,12 +22,17 @@ pub struct RelayPolicy {
     /// Peer addresses the relay never sends to. The default is
     /// [`special_use`].
     pub refuse: fn(IpAddr) -> bool,
-    /// The node's own addresses. The relay never sends to them (also in
-    /// their IPv4-mapped form), except to the ports in `own_ports`.
+    /// More of the node's own addresses. The relay never sends to them
+    /// (also in their IPv4-mapped form), except to the ports in
+    /// `own_ports`. The server itself learns the addresses clients send to
+    /// and the addresses of its relays, and refuses them the same way (see
+    /// [`crate::server`]); put here the node's other addresses, which it
+    /// cannot see. Empty by default.
     pub own: Vec<IpAddr>,
     /// Ports on the node's own addresses that the relay may send to: the
     /// node's WebRTC socket, so that a browser on a network that stops UDP
-    /// can reach the node that is its relay. Empty by default.
+    /// can reach the node that is its relay. Empty by default. The server's
+    /// own relay addresses stay closed, whatever the port.
     pub own_ports: Vec<u16>,
 }
 

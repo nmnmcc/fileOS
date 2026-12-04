@@ -62,6 +62,10 @@ struct World {
     next_port: u16,
     relays: BTreeMap<SocketId, SocketAddr>,
     fail_sockets: bool,
+    // The server's address clients send to, and the IPs of new relays.
+    to: SocketAddr,
+    relay_v4: IpAddr,
+    relay_v6: IpAddr,
 }
 
 impl World {
@@ -77,6 +81,9 @@ impl World {
             next_port: 50_000,
             relays: BTreeMap::new(),
             fail_sockets: false,
+            to: server_addr(),
+            relay_v4: "203.0.113.7".parse().unwrap(),
+            relay_v6: "2001:db8::7".parse().unwrap(),
         }
     }
 
@@ -90,11 +97,11 @@ impl World {
                         None
                     } else {
                         let ip = match family {
-                            Family::V4 => "203.0.113.7",
-                            Family::V6 => "2001:db8::7",
+                            Family::V4 => self.relay_v4,
+                            Family::V6 => self.relay_v6,
                         };
                         self.next_port += 1;
-                        let a = SocketAddr::new(ip.parse().unwrap(), self.next_port);
+                        let a = SocketAddr::new(ip, self.next_port);
                         self.relays.insert(*id, a);
                         Some(a)
                     };
@@ -114,7 +121,7 @@ impl World {
         let mut rng = self.rng.clone();
         let mut fill = |b: &mut [u8]| rng.fill(b);
         self.server
-            .datagram(self.now, from, server_addr(), transport, bytes, &mut fill);
+            .datagram(self.now, from, self.to, transport, bytes, &mut fill);
         self.rng = rng;
         self.drain()
     }
@@ -1079,6 +1086,172 @@ fn the_relay_never_sends_to_the_nodes_own_addresses() {
         to_client(&world.relayed(c.socket.unwrap(), webrtc, b"ok"), c.from).len(),
         1
     );
+}
+
+#[test]
+fn the_relay_never_sends_to_addresses_of_the_node_it_has_seen() {
+    // The node has public addresses, and the policy's `own` is empty: the
+    // server learns them from what clients send to and from its relays.
+    let mut world = World::new(RelayPolicy::default());
+    world.to = addr("93.184.216.34:3478");
+    world.relay_v4 = "93.184.216.40".parse().unwrap();
+    world.relay_v6 = "2a01:4f8:1:2::40".parse().unwrap();
+    let all = |c: &mut Client, world: &mut World, peer: SocketAddr, what: &str| {
+        assert_eq!(c.permit(world, peer).error_code(), Some(403), "{what}");
+        assert_eq!(
+            c.bind(world, 0x4000, peer).error_code(),
+            Some(403),
+            "{what}"
+        );
+        let bytes = c.send_indication(peer, b"in");
+        nothing(&world.datagram(c.from, c.transport, &bytes), what);
+        nothing(&world.relayed(c.socket.unwrap(), peer, b"out"), what);
+    };
+    let mut a = Client::new("198.51.100.140:40000", Transport::Udp);
+    let mut b = Client::new("198.51.100.141:40000", Transport::Udp);
+    a.allocate(&mut world);
+    let (_, answer) = b.call(
+        &mut world,
+        method::ALLOCATE,
+        &[
+            Attr::RequestedTransport(UDP),
+            Attr::AdditionalAddressFamily(Family::V6),
+        ],
+    );
+    let m = Message::parse(&answer).unwrap();
+    let b_relays: Vec<SocketAddr> = m
+        .attrs
+        .iter()
+        .filter_map(|x| match x {
+            Attr::XorRelayedAddress(r) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(b_relays.len(), 2);
+    // The TURN listener itself (TURN inside TURN), another UDP service on
+    // the same address, and its IPv4-mapped form.
+    let listener = world.to;
+    all(&mut a, &mut world, listener, "the listener");
+    all(&mut a, &mut world, addr("93.184.216.34:53"), "another port");
+    all(
+        &mut a,
+        &mut world,
+        addr("[::ffff:93.184.216.34]:3478"),
+        "IPv4-mapped",
+    );
+    // Another allocation's relay address, another port on a relay IP, and
+    // another host in the node's IPv6 /64.
+    all(&mut a, &mut world, b_relays[0], "another relay");
+    all(&mut a, &mut world, addr("93.184.216.40:22"), "a relay IP");
+    b.socket = world
+        .relays
+        .iter()
+        .find_map(|(id, r)| (*r == b_relays[1]).then_some(*id));
+    all(&mut b, &mut world, addr("[2a01:4f8:1:2::99]:1"), "the /64");
+    // Other public addresses are good.
+    assert_eq!(
+        a.permit(&mut world, addr("93.184.216.35:3478")).class,
+        Class::Success
+    );
+    // The node's addresses stay refused after the relay is freed.
+    let (_, answer) = b.call(&mut world, method::REFRESH, &[Attr::Lifetime(0)]);
+    assert_eq!(Message::parse(&answer).unwrap().class, Class::Success);
+    all(&mut a, &mut world, b_relays[0], "a freed relay");
+
+    // `own_ports` opens a port on the node (a WebRTC socket on the same
+    // port as TURN), but never a relay address. And what comes from a
+    // relay of this server to the listener is dropped: no TURN inside
+    // TURN, even when the port is open.
+    let mut world = World::new(RelayPolicy {
+        own_ports: vec![3478, 50_002],
+        ..RelayPolicy::default()
+    });
+    world.to = addr("93.184.216.34:3478");
+    world.relay_v4 = "93.184.216.34".parse().unwrap();
+    let mut a = Client::new("198.51.100.142:40000", Transport::Udp);
+    let mut b = Client::new("198.51.100.143:40000", Transport::Udp);
+    let a_relay = a.allocate(&mut world);
+    let b_relay = b.allocate(&mut world);
+    assert_eq!(b_relay, addr("93.184.216.34:50002"));
+    let listener = world.to;
+    assert_eq!(a.permit(&mut world, listener).class, Class::Success);
+    assert_eq!(a.permit(&mut world, b_relay).error_code(), Some(403));
+    let bytes = a.send_indication(b_relay, b"x");
+    nothing(&world.datagram(a.from, a.transport, &bytes), "to b's relay");
+    let mut nested = Client::new("93.184.216.34:50001", Transport::Udp);
+    assert_eq!(nested.from, a_relay);
+    let bytes = nested.request(method::ALLOCATE, &[Attr::RequestedTransport(UDP)]);
+    nothing(
+        &world.datagram(nested.from, Transport::Udp, &bytes),
+        "an Allocate from our own relay",
+    );
+    let bind = Writer::new(method::BINDING, Class::Request, [3; 12]).finish(None, false);
+    nothing(
+        &world.datagram(nested.from, Transport::Udp, &bind),
+        "a Binding from our own relay",
+    );
+    assert_eq!(world.server.allocation_count(), 2);
+}
+
+#[test]
+fn many_tcp_clients_behind_one_address_all_get_their_challenge() {
+    // An office, a hotel or a school: many browsers share one public IPv4
+    // and come at the same time on TCP. A TCP client does not send again,
+    // so every one must get its 401 at once.
+    let mut world = World::new(RelayPolicy::default());
+    for port in 1..=40 {
+        let from = format!("198.51.100.150:{port}");
+        let mut c = Client::new(&from, Transport::Tcp);
+        let bytes = c.request(method::ALLOCATE, &[Attr::RequestedTransport(UDP)]);
+        let answers = to_client(&world.datagram(c.from, c.transport, &bytes), c.from);
+        let m = one(&answers);
+        assert_eq!(m.error_code(), Some(401), "{from}");
+        // An unknown request gets its 400, and a Binding its answer.
+        let bytes = Writer::new(0x000f, Class::Request, [port as u8; 12]).finish(None, false);
+        let answers = to_client(&world.datagram(c.from, c.transport, &bytes), c.from);
+        assert_eq!(one(&answers).error_code(), Some(400), "{from}");
+        let bytes =
+            Writer::new(method::BINDING, Class::Request, [port as u8; 12]).finish(None, false);
+        let answers = to_client(&world.datagram(c.from, c.transport, &bytes), c.from);
+        assert_eq!(one(&answers).class, Class::Success, "{from}");
+        // And then the allocation works (up to the quota for one client
+        // address).
+        if port <= 4 {
+            c.allocate(&mut world);
+        }
+    }
+    assert_eq!(world.server.allocation_count(), 4);
+    // When the nonces get old, every one gets its 438.
+    let old = to_client(
+        &world.datagram(
+            addr("198.51.100.150:41"),
+            Transport::Tcp,
+            &Client::new("198.51.100.150:41", Transport::Tcp)
+                .request(method::ALLOCATE, &[Attr::RequestedTransport(UDP)]),
+        ),
+        addr("198.51.100.150:41"),
+    );
+    let old = one(&old).nonce().unwrap().to_owned();
+    world.now += 3 * NONCE_SLOT_MS;
+    for port in 41..=80 {
+        let mut c = Client::new(&format!("198.51.100.150:{port}"), Transport::Tcp);
+        c.nonce = Some(old.clone());
+        let bytes = c.request(method::REFRESH, &[Attr::Lifetime(600)]);
+        let answers = to_client(&world.datagram(c.from, c.transport, &bytes), c.from);
+        assert_eq!(one(&answers).error_code(), Some(438), "{port}");
+    }
+
+    // On UDP the source address can be false, so there the limit stays:
+    // 20 at once from one address, then nothing.
+    let mut world = World::new(RelayPolicy::default());
+    let answered = (1..=40)
+        .filter(|port| {
+            let mut c = Client::new(&format!("198.51.100.151:{port}"), Transport::Udp);
+            let bytes = c.request(method::ALLOCATE, &[Attr::RequestedTransport(UDP)]);
+            !to_client(&world.datagram(c.from, c.transport, &bytes), c.from).is_empty()
+        })
+        .count();
+    assert_eq!(answered, 20);
 }
 
 #[test]
