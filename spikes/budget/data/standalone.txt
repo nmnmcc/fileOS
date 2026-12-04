@@ -1,0 +1,16 @@
+rust-crypto run1 wall=44.9s cpu=155.5s load=35.7
+ring run1 wall=38.7s cpu=141.5s load=31.7
+rust-crypto run2 wall=41.4s cpu=155.7s load=29.8
+ring run2 wall=44.4s cpu=142.7s load=23.8
+probe-default 0 wall=21.1s cpu=62.7s load=29.0 
+probe-depopt1 101 wall=0.0s cpu=0.0s load=28.4 rror: failed to parse value from --config argument `profile.dev.package.*.opt-level=1` as a dotted key expression
+
+Caused by:
+  TOML parse error at line 1, column 21
+    |
+  1 | profile.dev.package.*.opt-level=1
+    |                     ^
+  invalid unquoted key, expected letters, numbers, `-`, `_`
+
+probe-depopt1 0 wall=41.3s cpu=151.8s load=26.6 
+rust-crypto-depopt0 0 wall=20.9s cpu=59.2s load=26.7 
