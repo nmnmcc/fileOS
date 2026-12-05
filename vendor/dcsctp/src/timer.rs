@@ -129,6 +129,14 @@ impl Timer {
         self.next_expiry = self.compute_expiry(now);
     }
 
+    /// fileOS fork: starts the timer again from `now`, but keeps its expiration count, so the
+    /// backoff stays. A tail loss probe re-arms T3-rtx this way (RFC 8985, section 7.3): with
+    /// `start`, each probe threw the backoff away (RFC 9260, rule E2), and in an outage T3-rtx
+    /// expired at the base RTO again and again, until the association ended.
+    pub fn restart_keeping_backoff(&mut self, now: SocketTime) {
+        self.next_expiry = self.compute_expiry(now);
+    }
+
     /// Updates the timer's base duration. This doesn't change the timer's current expiration time
     /// in case it's running.
     pub fn set_duration(&mut self, duration: Duration) {
@@ -302,5 +310,28 @@ mod tests {
             let now = t.next_expiry().unwrap();
             t.expire(now);
         }
+    }
+
+    /// fileOS fork: a restart that keeps the backoff waits as long as the next expiry would.
+    #[test]
+    fn restart_keeping_backoff_keeps_the_backoff() {
+        let mut t = Timer::new(
+            Duration::from_millis(1000),
+            BackoffAlgorithm::Exponential,
+            /* max_restarts */ None,
+            /* max_backoff_algorithm */ None,
+        );
+        let now = START_TIME;
+        t.start(now);
+        assert!(t.expire(now + Duration::from_millis(1000)));
+        assert!(t.expire(now + Duration::from_millis(2000)));
+        assert_eq!(t.next_expiry, Some(now + Duration::from_millis(4000)));
+        t.restart_keeping_backoff(now + Duration::from_millis(2500));
+        assert_eq!(t.next_expiry, Some(now + Duration::from_millis(4500)));
+        assert!(t.expire(now + Duration::from_millis(4500)));
+        assert_eq!(t.next_expiry, Some(now + Duration::from_millis(8500)));
+        // `start` still throws the backoff away.
+        t.start(now + Duration::from_millis(9000));
+        assert_eq!(t.next_expiry, Some(now + Duration::from_millis(10000)));
     }
 }

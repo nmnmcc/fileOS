@@ -120,6 +120,15 @@ API that the rest of the crate uses (`RtcSctp`, `SctpEvent`,
   which weight each channel gets; the default `DcepPriority` uses the
   priority of the config (0 is taken as 256). The new field breaks code that
   makes a `ChannelConfig` with all fields and no `..Default::default()`.
+- **Congestion control** (dcsctp fork, Change 7). Every association now runs
+  `Congestion::fileos()`: Reno, RACK-TLP (RFC 8985) and pacing, not dcsctp's
+  upstream default (Reno, the 3-dupack rule, no pacing). The new
+  `RtcConfig::set_sctp_congestion` (field `sctp_congestion`) changes it; the
+  new public module `config::sctp_congestion` gives the types of dcsctp for
+  it (`Congestion`, `CongestionControl`, `Reno`, `Pacing` and others). The
+  new `RtcSctp::set_congestion` makes the dcsctp socket again with the
+  settings, and only before the association starts (after, it only logs a
+  warning).
 - **I-DATA** (RFC 8260) where the peer has it, so a large message does not
   hold back a small one.
 - SCTP packets get the datagram size less `io::MAX_DTLS_OVERHEAD`.

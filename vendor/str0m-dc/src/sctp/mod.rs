@@ -21,6 +21,10 @@ use crate::poll::Wake;
 
 pub use dcsctp::api::SendError;
 
+// fileOS fork: congestion control, loss detection and pacing of the SCTP sender (our dcsctp
+// fork). Set with `RtcConfig::set_sctp_congestion`.
+pub use dcsctp::api::Congestion as SctpCongestion;
+
 mod dcep;
 pub(crate) use dcep::{ChannelType, DcepAck, DcepOpen};
 
@@ -386,6 +390,10 @@ impl RtcSctp {
             // I-DATA (RFC 8260) where the peer has it, so a small message is not
             // stuck behind a large one in the same packet stream.
             enable_message_interleaving: true,
+            // fileOS fork: the default of fileOS for every association: Reno with
+            // RACK-TLP and pacing. dcsctp's own default is upstream's (Reno, the
+            // 3-dupack rule, no pacing).
+            congestion: SctpCongestion::fileos(),
             ..Options::default()
         };
         let socket = dcsctp::new_socket("str0m", &options);
@@ -499,6 +507,20 @@ impl RtcSctp {
 
     pub fn set_priority_policy(&mut self, policy: Arc<dyn ChannelPriority>) {
         self.priority = policy;
+    }
+
+    /// fileOS fork: the congestion control, loss detection and pacing of the
+    /// association. Only before it starts: the socket is made again with them.
+    pub fn set_congestion(&mut self, congestion: SctpCongestion) {
+        if self.is_inited() {
+            warn!("SCTP congestion settings after the association started are not used");
+            return;
+        }
+        let options = Options {
+            congestion,
+            ..self.socket.options()
+        };
+        self.socket = dcsctp::new_socket("str0m", &options);
     }
 
     /// Opens a new stream.

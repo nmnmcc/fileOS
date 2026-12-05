@@ -24,6 +24,8 @@ use crate::packet::data::Data;
 use crate::packet::forward_tsn_chunk::ForwardTsnChunk;
 use crate::packet::iforward_tsn_chunk::IForwardTsnChunk;
 use crate::packet::sack_chunk::GapAckBlock;
+use crate::tx::rack::Rack;
+use crate::tx::rack::Verdict;
 use crate::types::Fsn;
 use crate::types::Mid;
 use crate::types::OutgoingMessageId;
@@ -112,6 +114,12 @@ pub(crate) struct AckInfo {
 
     /// The set of lifecycle IDs that were acked, but had been abandoned.
     pub abandoned_lifecycle_ids: Vec<LifecycleId>,
+
+    /// fileOS fork: the chunks newly acked, in TSN order, with the time each was sent and if it
+    /// was sent more than once. For a chunk sent more than once, the time is that of the first
+    /// send: the ack may be for any of them. Only when `OutstandingData::set_track_acked` is on (for RACK
+    /// and pacing).
+    pub newly_acked: Vec<(Tsn, SocketTime, bool)>,
 }
 
 /// A wrapper around a TSN that implements `Ord` and `PartialOrd`.
@@ -181,6 +189,8 @@ struct Item {
     /// The minimum TSN a SACK must newly acknowledge to count as a miss indication after this
     /// chunk has been retransmitted.
     retransmission_boundary_tsn: Tsn,
+    /// fileOS fork: when the chunk was first sent, for RACK.
+    first_sent: SocketTime,
 }
 
 impl Item {
@@ -331,6 +341,13 @@ pub(crate) struct OutstandingData {
     to_be_retransmitted: BTreeSet<OrderedTsn>,
     stream_reset_breakpoint_tsns: BTreeSet<OrderedTsn>,
     unsent_messages_to_discard: Vec<(StreamId, OutgoingMessageId)>,
+    /// fileOS fork: RACK finds lost chunks, so SACKs do not count miss indications.
+    rack: bool,
+    /// fileOS fork: fill `AckInfo::newly_acked`.
+    track_acked: bool,
+    /// fileOS fork: the highest TSN that was ever retransmitted. Above it, every chunk in flight
+    /// was sent once, so the sent times go up with the TSN.
+    max_rtx_tsn: Option<Tsn>,
 }
 
 impl OutstandingData {
@@ -346,7 +363,22 @@ impl OutstandingData {
             to_be_retransmitted: BTreeSet::new(),
             stream_reset_breakpoint_tsns: BTreeSet::new(),
             unsent_messages_to_discard: Vec::new(),
+            rack: false,
+            track_acked: false,
+            max_rtx_tsn: None,
         }
+    }
+
+    /// fileOS fork: with RACK, SACKs do not count miss indications; RACK finds lost chunks
+    /// (`Self::rack_detect_loss`). It also turns on `Self::set_track_acked`.
+    pub fn set_rack(&mut self, rack: bool) {
+        self.rack = rack;
+        self.track_acked |= rack;
+    }
+
+    /// fileOS fork: fill `AckInfo::newly_acked` in `Self::handle_sack`.
+    pub fn set_track_acked(&mut self, track: bool) {
+        self.track_acked = track;
     }
 
     // Note: This may discard unsent messages - call `get_unsent_messages_to_discard`.
@@ -367,6 +399,7 @@ impl OutstandingData {
             has_packet_loss: false,
             acked_lifecycle_ids: vec![],
             abandoned_lifecycle_ids: vec![],
+            newly_acked: vec![],
         };
 
         // Erase all items up to cumulative_tsn_ack.
@@ -376,14 +409,18 @@ impl OutstandingData {
         self.ack_gap_blocks(cumulative_tsn_ack, gap_ack_blocks, &mut ack_info);
 
         // NACK and possibly mark for retransmit chunks that weren't acked.
-        self.nack_between_ack_blocks(
-            now,
-            cumulative_tsn_ack,
-            gap_ack_blocks,
-            is_in_fast_recovery,
-            cumulative_tsn_ack_advanced,
-            &mut ack_info,
-        );
+        //
+        // fileOS fork: not with RACK, which finds lost chunks by time.
+        if !self.rack {
+            self.nack_between_ack_blocks(
+                now,
+                cumulative_tsn_ack,
+                gap_ack_blocks,
+                is_in_fast_recovery,
+                cumulative_tsn_ack_advanced,
+                &mut ack_info,
+            );
+        }
         ack_info
     }
 
@@ -584,6 +621,13 @@ impl OutstandingData {
                 self.to_be_retransmitted.remove(&OrderedTsn(tsn));
                 self.to_be_fast_retransmitted.remove(&OrderedTsn(tsn));
             }
+            if self.track_acked {
+                if let Some(time_sent) = item.state.time_sent() {
+                    let retransmitted = item.has_been_retransmitted();
+                    let time_sent = if retransmitted { item.first_sent } else { time_sent };
+                    ack_info.newly_acked.push((tsn, time_sent, retransmitted));
+                }
+            }
             item.ack();
             ack_info.highest_tsn_acked = if tsn.greater_than(ack_info.highest_tsn_acked) {
                 tsn
@@ -643,6 +687,9 @@ impl OutstandingData {
             let size = round_up_to_4!(self.data_chunk_header_size + item.data.payload.len());
             if size <= max_size {
                 item.mark_as_retransmitted(now, next_tsn);
+                if self.max_rtx_tsn.is_none_or(|m| tsn.0.greater_than(m)) {
+                    self.max_rtx_tsn = Some(tsn.0);
+                }
                 result.push((tsn.0, item.data.clone()));
                 max_size -= size;
                 self.unacked_payload_bytes += item.data.payload.len();
@@ -801,6 +848,7 @@ impl OutstandingData {
             state: ItemState::InFlight { time_sent },
             num_retransmissions: 0,
             retransmission_boundary_tsn: tsn + 1,
+            first_sent: time_sent,
         };
         self.outstanding_data.push_back(item);
         let item = self.outstanding_data.back().unwrap();
@@ -871,6 +919,7 @@ impl OutstandingData {
             state: ItemState::AbandonedAndAcked,
             num_retransmissions: 0,
             retransmission_boundary_tsn: placeholder_tsn + 1,
+            first_sent: SocketTime::zero(),
         };
         self.outstanding_data.push_back(item);
         self.unsent_messages_to_discard.push((stream_key.id(), message_id));
@@ -957,6 +1006,71 @@ impl OutstandingData {
             .collect();
 
         IForwardTsnChunk { new_cumulative_tsn, skipped_streams }
+    }
+
+    /// fileOS fork: RACK loss detection (RFC 8985, section 6.2, step 5). Every chunk in flight
+    /// that `rack` says is lost is marked for retransmission: for fast retransmission if `fast`
+    /// (when a SACK found it), else for retransmission when cwnd allows. Chunks above `limit` are
+    /// not looked at: the peer may have them and not have said so. Gives the TSNs marked lost (or
+    /// abandoned), and the earliest time another chunk will be lost if it is not acked by then.
+    ///
+    /// Note: This may discard unsent messages - call `get_unsent_messages_to_discard`.
+    pub fn rack_detect_loss(
+        &mut self,
+        now: SocketTime,
+        rack: &Rack,
+        reo_wnd: Duration,
+        fast: bool,
+        limit: Option<Tsn>,
+    ) -> (Vec<Tsn>, Option<SocketTime>) {
+        let Some(xmit_ts) = rack.xmit_ts() else {
+            return (vec![], None);
+        };
+        let max_rtx_tsn = self.max_rtx_tsn.filter(|m| m.greater_than(self.last_cumulative_tsn_ack));
+        let mut lost = vec![];
+        let mut timer: Option<SocketTime> = None;
+        let mut tsn = self.last_cumulative_tsn_ack;
+        for item in &self.outstanding_data {
+            tsn += 1;
+            if limit.is_some_and(|l| tsn.greater_than(l)) {
+                break;
+            }
+            if !item.is_outstanding() {
+                continue;
+            }
+            let Some(time_sent) = item.state.time_sent() else {
+                continue;
+            };
+            // Above the highest retransmitted TSN, chunks were sent in TSN order: once one was
+            // sent after the most recently delivered one, so were all that follow.
+            if time_sent > xmit_ts && max_rtx_tsn.is_none_or(|m| tsn.greater_than(m)) {
+                break;
+            }
+            match rack.verdict(now, tsn, time_sent, reo_wnd) {
+                Verdict::Unknown => {}
+                Verdict::Lost => lost.push(tsn),
+                Verdict::LostAt(at) => timer = Some(timer.map_or(at, |t| t.min(at))),
+            }
+        }
+        let mut marked = vec![];
+        for tsn in lost {
+            if self.nack_chunk(now, tsn, true, fast) {
+                marked.push(tsn);
+            }
+        }
+        (marked, timer)
+    }
+
+    /// fileOS fork: marks the chunk in flight with the highest TSN for retransmission, for a tail
+    /// loss probe (RFC 8985, section 7.3). Gives its TSN, or `None` if there is none or it was
+    /// abandoned.
+    ///
+    /// Note: This may discard unsent messages - call `get_unsent_messages_to_discard`.
+    pub fn mark_tail_for_probe(&mut self, now: SocketTime) -> Option<Tsn> {
+        let index = self.outstanding_data.iter().rposition(Item::is_outstanding)?;
+        let tsn = self.last_cumulative_tsn_ack.add_to(index as u32 + 1);
+        self.nack_chunk(now, tsn, true, false);
+        self.outstanding_data[index].should_be_retransmitted().then_some(tsn)
     }
 
     /// Given the current time and a TSN, it returns the measured RTT between when the chunk was
@@ -1097,6 +1211,7 @@ impl OutstandingData {
                 state: item_state,
                 num_retransmissions: data.retransmission_count,
                 retransmission_boundary_tsn: tsn + 1,
+                first_sent: time_sent,
             };
 
             if item.should_be_retransmitted() {

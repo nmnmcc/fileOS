@@ -60,6 +60,14 @@ pub mod config {
     pub use super::crypto::Fingerprint;
     pub use super::crypto::dtls::{DtlsCert, DtlsVersion};
     pub use super::sctp::{ChannelPriority, DcepPriority};
+
+    /// fileOS fork: congestion control of the SCTP sender, from our dcsctp fork.
+    /// See [`RtcConfig::set_sctp_congestion`][crate::RtcConfig::set_sctp_congestion].
+    pub mod sctp_congestion {
+        pub use dcsctp::api::{AckSample, Congestion, CongestionControl, CongestionPolicy};
+        pub use dcsctp::api::{CongestionStart, CongestionState, LossDetection, LossEvent};
+        pub use dcsctp::api::{Pacing, Reno, RenoPolicy, TimeoutEvent};
+    }
 }
 
 /// Low level ICE access.
@@ -386,6 +394,10 @@ impl Rtc {
         );
         if let Some(policy) = config.channel_priority.clone() {
             sctp.set_priority_policy(policy);
+        }
+        // fileOS fork: congestion control of the SCTP sender.
+        if let Some(congestion) = config.sctp_congestion.clone() {
+            sctp.set_congestion(congestion);
         }
 
         Ok(Rtc {
