@@ -913,6 +913,7 @@ impl Auth {
                 sub: grant.sub.clone(),
                 aud: grant.aud.clone(),
                 jkt: grant.jkt.clone(),
+                sign_in: grant.family,
                 exp: now + self.config.access_ttl,
                 openid: grant.openid,
             },
@@ -1200,13 +1201,18 @@ impl Auth {
         });
     }
 
-    /// The live refresh row of an access token: its sign-in was not taken
-    /// back.
+    /// The live refresh row of an access token: its own sign-in was not
+    /// taken back. Another sign-in with the same key does not count.
     fn live_row(&self, claims: &token::Claims) -> Result<&Refresh, Error> {
         self.state
             .refresh
             .iter()
-            .find(|r| r.jkt == claims.jkt && r.aud == claims.aud && r.sub == claims.sub)
+            .find(|r| {
+                r.family == claims.sign_in
+                    && r.jkt == claims.jkt
+                    && r.aud == claims.aud
+                    && r.sub == claims.sub
+            })
             .ok_or_else(|| invalid("the sign-in was taken back"))
     }
 
@@ -1657,6 +1663,43 @@ mod tests {
         let p = browser.proof("GET", &url, 101, "j2", Some(&t.access_token));
         auth.check(&t.access_token, &p, "GET", &url, APP, 101)
             .unwrap_err();
+    }
+
+    #[test]
+    fn revoke_ends_only_its_own_sign_in_when_one_key_signs_in_twice() {
+        let (mut auth, mut a, browser) = (auth(), Authenticator::new(), Key::new());
+        register(&mut auth, &mut a);
+        let mut tokens = Vec::new();
+        for (i, jti) in ["j1", "j2"].into_iter().enumerate() {
+            let (code, verifier) = sign_in(&mut auth, &mut a);
+            let p = browser.proof("POST", TOKEN_URL, 100, jti, None);
+            tokens.push(
+                auth.token_from_code(
+                    &code,
+                    &verifier,
+                    APP,
+                    &format!("{APP}/callback"),
+                    &p,
+                    TOKEN_URL,
+                    100 + i as u64,
+                )
+                .unwrap(),
+            );
+        }
+        // The same browser key signed in twice; the first sign-in is taken
+        // back.
+        auth.auth.revoke(&tokens[0].refresh_token);
+        let url = format!("{APP}/x");
+        let p = browser.proof("GET", &url, 110, "j3", Some(&tokens[0].access_token));
+        auth.check(&tokens[0].access_token, &p, "GET", &url, APP, 110)
+            .unwrap_err();
+        // The second sign-in still works.
+        let p = browser.proof("GET", &url, 110, "j4", Some(&tokens[1].access_token));
+        assert_eq!(
+            auth.check(&tokens[1].access_token, &p, "GET", &url, APP, 110)
+                .unwrap(),
+            PERSON
+        );
     }
 
     #[test]

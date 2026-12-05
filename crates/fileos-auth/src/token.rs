@@ -6,7 +6,7 @@
 //! Only the node that made a token reads it, so the format is ours; it is
 //! not a JWT, so that no one takes it for one.
 
-use fileos_core::{PublicKey, SecretKey, Signature};
+use fileos_core::{Hash, PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, b64};
@@ -21,6 +21,9 @@ pub struct Claims {
     pub aud: String,
     /// The thumbprint of the `DPoP` key the token is bound to.
     pub jkt: String,
+    /// The sign-in the token is of. The token ends when this sign-in is
+    /// taken back, even if the same key signed in again.
+    pub sign_in: Hash,
     /// When it ends, in seconds since 1970.
     pub exp: u64,
     /// The sign-in had the `openid` scope, so the token is good at the
