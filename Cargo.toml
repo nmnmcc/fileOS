@@ -227,6 +227,7 @@ dcsctp = { path = "vendor/dcsctp", version = "0.1.18" }
 # Our data-channel-only fork of str0m (vendor/str0m-dc, MIT OR Apache-2.0):
 # ICE, DTLS and SCTP glue. ICE (`is`) and the shared types (`str0m-proto`) come
 # unchanged from crates.io. combine parses SDP; crc (for ICE) is small.
+str0m = { path = "vendor/str0m-dc", version = "0.26.0" }
 is = { version = "0.12.1", default-features = false }
 str0m-proto = { version = "0.8.0", default-features = false }
 combine = { version = "4.6.9", default-features = false, features = ["std"] }

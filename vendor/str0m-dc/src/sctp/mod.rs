@@ -476,6 +476,23 @@ impl RtcSctp {
         self.local_max_message_size
     }
 
+    /// fileOS fork: sets the retransmission limits of dcsctp (see
+    /// `RtcConfig::set_sctp_max_retransmissions`). dcsctp takes them only when the socket is
+    /// made, so this makes the socket again with them. It does nothing after `init`.
+    pub fn set_retransmit_limits(
+        &mut self,
+        max_retransmissions: Option<u32>,
+        max_init_retransmits: Option<u32>,
+    ) {
+        if self.is_inited() {
+            return;
+        }
+        let mut options = self.socket.options();
+        options.max_retransmissions = max_retransmissions;
+        options.max_init_retransmits = max_init_retransmits;
+        self.socket = dcsctp::new_socket("str0m", &options);
+    }
+
     pub fn set_max_buffered_amount(&mut self, max_buffered_amount: usize) {
         self.max_buffered_amount = max_buffered_amount;
     }

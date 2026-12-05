@@ -143,6 +143,15 @@ pub struct Server {
     /// Raw packets buffered during auto-sense so they can be replayed
     /// to a DTLS 1.2 server on fallback.
     retained_hello: VecDeque<Buf>,
+
+    // fileOS fork: what the server knows of the client before the handshake.
+    /// A ClientHello was read (with a DTLS 1.2 legacy version and null
+    /// compression).
+    client_hello_read: bool,
+
+    /// The client sent back the cookie of our HelloRetryRequest, so it gets
+    /// the packets we send to its address.
+    cookie_returned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,7 +218,20 @@ impl Server {
             pending_key_update_response: false,
             auto_mode,
             retained_hello: VecDeque::with_capacity(10),
+            client_hello_read: false,
+            cookie_returned: false,
         }
+    }
+
+    /// fileOS fork: a ClientHello was read.
+    pub fn client_hello_read(&self) -> bool {
+        self.client_hello_read
+    }
+
+    /// fileOS fork: the client sent back the cookie of our
+    /// HelloRetryRequest. Always false when the server sends no cookie.
+    pub fn cookie_returned(&self) -> bool {
+        self.cookie_returned
     }
 
     pub fn into_client(self) -> Client {
@@ -491,6 +513,8 @@ impl State {
             .into());
         }
 
+        server.client_hello_read = true;
+
         let supported_versions_ok = client_hello
             .supported_versions()
             .is_some_and(|sv| sv.versions.contains(&ProtocolVersion::DTLS1_3));
@@ -584,6 +608,7 @@ impl State {
                     .into());
                 }
                 debug!("Cookie validated successfully");
+                server.cookie_returned = true;
             } else {
                 // No cookie: send HelloRetryRequest with cookie
                 if server.hello_retry {
@@ -591,6 +616,9 @@ impl State {
                     // transcript that next_handshake just appended and silently
                     // discard. The HRR flight will be retransmitted by the normal
                     // flight timeout mechanism if the client hasn't responded.
+                    // fileOS fork: with `resend_cookie_by_timer` off, there is
+                    // no timer; the engine sent the HRR again for this
+                    // duplicate ClientHello.
                     debug!("Discarding stale ClientHello retransmission after HRR");
                     server.engine.transcript.resize(transcript_len_before, 0);
                     return Ok(Self::AwaitClientHello);
@@ -616,6 +644,16 @@ impl State {
                 server.engine.advance_peer_handshake_seq();
                 server.engine.reset_for_hello_retry();
                 server.hello_retry = true;
+                // fileOS fork: with `resend_cookie_by_timer` off, no timer
+                // sends this HelloRetryRequest again. The ClientHello may
+                // come from a false address, and the server would send to
+                // that address again and again. The client sends its
+                // ClientHello again when the answer is lost, and a
+                // ClientHello that comes again gets the HelloRetryRequest
+                // again, one for one.
+                if !server.engine.config().resend_cookie_by_timer() {
+                    server.engine.flight_stop_resend_timers();
+                }
 
                 return Ok(Self::AwaitClientHello);
             }

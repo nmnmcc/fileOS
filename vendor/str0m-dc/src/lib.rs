@@ -379,6 +379,11 @@ impl Rtc {
             start,
         );
         sctp.set_max_buffered_amount(config.sctp_max_buffered_amount);
+        // fileOS fork: the retransmission limits of dcsctp.
+        sctp.set_retransmit_limits(
+            config.sctp_max_retransmissions,
+            config.sctp_max_init_retransmits,
+        );
         if let Some(policy) = config.channel_priority.clone() {
             sctp.set_priority_policy(policy);
         }
@@ -392,6 +397,7 @@ impl Rtc {
                 config.dtls_version,
                 mtu,
                 config.dtls_rng_seed,
+                config.dtls_server_cookie,
             )?,
             dtls_connected: false,
             dtls_buf: vec![0; 2000],
@@ -1016,6 +1022,39 @@ impl Rtc {
         // to a successful candidate pair other than the one we've currently nominated.
         // This typically happens at the beginning of the connection
         self.ice.has_viable_remote_candidate(r.source)
+    }
+
+    // fileOS fork: a check of STUN by its ICE credentials only.
+    /// Says if a STUN packet is for this `Rtc`, by its ICE credentials only:
+    /// the user name and the integrity of a binding request, or the
+    /// transaction of a response. `None` when `input` is not STUN.
+    ///
+    /// [`Rtc::accepts()`] takes every packet from the nominated address
+    /// first, STUN too. So when two `Rtc` have the same address pair (a peer
+    /// that started again on the same port and makes a new connection), the
+    /// old one takes the STUN of the new one. This check does not look at
+    /// the address.
+    pub fn accepts_stun(&self, input: &Input) -> Option<bool> {
+        let Input::Receive(_, r) = input else {
+            return None;
+        };
+        match &r.contents.inner {
+            DatagramRecvInner::Stun(v) => Some(self.ice.accepts_message(v)),
+            _ => None,
+        }
+    }
+
+    // fileOS fork: a check of the way back to one address.
+    /// Says if ICE has a candidate pair to the remote address `remote` that
+    /// works: one where a check of this end got its response. The check went
+    /// to `remote` with a transaction id that only who gets packets there
+    /// sees, so the other end is at `remote` (or on the way to it).
+    ///
+    /// For an ICE-lite end, which sends no checks, a request that it
+    /// answered makes the pair work too. That is weaker: the request may
+    /// come from a lie of an address.
+    pub fn ice_checked(&self, remote: SocketAddr) -> bool {
+        self.ice.has_viable_remote_candidate(remote)
     }
 
     /// Provide input to this `Rtc` instance. Input is either a [`Input::Timeout`] for some

@@ -2,7 +2,7 @@
 
 [package]
 name = "fileos-rtc"
-description = "fileOS WebRTC: for now, the DTLS certificate of the node, on the dimpl fork with ring"
+description = "fileOS WebRTC lines: data channels on our str0m, dimpl and dcsctp forks, with the hello and the dead-line policy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,13 @@ publish.workspace = true
 
 [dependencies]
 fileos-core.workspace = true
+fileos-id.workspace = true
 fileos-store.workspace = true
+fileos-wire.workspace = true
+dcsctp.workspace = true
 dimpl.workspace = true
 ring.workspace = true
+str0m.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

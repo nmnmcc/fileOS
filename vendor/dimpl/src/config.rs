@@ -64,6 +64,8 @@ pub struct Config {
     max_queue_tx: usize,
     require_client_certificate: bool,
     use_server_cookie: bool,
+    // fileOS fork.
+    resend_cookie_by_timer: bool,
     flight_start_rto: Duration,
     flight_retries: usize,
     handshake_timeout: Duration,
@@ -86,6 +88,7 @@ impl Config {
             max_queue_tx: 10,
             require_client_certificate: true,
             use_server_cookie: true,
+            resend_cookie_by_timer: true,
             flight_start_rto: Duration::from_secs(1),
             flight_retries: 4,
             handshake_timeout: Duration::from_secs(40),
@@ -144,6 +147,13 @@ impl Config {
     #[inline(always)]
     pub fn use_server_cookie(&self) -> bool {
         self.use_server_cookie
+    }
+
+    /// fileOS fork: whether the server's timer sends its cookie
+    /// (HelloVerifyRequest, or the HelloRetryRequest with a cookie) again.
+    #[inline(always)]
+    pub fn resend_cookie_by_timer(&self) -> bool {
+        self.resend_cookie_by_timer
     }
 
     /// Time of first retry.
@@ -313,6 +323,8 @@ pub struct ConfigBuilder {
     max_queue_tx: usize,
     require_client_certificate: bool,
     use_server_cookie: bool,
+    // fileOS fork.
+    resend_cookie_by_timer: bool,
     flight_start_rto: Duration,
     flight_retries: usize,
     handshake_timeout: Duration,
@@ -377,6 +389,22 @@ impl ConfigBuilder {
     /// a cookie exchange.
     pub fn use_server_cookie(mut self, use_cookie: bool) -> Self {
         self.use_server_cookie = use_cookie;
+        self
+    }
+
+    /// fileOS fork: whether the server's timer sends its cookie
+    /// (HelloVerifyRequest in DTLS 1.2, the HelloRetryRequest with a cookie
+    /// in DTLS 1.3) again when no answer comes.
+    ///
+    /// When false, the server sends the cookie once for each ClientHello
+    /// that comes, never by a timer: the client sends its ClientHello again
+    /// when the cookie is lost (RFC 6347, section 4.2.1). Then a ClientHello
+    /// from a false address does not make the server send to that address
+    /// again and again.
+    ///
+    /// Defaults to true, as upstream.
+    pub fn resend_cookie_by_timer(mut self, resend: bool) -> Self {
+        self.resend_cookie_by_timer = resend;
         self
     }
 
@@ -568,13 +596,25 @@ impl ConfigBuilder {
             }
         }
 
-        let crypto_provider = self
+        let given = self
             .crypto_provider
-            .or_else(|| CryptoProvider::get_default().cloned())
-            .unwrap_or_else(ring::default_provider);
+            .or_else(|| CryptoProvider::get_default().cloned());
+        let ring_default = given.is_none();
+        let crypto_provider = given.unwrap_or_else(ring::default_provider);
 
-        // Always validate the crypto provider
-        crypto_provider.validate()?;
+        // Always validate the crypto provider.
+        // fileOS fork: the built-in ring provider is the same in the whole
+        // process, so it is checked once. The checks do key exchanges and
+        // took about 2 ms, for every new connection.
+        if ring_default {
+            static RING_CHECKED: std::sync::OnceLock<Result<(), Error>> =
+                std::sync::OnceLock::new();
+            RING_CHECKED
+                .get_or_init(|| crypto_provider.validate())
+                .clone()?;
+        } else {
+            crypto_provider.validate()?;
+        }
 
         // Validate MTU: must be large enough for DTLS record + handshake headers
         if self.mtu < 64 {
@@ -665,6 +705,7 @@ impl ConfigBuilder {
             max_queue_tx: self.max_queue_tx,
             require_client_certificate: self.require_client_certificate,
             use_server_cookie: self.use_server_cookie,
+            resend_cookie_by_timer: self.resend_cookie_by_timer,
             flight_start_rto: self.flight_start_rto,
             flight_retries: self.flight_retries,
             handshake_timeout: self.handshake_timeout,
@@ -716,6 +757,7 @@ impl fmt::Debug for Config {
                 &self.require_client_certificate,
             )
             .field("use_server_cookie", &self.use_server_cookie)
+            .field("resend_cookie_by_timer", &self.resend_cookie_by_timer)
             .field("flight_start_rto", &self.flight_start_rto)
             .field("flight_retries", &self.flight_retries)
             .field("handshake_timeout", &self.handshake_timeout)
@@ -742,6 +784,7 @@ impl fmt::Debug for ConfigBuilder {
                 &self.require_client_certificate,
             )
             .field("use_server_cookie", &self.use_server_cookie)
+            .field("resend_cookie_by_timer", &self.resend_cookie_by_timer)
             .field("flight_start_rto", &self.flight_start_rto)
             .field("flight_retries", &self.flight_retries)
             .field("handshake_timeout", &self.handshake_timeout)

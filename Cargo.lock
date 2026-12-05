@@ -1228,10 +1228,14 @@ dependencies = [
 name = "fileos-rtc"
 version = "0.1.0"
 dependencies = [
+ "dcsctp",
  "dimpl",
  "fileos-core",
+ "fileos-id",
  "fileos-store",
+ "fileos-wire",
  "ring",
+ "str0m",
  "tempfile",
 ]
 

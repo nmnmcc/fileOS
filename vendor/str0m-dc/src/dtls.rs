@@ -57,17 +57,24 @@ impl Dtls {
     /// Creates a new DTLS instance.
     ///
     /// `rng_seed` is only for simulations: it makes dimpl's random values
-    /// come from the seed.
+    /// come from the seed. With `server_cookie`, a server sends a cookie and
+    /// goes on only when the client sends it back.
     pub fn new(
         cert: &DtlsCert,
         now: Instant,
         dtls_version: DtlsVersion,
         mtu: RangeInclusive<usize>,
         rng_seed: Option<u64>,
+        server_cookie: bool,
     ) -> Result<Self, DtlsError> {
         let mut builder = dimpl::Config::builder()
-            // ICE has already checked the return path.
-            .use_server_cookie(false)
+            // fileOS fork: off by default, as upstream (ICE has already
+            // checked the return path); an ICE-lite end may turn it on.
+            .use_server_cookie(server_cookie)
+            // fileOS fork: the cookie goes once for each ClientHello, never
+            // again by a timer, so a ClientHello from a false address does
+            // not make us send there again and again.
+            .resend_cookie_by_timer(false)
             .mtu(*mtu.start());
         if let Some(seed) = rng_seed {
             builder = builder.dangerously_set_rng_seed(seed);
@@ -153,6 +160,16 @@ impl Dtls {
     /// Remote fingerprint, if received.
     pub fn remote_fingerprint(&self) -> Option<&Fingerprint> {
         self.remote_fingerprint.as_ref()
+    }
+
+    /// fileOS fork: this server read a ClientHello.
+    pub fn client_hello_read(&self) -> bool {
+        self.instance.client_hello_read()
+    }
+
+    /// fileOS fork: the client sent back the cookie of this server.
+    pub fn cookie_returned(&self) -> bool {
+        self.instance.cookie_returned()
     }
 
     /// The negotiated DTLS protocol version, or `None` before handshake completion.
@@ -256,7 +273,7 @@ mod tests {
 
     fn new_dtls(now: Instant, version: DtlsVersion) -> Dtls {
         let cert = crate::crypto::generate_certificate().unwrap();
-        Dtls::new(&cert, now, version, 1200..=1500, None).unwrap()
+        Dtls::new(&cert, now, version, 1200..=1500, None, false).unwrap()
     }
 
     #[test]

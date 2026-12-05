@@ -38,9 +38,12 @@ pub struct RtcConfig {
     pub(crate) sctp_max_buffered_amount: usize,
     pub(crate) sctp_max_message_size: u32,
     pub(crate) sctp_receive_window: usize,
+    pub(crate) sctp_max_retransmissions: Option<u32>,
+    pub(crate) sctp_max_init_retransmits: Option<u32>,
     pub(crate) channel_priority: Option<Arc<dyn ChannelPriority>>,
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) dtls_rng_seed: Option<u64>,
+    pub(crate) dtls_server_cookie: bool,
     pub(crate) mtu: RangeInclusive<usize>,
 }
 
@@ -291,6 +294,36 @@ impl RtcConfig {
         self.sctp_receive_window
     }
 
+    /// Sets how many times SCTP sends a DATA chunk again (and how many heartbeats may go
+    /// unanswered in a row) before it gives up and closes the association. Then
+    /// [`Event::Closed`][crate::Event::Closed] comes. `None` is no limit: SCTP never gives up,
+    /// and a dead line must be found some other way.
+    ///
+    /// fileOS fork: not in upstream str0m. Defaults to `None`, as upstream str0m.
+    pub fn set_sctp_max_retransmissions(mut self, max: Option<u32>) -> Self {
+        self.sctp_max_retransmissions = max;
+        self
+    }
+
+    /// Returns the SCTP retransmission limit.
+    pub fn sctp_max_retransmissions(&self) -> Option<u32> {
+        self.sctp_max_retransmissions
+    }
+
+    /// Sets how many times SCTP sends its INIT or COOKIE ECHO again before it gives up on
+    /// making the association (`Max.Init.Retransmits` of RFC 9260). `None` is no limit.
+    ///
+    /// fileOS fork: not in upstream str0m. Defaults to `None`, as upstream str0m.
+    pub fn set_sctp_max_init_retransmits(mut self, max: Option<u32>) -> Self {
+        self.sctp_max_init_retransmits = max;
+        self
+    }
+
+    /// Returns the SCTP limit for sending INIT and COOKIE ECHO again.
+    pub fn sctp_max_init_retransmits(&self) -> Option<u32> {
+        self.sctp_max_init_retransmits
+    }
+
     /// Sets the policy that gives each data channel its share of the line.
     ///
     /// SCTP sends from its streams with a weighted fair queue. The default,
@@ -313,6 +346,32 @@ impl RtcConfig {
     pub fn dangerously_set_dtls_rng_seed(mut self, seed: u64) -> Self {
         self.dtls_rng_seed = Some(seed);
         self
+    }
+
+    /// Makes the DTLS server send a cookie (HelloVerifyRequest in DTLS 1.2,
+    /// HelloRetryRequest in DTLS 1.3) and go on only when the client sends it
+    /// back. It costs one round trip. The cookie goes once for each
+    /// ClientHello that comes, never again by a timer (the client sends its
+    /// ClientHello again when the cookie is lost), so a ClientHello from a
+    /// false address does not make this end send there again and again.
+    ///
+    /// Defaults to off: ICE has checked the way back before DTLS starts. An
+    /// ICE-lite end does not check it (it sends no checks of its own), so it
+    /// may turn the cookie on; then
+    /// [`DirectApi::dtls_cookie_returned`][crate::change::DirectApi::dtls_cookie_returned]
+    /// says when the client got it.
+    ///
+    /// fileOS fork: not in upstream str0m.
+    pub fn set_dtls_server_cookie(mut self, enabled: bool) -> Self {
+        self.dtls_server_cookie = enabled;
+        self
+    }
+
+    /// Says if the DTLS server sends a cookie.
+    ///
+    /// fileOS fork: not in upstream str0m.
+    pub fn dtls_server_cookie(&self) -> bool {
+        self.dtls_server_cookie
     }
 
     /// Set which DTLS version to use.
@@ -399,9 +458,12 @@ impl Default for RtcConfig {
             sctp_max_buffered_amount: crate::sctp::DEFAULT_MAX_BUFFERED_AMOUNT,
             sctp_max_message_size: crate::sctp::LOCAL_MAX_MESSAGE_SIZE,
             sctp_receive_window: crate::sctp::DEFAULT_RECEIVE_WINDOW,
+            sctp_max_retransmissions: None,
+            sctp_max_init_retransmits: None,
             channel_priority: None,
             dtls_version: DtlsVersion::Dtls12,
             dtls_rng_seed: None,
+            dtls_server_cookie: false,
             mtu: DATAGRAM_MTU_TARGET..=DATAGRAM_MTU_WARN,
         }
     }

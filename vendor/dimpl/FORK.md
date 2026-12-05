@@ -120,7 +120,50 @@ is the DTLS of the WebRTC data channels of fileOS.
   `src/certificate.rs` (x509-parser reads the certificate, and ring checks
   its signature).
 - Counts: upstream has 391 unit tests and 348 integration tests; the fork has
-  388 and 318.
+  388 and 318, and the 3 new ones in `tests/cookie_returned.rs`.
+
+### The ring provider is checked once in a process
+
+- `ConfigBuilder::build` checks the crypto provider every time
+  (`CryptoProvider::validate`, which does key exchanges with every group).
+  That took about 2 ms of the 2.4 ms that a new str0m `Rtc` took (release
+  build, a Mac with Apple silicon). When the provider is the built-in ring
+  provider (none given, none installed as the default), the fork checks it
+  once in the process and keeps the result (`src/config.rs`). A provider
+  that is given or installed is checked every time, as upstream.
+- Why: a WebRTC-direct session of fileos-rtc is made from one STUN packet,
+  which can come from a lie of an address. With the check every time, a
+  new session cost 3.5 ms, so a few hundred such packets a second kept one
+  core busy. Now it costs 30 µs (measured: 2000 sessions in a row on one
+  `Conns`).
+
+### What a server knows of the client before the handshake
+
+- New `Dtls::client_hello_read` and `Dtls::cookie_returned` (in
+  `src/lib.rs`, with a field of each in the DTLS 1.2 and DTLS 1.3 servers).
+  The first is true when the server read a ClientHello; the second when the
+  client sent back the server's cookie (HelloVerifyRequest in DTLS 1.2, the
+  HelloRetryRequest with a cookie in DTLS 1.3). Both are false for a client.
+- New `ConfigBuilder::resend_cookie_by_timer` (and `Config::...`), true by
+  default as upstream. When false, the server sends its cookie once for
+  each ClientHello that comes, and never again by its flight timer
+  (`Engine::flight_stop_timer` in `src/dtls12/engine.rs`; the DTLS 1.3
+  server stops its flight timer after the HelloRetryRequest). A ClientHello
+  that comes again still gets the cookie again, from the saved flight, as
+  before. The client sends its ClientHello again when the cookie is lost
+  (RFC 6347, section 4.2.1), so the handshake still works.
+- Why: a WebRTC-direct session of fileos-rtc is ICE-lite, which sends no
+  checks of its own, so nothing has checked the address of the browser
+  before DTLS. Its STUN check and its ClientHello may come from a false
+  address. With the cookie, the session shows that it gets the packets sent
+  to its address (`cookie_returned`), so fileos-rtc keeps it when a flood
+  of such sessions comes. And the large first flight of the server (its
+  certificate) goes only to a client whose cookie came back. Measured in
+  `fileos-rtc` (`a_spoofed_session_gets_no_more_bytes_than_it_sent`): for a
+  STUN check and a ClientHello of 230 bytes from a false address, the node
+  sent 2616 bytes there with no cookie, 304 with the cookie sent again by
+  the timer, and 124 now.
+- Test: `tests/cookie_returned.rs`, for DTLS 1.2, DTLS 1.3 and auto.
 
 ### Other
 
