@@ -27,6 +27,9 @@ struct Pair {
     b_events: Vec<SctpEvent>,
     /// Drop every packet from a to b while set.
     drop_a_to_b: bool,
+    /// The checksum field of every packet a sent and b sent (for RFC 9653).
+    a_sums: Vec<u32>,
+    b_sums: Vec<u32>,
 }
 
 impl Pair {
@@ -49,6 +52,8 @@ impl Pair {
             a_events: vec![],
             b_events: vec![],
             drop_a_to_b: false,
+            a_sums: vec![],
+            b_sums: vec![],
         };
         p.run(Duration::from_millis(50));
         assert!(p.a.is_open_assoc());
@@ -64,6 +69,8 @@ impl Pair {
                 moved = true;
                 match e {
                     SctpEvent::Transmit { packets } => {
+                        self.a_sums
+                            .extend(packets.iter().map(|p| checksum_field(p)));
                         if !self.drop_a_to_b {
                             for p in packets {
                                 self.b.handle_input(self.now, &p);
@@ -77,6 +84,8 @@ impl Pair {
                 moved = true;
                 match e {
                     SctpEvent::Transmit { packets } => {
+                        self.b_sums
+                            .extend(packets.iter().map(|p| checksum_field(p)));
                         for p in packets {
                             self.a.handle_input(self.now, &p);
                         }
@@ -133,6 +142,11 @@ impl RtcSctp {
     fn is_open_assoc(&self) -> bool {
         self.state == RtcSctpState::Established
     }
+}
+
+/// The checksum field of an SCTP packet (RFC 9260, section 3.1).
+fn checksum_field(packet: &[u8]) -> u32 {
+    u32::from_be_bytes(packet[8..12].try_into().unwrap())
 }
 
 fn opened(events: &[SctpEvent], want: u16) -> bool {
@@ -1049,4 +1063,107 @@ fn max_payload_size_matches_mtu_minus_overhead() {
     assert_eq!(default_sctp.sctp_mtu(), DATAGRAM_MTU_TARGET - overhead);
     let small_sctp = RtcSctp::new(900, LOCAL_MAX_MESSAGE_SIZE, DEFAULT_RECEIVE_WINDOW, now);
     assert_eq!(small_sctp.sctp_mtu(), 900 - overhead);
+}
+
+// fileOS fork: RFC 9653 zero checksum (`RtcConfig::set_sctp_zero_checksum`).
+
+/// Joins two `RtcSctp` (a is the client, as the DTLS client is), with zero checksum
+/// offered or not on each, and sends 64 KiB from a to b and back. Gives the pair, after
+/// the data, with the checksums of the handshake taken out of `a_sums` and `b_sums`.
+fn zero_checksum_pair(a_offers: bool, b_offers: bool) -> Pair {
+    let mut p = Pair::with(
+        |a| a.set_zero_checksum(a_offers),
+        |b| b.set_zero_checksum(b_offers),
+    );
+    p.a_sums.clear();
+    p.b_sums.clear();
+    let config = ChannelConfig {
+        negotiated: Some(1),
+        ..Default::default()
+    };
+    p.a.open_stream(1, config.clone());
+    p.b.open_stream(1, config);
+    p.pump();
+    let data = vec![7u8; 64 * 1024];
+    p.a.write(1, true, &data).unwrap();
+    p.run(Duration::from_millis(100));
+    assert_eq!(p.take_b_data(), vec![(1, true, data.clone())]);
+    p.b.write(1, true, &data).unwrap();
+    p.run(Duration::from_millis(100));
+    let back: Vec<_> = std::mem::take(&mut p.a_events)
+        .into_iter()
+        .filter_map(|e| match e {
+            SctpEvent::Data { data, .. } => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(back, vec![data]);
+    assert!(p.a_sums.len() > 10 && p.b_sums.len() > 10);
+    p
+}
+
+fn uses_zero_checksum(sctp: &RtcSctp) -> bool {
+    sctp.socket.get_metrics().unwrap().uses_zero_checksum
+}
+
+#[test]
+fn zero_checksum_is_used_only_when_both_ends_offer_it() {
+    for (a_offers, b_offers) in [(true, true), (true, false), (false, true), (false, false)] {
+        let p = zero_checksum_pair(a_offers, b_offers);
+        let both = a_offers && b_offers;
+        let case = format!("a offers {a_offers}, b offers {b_offers}");
+        assert_eq!(uses_zero_checksum(&p.a), both, "{case}");
+        assert_eq!(uses_zero_checksum(&p.b), both, "{case}");
+        if both {
+            // Every packet after the handshake has no checksum, both ways.
+            assert!(p.a_sums.iter().all(|s| *s == 0), "{case}: {:x?}", p.a_sums);
+            assert!(p.b_sums.iter().all(|s| *s == 0), "{case}: {:x?}", p.b_sums);
+        } else {
+            // A CRC32C of 0 is one in 2^32: every packet has its checksum.
+            assert!(p.a_sums.iter().all(|s| *s != 0), "{case}: {:x?}", p.a_sums);
+            assert!(p.b_sums.iter().all(|s| *s != 0), "{case}: {:x?}", p.b_sums);
+        }
+    }
+}
+
+#[test]
+fn a_browser_offer_never_gets_zero_checksum() {
+    // Browsers (Chromium, Firefox and WebKit run dcsctp) do not offer zero checksum.
+    // A node that offers it to a browser, as DTLS client (a) or as server (b), still
+    // sends and gets every checksum. And if a browser did offer it one day, a node that
+    // does not (fileOS turns it on only between nodes) does not use it either.
+    for (node_is_client, node_offers, browser_offers) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
+        let p = if node_is_client {
+            zero_checksum_pair(node_offers, browser_offers)
+        } else {
+            zero_checksum_pair(browser_offers, node_offers)
+        };
+        let case = format!("node is client {node_is_client}, node offers {node_offers}");
+        assert!(!uses_zero_checksum(&p.a), "{case}");
+        assert!(!uses_zero_checksum(&p.b), "{case}");
+        assert!(p.a_sums.iter().all(|s| *s != 0), "{case}: {:x?}", p.a_sums);
+        assert!(p.b_sums.iter().all(|s| *s != 0), "{case}: {:x?}", p.b_sums);
+    }
+}
+
+#[test]
+fn rtc_config_gives_zero_checksum_to_sctp() {
+    use dcsctp::api::ZeroChecksumAlternateErrorDetectionMethod as Method;
+    let method = |config: crate::RtcConfig| {
+        let rtc = config.build(Instant::now());
+        rtc.sctp
+            .socket
+            .options()
+            .zero_checksum_alternate_error_detection_method
+    };
+    assert_eq!(method(crate::RtcConfig::new()), Method(0));
+    assert_eq!(
+        method(crate::RtcConfig::new().set_sctp_zero_checksum(true)),
+        Method(1)
+    );
 }

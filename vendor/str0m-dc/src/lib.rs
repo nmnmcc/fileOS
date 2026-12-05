@@ -399,6 +399,10 @@ impl Rtc {
         if let Some(congestion) = config.sctp_congestion.clone() {
             sctp.set_congestion(congestion);
         }
+        // fileOS fork: RFC 9653 zero checksum, only when the config asks for it.
+        if config.sctp_zero_checksum {
+            sctp.set_zero_checksum(true);
+        }
 
         Ok(Rtc {
             state: RtcState::Alive,

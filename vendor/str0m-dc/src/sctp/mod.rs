@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use dcsctp::api::{DcSctpSocket, LifecycleId, Message, Options, PpId, ResetStreamsError};
 use dcsctp::api::{SendOptions, SocketEvent, SocketState, SocketTime, StreamId};
+use dcsctp::api::{
+    ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_LOWER_LAYER_DTLS,
+    ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_NONE,
+};
 
 use crate::poll::Wake;
 
@@ -519,6 +523,24 @@ impl RtcSctp {
         let options = Options {
             congestion,
             ..self.socket.options()
+        };
+        self.socket = dcsctp::new_socket("str0m", &options);
+    }
+
+    /// fileOS fork: offer RFC 9653 zero checksum, with DTLS as the other way to find
+    /// damaged packets. dcsctp uses it only when the peer offers the same method; with
+    /// any other peer the packets have their checksum. Only before `init`: dcsctp takes
+    /// its options when the socket is made, so this makes a new socket.
+    pub fn set_zero_checksum(&mut self, enabled: bool) {
+        assert!(
+            self.state == RtcSctpState::Uninited,
+            "set_zero_checksum after init"
+        );
+        let mut options = self.socket.options();
+        options.zero_checksum_alternate_error_detection_method = if enabled {
+            ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_LOWER_LAYER_DTLS
+        } else {
+            ZERO_CHECKSUM_ALTERNATE_ERROR_DETECTION_METHOD_NONE
         };
         self.socket = dcsctp::new_socket("str0m", &options);
     }
