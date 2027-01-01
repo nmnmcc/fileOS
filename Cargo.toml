@@ -226,7 +226,7 @@ thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 arbitrary = { version = "1.5.0", default-features = false, features = [
   "derive",
 ] }
-itertools = { version = "0.14.0", default-features = false, features = [
+itertools = { version = "0.16.0", default-features = false, features = [
   "use_std",
 ] }
 # CRC32C for the dcsctp fork, with the CRC instruction of the CPU (SSE 4.2,
