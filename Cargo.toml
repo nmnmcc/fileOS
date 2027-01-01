@@ -51,7 +51,7 @@ fileos-node = { path = "crates/fileos-node", version = "0.1.0" }
 fileos-app = { path = "apps/fileos-app", version = "0.1.0" }
 
 # The Wasm app SDK uses WIT. Native code uses Wasmtime on the host side.
-wit-bindgen = { version = "0.63.0", default-features = false, features = [
+wit-bindgen = { version = "0.64.1", default-features = false, features = [
   "macros",
   "realloc",
 ] }
