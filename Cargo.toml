@@ -167,7 +167,7 @@ libp2p = { version = "0.57.1", default-features = false, features = [
 # 16-22 % of the CPU per GB of a data channel on Linux. Already in Cargo.lock
 # through libp2p's quinn; new in the build with cfg_aliases (socket2 and libc
 # are already built). "tracing" for its log lines.
-quinn-udp = { version = "0.5.16", default-features = false, features = [
+quinn-udp = { version = "0.6.3", default-features = false, features = [
   "tracing",
 ] }
 tokio = { version = "1.54.1", default-features = false, features = [
