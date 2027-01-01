@@ -206,7 +206,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
   "env-filter",
 ] }
 # Only the native program picks an allocator. It builds with cc.
-mimalloc = { version = "0.1.52", default-features = false }
+mimalloc = { version = "3.7.3", default-features = false }
 # HTTPS for the file /.well-known/fileos-did of a domain name. rustls with
 # ring (already built for libp2p), and the Mozilla roots.
 rustls = { version = "0.23.46", default-features = false, features = [
